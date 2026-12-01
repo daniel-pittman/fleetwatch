@@ -31,6 +31,9 @@ ANY_HEADER = re.compile(r"^#{1,2} ")
 AREA_HEADER = re.compile(r"^\*\*([^*]+)\*\*\s*$")
 EVERYONE = "everyone"
 QUIET, PENDING, FAILED = 0, 10, 2
+# Every C0 and C1 control, DEL and the Unicode line and paragraph separators. str.splitlines() breaks on
+# several of these, so a lesson holding one would be written as one line and read back as two.
+UNSAFE = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 
 
 class BulletinError(Exception):
@@ -39,6 +42,18 @@ class BulletinError(Exception):
 
 def default_file():
     return os.path.expanduser(os.environ.get("FLEETWATCH_BULLETIN") or DEFAULT_FILE)
+
+
+def _lines(text):
+    """The file's lines split on newline alone, the only separator `add` writes. splitlines() would also
+    split on separators a hand edit can leave inside a line, letting one line pose as a header or a bullet."""
+    lines = text.split("\n")
+    return lines[:-1] if text.endswith("\n") else lines
+
+
+def _show(text):
+    """Text from the file made safe to print: no terminal controls, no line separators."""
+    return UNSAFE.sub(" ", data.clean(text))
 
 
 def _key(text):
@@ -52,7 +67,7 @@ def _line_id(line):
 def entries(text):
     """Every lesson line under a dated section, in file order: dicts of date, area and line."""
     out, day, area = [], None, ""
-    for line in text.splitlines():
+    for line in _lines(text):
         m = DATE_HEADER.match(line)
         if m:
             day, area = m.group(1), ""
@@ -70,8 +85,8 @@ def entries(text):
 
 
 def _bullet(lesson, by):
-    if not isinstance(lesson, str) or "\n" in lesson or "\r" in lesson or not lesson.strip():
-        raise BulletinError("a lesson is one non-empty line")
+    if not isinstance(lesson, str) or UNSAFE.search(lesson) or not lesson.strip():
+        raise BulletinError("a lesson is one non-empty line, with no tabs, control characters or line separators")
     text = lesson.strip()
     if text.startswith("- "):
         text = text[2:].strip()
@@ -81,7 +96,7 @@ def _bullet(lesson, by):
 
 
 def _check_area(area):
-    if not isinstance(area, str) or not area.strip() or "*" in area or "\n" in area or "\r" in area:
+    if not isinstance(area, str) or not area.strip() or "*" in area or UNSAFE.search(area):
         raise BulletinError("an area is one line of plain words, such as Everyone or Slack")
     return " ".join(area.split())
 
@@ -107,8 +122,8 @@ def _last_text(lines, start, end):
 def add_line(text, area, bullet, today):
     """(new text, date, area as written) with bullet under today's section and area; None as the text when
     that exact line is already there."""
-    area = _spelling(text.splitlines(), area)
-    lines = text.splitlines()
+    lines = _lines(text)
+    area = _spelling(lines, area)
     day = today.isoformat()
     dated = [i for i, x in enumerate(lines) if DATE_HEADER.match(x)]
     head = next((i for i in dated if DATE_HEADER.match(lines[i]).group(1) == day), None)
@@ -192,12 +207,12 @@ def _print_grouped(items, out):
         if e["date"] != day:
             if day is not None:
                 print("", file=out)
-            print("## " + e["date"], file=out)
+            print("## " + _show(e["date"]), file=out)
             day, area = e["date"], None
         if e["area"] != area and e["area"]:
-            print("**%s**" % e["area"], file=out)
+            print("**%s**" % _show(e["area"]), file=out)
         area = e["area"]
-        print(e["line"], file=out)
+        print(_show(e["line"]), file=out)
 
 
 def cmd_add(args, path, state_dir, today, session_name, out):
@@ -205,16 +220,18 @@ def cmd_add(args, path, state_dir, today, session_name, out):
     by = args.by if args.by is not None else session_name()
     if not by or not by.strip():
         raise BulletinError("no session found to credit; pass --by \"<session name>\"")
-    bullet = _bullet(args.lesson, data.clean(by).strip())
+    if UNSAFE.search(by):    # before strip(), which would quietly drop a trailing separator
+        raise BulletinError("--by is one line, with no tabs, control characters or line separators")
+    bullet = _bullet(args.lesson, by.strip())
     _, lock = _state_paths(state_dir, path)
     with _locked(lock):
         text = _read(path)
         new, day, area = add_line(text, area, bullet, today)
         if new is None:
-            print("already in the bulletin under %s, %s: %s" % (day, area, bullet), file=out)
+            print("already in the bulletin under %s, %s: %s" % (day, _show(area), _show(bullet)), file=out)
             return 0
         atomic_write(path, new)
-    print("added under %s, %s: %s" % (day, area, bullet), file=out)
+    print("added under %s, %s: %s" % (day, _show(area), _show(bullet)), file=out)
     print("then run `fleetwatch bulletin pending` (or tell whoever sends the pointer)", file=out)
     return 0
 
@@ -231,13 +248,14 @@ def cmd_pending(args, path, state_dir, now, out, err):
             newest = items[0]["date"] if items else None
             new = [e for e in items if e["date"] == newest]
             print("fleetwatch bulletin: no pointer recorded yet for %s; showing the newest dated section"
-                  % path, file=err)
+                  % _show(path), file=err)
         state["file"] = os.path.realpath(path)
         state["pending"] = {"listed_at": now.isoformat(timespec="seconds"),
                             "ids": sorted({_line_id(e["line"]) for e in items}), "count": len(new)}
         atomic_write(state_path, json.dumps(state, indent=1) + "\n")
     if args.json:
-        print(json.dumps(new, ensure_ascii=False, indent=1), file=out)
+        shown = [{k: _show(v) for k, v in e.items()} for e in new]
+        print(json.dumps(shown, ensure_ascii=True, indent=1), file=out)
     elif new:
         _print_grouped(new, out)
         print("\n%s since the last pointer; after sending it, run `fleetwatch bulletin sent`"

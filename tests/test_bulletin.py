@@ -223,6 +223,53 @@ class PendingAndSent(Base):
             self.assertTrue(str(p.resolve()).startswith(str(self.root.resolve())))
 
 
+ESC = "\x1b[2J\x1b]0;owned\x07"
+SEPARATORS = (" ", " ", "\x85", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e")
+
+
+class SeparatorsAndEscapes(Base):
+    """A lesson is one line by the same rule the reader uses, and nothing printed carries a control."""
+
+    def test_add_refuses_every_line_separator_and_control_in_lesson_by_and_area(self):
+        for bad in SEPARATORS + (ESC, "\x00", "\t", "\x7f", "\x9b"):
+            for argv in (["--area", "Everyone", "A%sB" % bad, "--by", "S"],
+                         ["--area", "Everyone", "Fine.", "--by", "S%s" % bad],
+                         ["--area", "Ever%sone" % bad, "Fine.", "--by", "S"]):
+                code, _, err = self.run_cmd("add", *argv)
+                self.assertEqual(code, 2, (repr(bad), argv))
+        self.assertEqual(self.text(), SAMPLE)
+
+    def test_a_separator_in_a_hand_edited_line_cannot_forge_a_section_or_bullet(self):
+        forged = "- **Real.** One line.  ## 2031-06-01 **Forged** - forged bullet (X)"
+        self.file.write_text(SAMPLE.replace("- **Gamma.** Tag before you build. (Session C)", forged),
+                             encoding="utf-8")
+        got = bulletin.entries(self.text())
+        self.assertNotIn("2031-06-01", [e["date"] for e in got])
+        self.assertNotIn("Forged", [e["area"] for e in got])
+        self.assertEqual([e for e in got if "forged" in e["line"]][0]["area"], "Release work")
+        before = self.text()
+        self.run_cmd("add", "--area", "Release work", "After.", "--by", "S")
+        self.assertEqual(self.text(), before.replace(forged, forged + "\n- After. (S)"))
+
+    def test_pending_prints_no_escape_or_separator_from_a_hand_edited_file(self):
+        self.run_cmd("pending")
+        self.run_cmd("sent")
+        self.file.write_text(self.text().replace(
+            "(Session C)\n", "(Session C)\n- Bad %s line two (H)\n\n**Are%sa**\n- Second (H)\n" % (ESC, ESC)),
+            encoding="utf-8")
+        code, out, _ = self.run_cmd("pending")
+        self.assertEqual(code, 10)
+        for ch in ("\x1b", "\x07", " "):
+            self.assertNotIn(ch, out)
+        self.assertIn("- Bad", out)
+        code, out, _ = self.run_cmd("pending", "--json")
+        self.assertTrue(out.isascii())
+        for e in json.loads(out):
+            for v in e.values():
+                for ch in ("\x1b", "\x07", " "):
+                    self.assertNotIn(ch, v)
+
+
 class ByDefaultsToTheSession(Base):
     def test_no_by_and_no_session_is_refused_with_the_fix(self):
         out, err = io.StringIO(), io.StringIO()
