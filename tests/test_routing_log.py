@@ -253,6 +253,62 @@ class RoutingFastPathTests(unittest.TestCase):
             self.assertEqual(len(plan2.placements), 2)
             self.assertEqual((plan2.cache_hits, plan2.cache_misses), (3, 0))
 
+    def test_discover_runs_does_not_cache_transient_read_errors_and_retries_next_refresh(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            repo = base / "repo"
+            repo.mkdir()
+            agy_dir = base / "agy"
+            agy_dir.mkdir()
+            db_path = agy_dir / "22222222-0000-4000-8000-000000000001.db"
+            _write_agy_db(db_path, f"file://{repo}", 1775037900)
+
+            codex_dir = base / "codex"
+            codex_dir.mkdir()
+            write_codex_rollout(codex_dir, CODEX_1, repo, ts="2026-04-01T10:05:00.000Z")
+
+            cfg = settings.indexer(raw={
+                "routing": {"sources": {"codex": str(codex_dir), "antigravity": str(agy_dir)}},
+            }, cfg_dir=base / "cfg")
+
+            # Antigravity transient errors: OSError, sqlite3.Error, ShapeError.
+            agy_errors = (
+                ("oserror", OSError("temporary I/O error")),
+                ("sqlite", sqlite3.OperationalError("database is locked")),
+                ("shape", antigravity_parse.ShapeError("missing tables", "steps table absent")),
+            )
+            for label, err in agy_errors:
+                with self.subTest(provider="antigravity", error=label):
+                    cache = base / f"cache-agy-{label}.json"
+                    sources = {"antigravity": antigravity_parse.AntigravitySource}
+                    with mock.patch.object(antigravity_parse, "open_conversation", side_effect=err):
+                        runs1, _present1, unrd1 = routing.discover_runs(sources, cfg, cache_path=cache)
+                    self.assertEqual(runs1, [])
+                    self.assertIn("22222222-0000-4000-8000-000000000001", unrd1["antigravity"])
+                    # Next refresh with the exact same file signature retries and succeeds.
+                    runs2, _present2, unrd2 = routing.discover_runs(sources, cfg, cache_path=cache)
+                    self.assertEqual(len(runs2), 1)
+                    self.assertEqual(runs2[0].session_id, "22222222-0000-4000-8000-000000000001")
+                    self.assertEqual(unrd2["antigravity"], set())
+
+            # Codex transient errors: OSError, ZstdError.
+            codex_errors = (
+                ("oserror", OSError("temporary I/O error")),
+                ("zstd", codex_parse.ZstdError("zstd interrupted")),
+            )
+            for label, err in codex_errors:
+                with self.subTest(provider="codex", error=label):
+                    cache = base / f"cache-codex-{label}.json"
+                    sources = {"codex": codex_parse.CodexSource}
+                    with mock.patch.object(codex_parse, "Rollout", side_effect=err):
+                        runs1, _present1, unrd1 = routing.discover_runs(sources, cfg, cache_path=cache)
+                    self.assertEqual(runs1, [])
+                    self.assertIn(CODEX_1, unrd1["codex"])
+                    runs2, _present2, unrd2 = routing.discover_runs(sources, cfg, cache_path=cache)
+                    self.assertEqual(len(runs2), 1)
+                    self.assertEqual(runs2[0].session_id, CODEX_1)
+                    self.assertEqual(unrd2["codex"], set())
+
     def test_ledger_scan_checks_time_window_before_path_normalization(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp).resolve()
