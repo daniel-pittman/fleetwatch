@@ -426,6 +426,34 @@ def slug(text):
 # `private_paths` (rule packs) are applied as well. Both `index add --docs` and `index docs add`
 # call docs_path_problem.
 
+CLASS_RE = re.compile(r"\[(!?)(\]?[^\]]*)\]")
+CLASS_EXPANSION_CAP = 256
+
+
+def expand_classes(glob):
+    """Every literal a glob's character classes can spell (`[g]rades` gives `grades`), so the
+    never-index check reads names a class would otherwise hide. None when a class is negated, or
+    the spellings pass CLASS_EXPANSION_CAP, since the names it can select are then unknowable."""
+    out = [""]
+    pos = 0
+    for m in CLASS_RE.finditer(glob):
+        if m.group(1):
+            return None
+        chars, body, i = [], m.group(2), 0
+        while i < len(body):
+            if i + 2 < len(body) and body[i + 1] == "-":
+                chars += [chr(c) for c in range(ord(body[i]), ord(body[i + 2]) + 1)]
+                i += 3
+            else:
+                chars.append(body[i])
+                i += 1
+        out = [o + glob[pos:m.start()] + c for o in out for c in dict.fromkeys(chars)]
+        pos = m.end()
+        if len(out) > CLASS_EXPANSION_CAP:
+            return None
+    return [o + glob[pos:] for o in out]
+
+
 def docs_path_problem(path, include=()):
     """Why a docs entry may not select `path` (a folder) with these include globs, or None.
     The folder is checked as given and as it resolves, and each glob joined to it. Refuses when
@@ -434,7 +462,12 @@ def docs_path_problem(path, include=()):
     given = os.path.abspath(os.path.expanduser(str(path)))
     checks = [(given, Path(given).parts, False),
               (os.path.realpath(given), Path(os.path.realpath(given)).parts, False)]
-    checks += [(str(g), Path(given).parts + Path(str(g)).parts, True) for g in include]
+    for g in include:
+        spellings = expand_classes(str(g)) if CLASS_RE.search(str(g)) else [str(g)]
+        if spellings is None:
+            return ("refused: --include glob %r holds a character class this check cannot expand "
+                    "(negated, or too many spellings); write the folder and file names out" % g)
+        checks += [(t, Path(given).parts + Path(t).parts, True) for t in spellings]
     try:
         from .memory.privacy_scan import RuleSet
         rx = RuleSet(refresh().SETTINGS.rule_packs).private_path_re
