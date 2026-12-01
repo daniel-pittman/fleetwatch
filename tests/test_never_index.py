@@ -186,12 +186,16 @@ class LabelsStayInsideTheCorpus(unittest.TestCase):
                       if self.src not in p.parents)
 
     def test_a_traversing_label_writes_nothing_outside_the_corpus(self):
-        for label in ("../x", "../../x", "/tmp/claude-label-escape", "a/b", "..", "."):
+        for label in ("../x", "../../x", "/tmp/claude-label-escape", "a/..", "..", "."):
             with self.subTest(label=label):
                 with self.assertRaises(ValueError):
                     self.convert(label)
                 self.assertEqual(self.written(), [])
                 self.assertFalse((self.root / "x").exists())
+
+    def test_a_label_with_a_separator_converts_under_a_hyphenated_folder(self):
+        self.convert("a/b")
+        self.assertEqual(self.written(), ["corpus/docs/a-b/a.md"])
 
     def test_a_plain_label_still_converts(self):
         self.convert("notes")

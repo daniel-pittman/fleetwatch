@@ -169,6 +169,17 @@ def safe_corpus_path(corpus_dir, rel, root=None):
     return dest
 
 
+def migrate_label(label):
+    """A label registered before check_label required one path part, such as `notes/2026`, keeps
+    refreshing: each separator becomes `-`. A label that is not a plain name even then (`..`, an
+    absolute path) is left for check_label to refuse."""
+    if not label:
+        return label
+    text = str(label)
+    migrated = text.replace("/", "-").replace("\\", "-")
+    return migrated if migrated.strip("-") and not os.path.isabs(text) and ".." not in text else text
+
+
 def check_label(label):
     """A docs label becomes the first folder of its corpus paths, so it is one plain path
     part: not empty, not . or .., no separator, not absolute."""
@@ -796,7 +807,7 @@ def discover(spec, opts=None, skipped=None, private_path_re=None, never=None):
     opts = dict(DEFAULT_OPTS, **(opts or {}))
     exts = supported_exts(opts)
     base = Path(os.path.expanduser(spec["path"]))
-    label = check_label(spec.get("label") or base.name)
+    label = check_label(migrate_label(spec.get("label")) or base.name)
     seen = set()
     if not base.exists():
         return
