@@ -1247,6 +1247,8 @@ def main(argv=None):
         sys.exit("settings: %s" % SETTINGS_ERROR)
     try:
         return _main(sys.argv[1:] if argv is None else list(argv))
+    except doc_corpus.NeverIndexed as e:
+        sys.exit(str(e))
     except doc_corpus.NotSelected as e:
         sys.exit(str(e) + not_selected_hint(sys.argv[1:] if argv is None else list(argv)))
     except (UnknownIndex, routing.RoutingError) as e:

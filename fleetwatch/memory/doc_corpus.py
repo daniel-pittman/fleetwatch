@@ -198,6 +198,10 @@ class NotSelected(ValueError):
     """convert_docs(only=PATH) named a file no docs entry of the index selects."""
 
 
+class NeverIndexed(NotSelected):
+    """convert_docs(only=PATH) named a file the never-index rule skips; no docs entry can add it."""
+
+
 def sha1_file(p):
     h = hashlib.sha1()
     with open(p, "rb") as f:
@@ -908,6 +912,10 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
         want = str(Path(os.path.expanduser(only)).resolve())
         targets = {k: v for k, v in files.items() if str(v[0].resolve()) == want}
         if not targets:
+            if any(str(Path(n).resolve()) == want for n in never):
+                raise NeverIndexed("%s is skipped by the never-index rule (a folder or file name that "
+                                   "marks roster, grade, identity or instructor material), so it "
+                                   "is never indexed" % only)
             raise NotSelected("%s is not selected by any docs entry of this index" % only)
     todo = []
     for key, (p, label, rel) in targets.items():

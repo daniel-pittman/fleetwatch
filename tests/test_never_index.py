@@ -254,3 +254,39 @@ class LabelsStayInsideTheCorpus(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class IndexFileNamesTheNeverIndexRule(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.src = self.root / "src"
+        write(self.src / "notes" / "a.md")
+        write(self.src / "grades" / "b.md")
+        write(self.src / "elsewhere" / "c.txt")
+        self.args = ([{"path": str(self.src), "include": ["**/*.md"], "label": "docs"}],
+                     self.root / "corpus", self.root / "state" / "m.json", PassScanner())
+
+    def only(self, rel):
+        with self.assertRaises(doc_corpus.NotSelected) as cm:
+            doc_corpus.convert_docs(*self.args, only=str(self.src / rel))
+        return cm.exception
+
+    def test_a_file_the_rule_skips_is_refused_by_name_of_the_rule(self):
+        err = self.only("grades/b.md")
+        self.assertIn("never-index rule", str(err))
+        self.assertNotIn("not selected", str(err))
+        self.assertIsInstance(err, doc_corpus.NeverIndexed)
+
+    def test_a_file_no_entry_selects_keeps_the_selection_message(self):
+        err = self.only("elsewhere/c.txt")
+        self.assertIn("is not selected by any docs entry", str(err))
+        self.assertNotIsInstance(err, doc_corpus.NeverIndexed)
+
+    def test_no_docs_add_command_is_offered_for_a_never_index_file(self):
+        path = self.src / "grades" / "b.md"
+        with mock.patch.object(refresh, "_main", side_effect=doc_corpus.NeverIndexed(str(path))), \
+                self.assertRaises(SystemExit) as cm:
+            refresh.main(["index-now", "idx", str(path)])
+        self.assertNotIn("docs add", str(cm.exception))
