@@ -7,10 +7,11 @@ import json
 import os
 import re
 import sys
+import time
 from datetime import datetime, timedelta
 import uuid
 
-from . import data, watches
+from . import data, prune, watches
 from .config import atomic_write
 
 FIELDS = ("persona", "cadence_min", "working_on", "questions", "upcoming", "remind", "watches")
@@ -210,7 +211,7 @@ def current(folder, name, sid, sessions_dir=None, taken=None):
         doc = data.load_json(target)
         if isinstance(doc, dict) and doc.get("sessionId") not in (None, sid):
             old_sid = doc["sessionId"]
-            if sessions_dir is None or old_sid in watches.live_sids(sessions_dir):
+            if sessions_dir is None or prune.live_now({"sessions": sessions_dir}, time.time(), old_sid, ""):
                 raise StatusError("status file belongs to another live session; /rename one of the two sessions", 2)
             if taken is not None:
                 taken.append(old_sid)

@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import threading
+import time
 from datetime import datetime, timedelta
 from unittest import mock
 
@@ -215,6 +216,18 @@ class StatusIntent(Tree):
                 self.assertEqual(code, 2)
                 self.assertIn("/rename", err)
                 self.assertEqual(self.raw(), before)
+
+    def test_recent_busy_session_refuses_takeover(self):
+        self.command("question", "add", "Keep?")
+        before = self.raw()
+        self.reg("My Session", "sid-next", pid=300)
+        self.reg("Former", "sid-9", pid=301,
+                 extra={"status": "busy", "updatedAt": int(time.time() * 1000)})
+        with mock.patch.object(data, "pid_alive", return_value=False):
+            code, _, err = self.write_status({"working_on": "new"})
+        self.assertEqual(code, 2, err)
+        self.assertIn("/rename", err)
+        self.assertEqual(self.raw(), before)
 
     def test_write_status_reports_removed_questions_without_refusing(self):
         self.command("question", "add", "Which form?")
