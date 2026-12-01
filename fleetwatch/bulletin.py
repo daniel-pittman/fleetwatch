@@ -1,0 +1,334 @@
+"""`fleetwatch bulletin`: the fleet lessons bulletin, a Markdown file of dated sections grouped by area.
+
+    # Title and intro (never touched)
+
+    ## 2026-11-30            newest date first
+
+    **Everyone**             an area: a bold line on its own
+    - One lesson per line. (Session that found it)
+
+`add` appends one line under today's date and the named area, creating either when missing and changing
+no other byte. `pending` lists the lines no pointer has covered yet and remembers what it listed;
+`sent` records that a pointer for that listing went out. Lines are told apart by their text, so a line
+added by hand is pending too, and a line added after `pending` stays pending after `sent`.
+"""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import re
+import sys
+from contextlib import contextmanager
+from datetime import datetime
+
+from . import data, settings
+from .config import atomic_write
+
+DEFAULT_FILE = os.path.join("~", ".claude", "methodology", "fleet_lessons.md")
+DATE_HEADER = re.compile(r"^## (\d{4}-\d{2}-\d{2})\s*$")
+ANY_HEADER = re.compile(r"^#{1,2} ")
+AREA_HEADER = re.compile(r"^\*\*([^*]+)\*\*\s*$")
+EVERYONE = "everyone"
+QUIET, PENDING, FAILED = 0, 10, 2
+# Every C0 and C1 control, DEL and the Unicode line and paragraph separators. str.splitlines() breaks on
+# several of these, so a lesson holding one would be written as one line and read back as two.
+UNSAFE = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+
+
+class BulletinError(Exception):
+    pass
+
+
+def default_file():
+    return os.path.expanduser(os.environ.get("FLEETWATCH_BULLETIN") or DEFAULT_FILE)
+
+
+def _lines(text):
+    """The file's lines split on newline alone, the only separator `add` writes. splitlines() would also
+    split on separators a hand edit can leave inside a line, letting one line pose as a header or a bullet."""
+    lines = text.split("\n")
+    return lines[:-1] if text.endswith("\n") else lines
+
+
+def _show(text):
+    """Text from the file made safe to print: no terminal controls, no line separators."""
+    return UNSAFE.sub(" ", data.clean(text))
+
+
+def _key(text):
+    return " ".join(text.split()).casefold()
+
+
+def _line_id(line):
+    return hashlib.sha256(" ".join(line.split()).encode("utf-8")).hexdigest()[:20]
+
+
+def entries(text):
+    """Every lesson line under a dated section, in file order: dicts of date, area and line."""
+    out, day, area = [], None, ""
+    for line in _lines(text):
+        m = DATE_HEADER.match(line)
+        if m:
+            day, area = m.group(1), ""
+            continue
+        if ANY_HEADER.match(line):
+            day = None
+            continue
+        a = AREA_HEADER.match(line)
+        if a and day:
+            area = a.group(1).strip()
+            continue
+        if day and line.startswith("- "):
+            out.append({"date": day, "area": area, "line": line.rstrip()})
+    return out
+
+
+def _bullet(lesson, by):
+    if not isinstance(lesson, str) or UNSAFE.search(lesson) or not lesson.strip():
+        raise BulletinError("a lesson is one non-empty line, with no tabs, control characters or line separators")
+    text = lesson.strip()
+    if text.startswith("- "):
+        text = text[2:].strip()
+    if by and not text.endswith("(%s)" % by):
+        text = "%s (%s)" % (text, by)
+    return "- " + text
+
+
+def _check_area(area):
+    if not isinstance(area, str) or not area.strip() or "*" in area or UNSAFE.search(area):
+        raise BulletinError("an area is one line of plain words, such as Everyone or Slack")
+    return " ".join(area.split())
+
+
+def _spelling(lines, area):
+    """The area as the file already spells it (the newest use wins), else as given."""
+    want = _key(area)
+    for line in lines:
+        m = AREA_HEADER.match(line)
+        if m and _key(m.group(1)) == want:
+            return m.group(1).strip()
+    return area
+
+
+def _last_text(lines, start, end):
+    """Index of the last non-blank line in lines[start:end], or start - 1 when there is none."""
+    for i in range(end - 1, start - 1, -1):
+        if lines[i].strip():
+            return i
+    return start - 1
+
+
+def add_line(text, area, bullet, today):
+    """(new text, date, area as written) with bullet under today's section and area; None as the text when
+    that exact line is already there."""
+    lines = _lines(text)
+    area = _spelling(lines, area)
+    day = today.isoformat()
+    dated = [i for i, x in enumerate(lines) if DATE_HEADER.match(x)]
+    head = next((i for i in dated if DATE_HEADER.match(lines[i]).group(1) == day), None)
+    if head is None:
+        block = ["## " + day, "", "**%s**" % area, bullet, ""]
+        if dated:
+            lines[dated[0]:dated[0]] = block
+        else:
+            if lines and lines[-1].strip():
+                lines.append("")
+            lines.extend(block[:-1])
+        return _join(lines, text), day, area
+    end = next((i for i in range(head + 1, len(lines)) if ANY_HEADER.match(lines[i])), len(lines))
+    areas = [i for i in range(head + 1, end) if AREA_HEADER.match(lines[i])]
+    mine = next((i for i in areas if _key(AREA_HEADER.match(lines[i]).group(1)) == _key(area)), None)
+    if mine is not None:
+        stop = next((i for i in areas if i > mine), end)
+        if any(lines[i].rstrip() == bullet for i in range(mine + 1, stop)):
+            return None, day, area
+        at = _last_text(lines, mine + 1, stop) + 1
+        lines[at:at] = [bullet]
+    elif _key(area) == EVERYONE:
+        lines[head + 1:head + 1] = ["", "**%s**" % area, bullet]
+    else:
+        at = _last_text(lines, head + 1, end) + 1
+        lines[at:at] = ["", "**%s**" % area, bullet]
+        if at + 3 < len(lines) and lines[at + 3].strip():
+            lines.insert(at + 3, "")
+    return _join(lines, text), day, area
+
+
+def _join(lines, original):
+    return "\n".join(lines) + ("\n" if original.endswith("\n") or not original else "")
+
+
+# ------------------------------------------------------------------ state: one file per bulletin
+
+def _state_paths(state_dir, path):
+    tag = hashlib.sha256(os.path.realpath(path).encode("utf-8")).hexdigest()[:16]
+    base = os.path.join(state_dir, "bulletin-" + tag)
+    return base + ".json", base + ".lock"
+
+
+@contextmanager
+def _locked(lock_path):
+    """Serialize writers of one bulletin, so two sessions adding at once never drop a line."""
+    os.makedirs(os.path.dirname(lock_path), exist_ok=True)
+    with open(lock_path, "a") as fh:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
+def _load_state(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            d = json.load(fh)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        raise BulletinError("cannot read the pointer record %s (%s); fix or remove it"
+                            % (path, data.clean(exc)[:80])) from None
+    return d if isinstance(d, dict) else {}
+
+
+def _read(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+    except FileNotFoundError:
+        raise BulletinError("no bulletin at %s (pass --file or set FLEETWATCH_BULLETIN)" % path) from None
+
+
+# ------------------------------------------------------------------ commands
+
+def _print_grouped(items, out):
+    day = area = None
+    for e in items:
+        if e["date"] != day:
+            if day is not None:
+                print("", file=out)
+            print("## " + _show(e["date"]), file=out)
+            day, area = e["date"], None
+        if e["area"] != area and e["area"]:
+            print("**%s**" % _show(e["area"]), file=out)
+        area = e["area"]
+        print(_show(e["line"]), file=out)
+
+
+def cmd_add(args, path, state_dir, today, session_name, out):
+    area = _check_area(args.area)
+    by = args.by if args.by is not None else session_name()
+    if not by or not by.strip():
+        raise BulletinError("no session found to credit; pass --by \"<session name>\"")
+    if UNSAFE.search(by):    # before strip(), which would quietly drop a trailing separator
+        raise BulletinError("--by is one line, with no tabs, control characters or line separators")
+    bullet = _bullet(args.lesson, by.strip())
+    _, lock = _state_paths(state_dir, path)
+    with _locked(lock):
+        text = _read(path)
+        new, day, area = add_line(text, area, bullet, today)
+        if new is None:
+            print("already in the bulletin under %s, %s: %s" % (day, _show(area), _show(bullet)), file=out)
+            return 0
+        atomic_write(path, new)
+    print("added under %s, %s: %s" % (day, _show(area), _show(bullet)), file=out)
+    print("then run `fleetwatch bulletin pending` (or tell whoever sends the pointer)", file=out)
+    return 0
+
+
+def cmd_pending(args, path, state_dir, now, out, err):
+    state_path, lock = _state_paths(state_dir, path)
+    with _locked(lock):
+        items = entries(_read(path))
+        state = _load_state(state_path)
+        if "sent" in state:
+            sent = set(state["sent"])
+            new = [e for e in items if _line_id(e["line"]) not in sent]
+        else:
+            newest = items[0]["date"] if items else None
+            new = [e for e in items if e["date"] == newest]
+            print("fleetwatch bulletin: no pointer recorded yet for %s; showing the newest dated section"
+                  % _show(path), file=err)
+        state["file"] = os.path.realpath(path)
+        state["pending"] = {"listed_at": now.isoformat(timespec="seconds"),
+                            "ids": sorted({_line_id(e["line"]) for e in items}), "count": len(new)}
+        atomic_write(state_path, json.dumps(state, indent=1) + "\n")
+    if args.json:
+        shown = [{k: _show(v) for k, v in e.items()} for e in new]
+        print(json.dumps(shown, ensure_ascii=True, indent=1), file=out)
+    elif new:
+        _print_grouped(new, out)
+        print("\n%s since the last pointer; after sending it, run `fleetwatch bulletin sent`"
+              % data.plural(len(new), "lesson", "lessons"), file=out)
+    else:
+        print("no new lessons since the last pointer (%s)" % state.get("sent_at", "never"), file=out)
+    return PENDING if new else QUIET
+
+
+def cmd_sent(path, state_dir, now, out):
+    state_path, lock = _state_paths(state_dir, path)
+    with _locked(lock):
+        state = _load_state(state_path)
+        pending = state.get("pending")
+        if not isinstance(pending, dict) or not isinstance(pending.get("ids"), list):
+            raise BulletinError("nothing listed to record: run `fleetwatch bulletin pending`, send the pointer, "
+                                "then `fleetwatch bulletin sent`")
+        state["sent"] = pending["ids"]
+        state["sent_at"] = now.isoformat(timespec="seconds")
+        del state["pending"]
+        atomic_write(state_path, json.dumps(state, indent=1) + "\n")
+    print("recorded a pointer for %s (listed %s)"
+          % (data.plural(pending.get("count", 0), "lesson", "lessons"), pending.get("listed_at")), file=out)
+    return 0
+
+
+def _session_name():
+    """The calling Claude session's name, or None outside one."""
+    from . import write_status
+    try:
+        paths = data.default_paths()
+        return write_status.find_session(paths["sessions"], data.Ancestry(paths.get("ps")), os.getpid())[0]
+    except Exception:
+        return None
+
+
+def build_parser():
+    p = argparse.ArgumentParser(
+        prog="fleetwatch bulletin",
+        description="The fleet lessons bulletin: add a lesson under today's date, list what no pointer has "
+                    "covered yet, and record that a pointer went out. The file is --file, else "
+                    "FLEETWATCH_BULLETIN, else %s." % DEFAULT_FILE)
+    p.add_argument("--file", help="the bulletin to read and write")
+    sub = p.add_subparsers(dest="verb", required=True)
+    a = sub.add_parser("add", help="append one lesson under today's date and an area")
+    a.add_argument("--area", required=True, help="the area heading, such as Everyone, Slack or Personas")
+    a.add_argument("--by", help="the session credited (default: the calling session's name)")
+    a.add_argument("lesson", help="the lesson, one line")
+    pe = sub.add_parser("pending", help="list lessons no pointer has covered; exit 10 when there are some")
+    pe.add_argument("--json", action="store_true")
+    sub.add_parser("sent", help="record that the pointer for the last `pending` listing went out")
+    return p
+
+
+def run(argv, out, err, today=None, now=None, state_dir=None, session_name=None):
+    args = build_parser().parse_args(argv)
+    path = os.path.expanduser(args.file) if args.file else default_file()
+    now = now or datetime.now(settings.LOCAL_TZ)
+    today = today or now.date()
+    state_dir = state_dir or settings.config_dir()
+    try:
+        if args.verb == "add":
+            return cmd_add(args, path, state_dir, today, session_name or _session_name, out)
+        if args.verb == "pending":
+            return cmd_pending(args, path, state_dir, now, out, err)
+        return cmd_sent(path, state_dir, now, out)
+    except BulletinError as exc:
+        print("fleetwatch bulletin: %s" % exc, file=err)
+        return FAILED
+    except OSError as exc:
+        print("fleetwatch bulletin: %s" % data.clean(exc)[:120], file=err)
+        return FAILED
+
+
+def main(argv):
+    return run(argv, sys.stdout, sys.stderr)

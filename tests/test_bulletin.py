@@ -1,0 +1,334 @@
+"""`fleetwatch bulletin`: add a lesson under today's date and area, list what is pending, record a pointer.
+
+Every test works on a temp copy of a synthetic bulletin; nothing here reads or writes a real one."""
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from datetime import date
+from pathlib import Path
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from fleetwatch import bulletin  # noqa: E402
+
+ROOT = Path(__file__).resolve().parent.parent
+
+SAMPLE = """# Team lessons: one dated line per lesson
+
+Read the newest section when a pointer arrives.
+
+**To add a lesson:** write the rule into its doc, then add one line here.
+
+## 2031-05-02
+
+**Everyone**
+- **Alpha.** First lesson of the day. (Session A)
+- **Beta.** Second lesson. (Session B)
+
+**Release work**
+- **Gamma.** Tag before you build. (Session C)
+
+## 2031-05-01
+
+**Everyone**
+- **Delta.** An older lesson. (Session A)
+
+- **Epsilon.** A lesson after a stray blank line. (Session D)
+
+**Chat tools**
+- **Zeta.** Post a headline first. (Session E)
+"""
+
+TODAY = date(2031, 5, 2)
+TOMORROW = date(2031, 5, 3)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.file = self.root / "lessons.md"
+        self.file.write_text(SAMPLE, encoding="utf-8")
+        self.state = self.root / "config"
+
+    def run_cmd(self, *argv, today=TODAY):
+        out, err = io.StringIO(), io.StringIO()
+        code = bulletin.run(["--file", str(self.file)] + list(argv), out, err,
+                            today=today, state_dir=str(self.state))
+        return code, out.getvalue(), err.getvalue()
+
+    def text(self):
+        return self.file.read_text(encoding="utf-8")
+
+
+class AddKeepsTheFormat(Base):
+    def test_adds_after_the_last_line_of_an_existing_area_today(self):
+        code, out, _ = self.run_cmd("add", "--area", "Everyone", "**Eta.** A new one.", "--by", "Session F")
+        self.assertEqual(code, 0)
+        want = SAMPLE.replace("- **Beta.** Second lesson. (Session B)\n",
+                              "- **Beta.** Second lesson. (Session B)\n- **Eta.** A new one. (Session F)\n")
+        self.assertEqual(self.text(), want)
+        self.assertIn("2031-05-02", out)
+        self.assertIn("Everyone", out)
+
+    def test_area_matches_without_case_and_keeps_the_files_spelling(self):
+        self.run_cmd("add", "--area", "release WORK", "Theta.", "--by", "S")
+        self.assertIn("**Release work**\n- **Gamma.** Tag before you build. (Session C)\n- Theta. (S)\n\n## 2031-05-01",
+                      self.text())
+        self.assertNotIn("**release WORK**", self.text())
+
+    def test_new_area_goes_at_the_end_of_todays_section(self):
+        self.run_cmd("add", "--area", "Indexes", "Iota.", "--by", "S")
+        self.assertIn("- **Gamma.** Tag before you build. (Session C)\n\n**Indexes**\n- Iota. (S)\n\n## 2031-05-01",
+                      self.text())
+
+    def test_new_everyone_area_goes_first(self):
+        self.file.write_text(SAMPLE.replace("**Everyone**\n- **Alpha.** First lesson of the day. (Session A)\n"
+                                            "- **Beta.** Second lesson. (Session B)\n\n", ""), encoding="utf-8")
+        self.run_cmd("add", "--area", "everyone", "Kappa.", "--by", "S")
+        self.assertIn("## 2031-05-02\n\n**Everyone**\n- Kappa. (S)\n\n**Release work**\n", self.text())
+
+    def test_a_new_day_gets_its_section_above_the_newest_one(self):
+        self.run_cmd("add", "--area", "Everyone", "Lambda.", "--by", "S", today=TOMORROW)
+        self.assertIn("add one line here.\n\n## 2031-05-03\n\n**Everyone**\n- Lambda. (S)\n\n## 2031-05-02\n",
+                      self.text())
+
+    def test_a_new_day_reuses_an_older_areas_spelling(self):
+        self.run_cmd("add", "--area", "chat TOOLS", "Mu.", "--by", "S", today=TOMORROW)
+        self.assertIn("## 2031-05-03\n\n**Chat tools**\n- Mu. (S)\n", self.text())
+
+    def test_stray_blank_line_inside_an_area_is_kept_and_the_line_goes_last(self):
+        self.file.write_text(SAMPLE.replace("## 2031-05-02", "## 2031-04-30"), encoding="utf-8")
+        self.run_cmd("add", "--area", "Everyone", "Nu.", "--by", "S", today=date(2031, 5, 1))
+        self.assertIn("- **Delta.** An older lesson. (Session A)\n\n- **Epsilon.** A lesson after a stray blank "
+                      "line. (Session D)\n- Nu. (S)\n\n**Chat tools**", self.text())
+
+    def test_the_same_line_twice_is_written_once(self):
+        self.run_cmd("add", "--area", "Everyone", "Xi.", "--by", "S")
+        before = self.text()
+        code, out, _ = self.run_cmd("add", "--area", "Everyone", "Xi.", "--by", "S")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.text(), before)
+        self.assertIn("already", out)
+
+    def test_a_leading_bullet_and_an_existing_by_are_not_doubled(self):
+        self.run_cmd("add", "--area", "Everyone", "- Omicron. (S)", "--by", "S")
+        self.assertIn("\n- Omicron. (S)\n", self.text())
+        self.assertNotIn("- - Omicron", self.text())
+        self.assertNotIn("(S) (S)", self.text())
+
+    def test_refuses_a_multi_line_or_empty_lesson_and_writes_nothing(self):
+        for lesson in ("one\ntwo", "   ", ""):
+            code, _, err = self.run_cmd("add", "--area", "Everyone", lesson, "--by", "S")
+            self.assertEqual(code, 2, lesson)
+            self.assertIn("lesson", err)
+        for area in ("", "a*b", "x\ny"):
+            code, _, err = self.run_cmd("add", "--area", area, "Pi.", "--by", "S")
+            self.assertEqual(code, 2, area)
+        self.assertEqual(self.text(), SAMPLE)
+
+    def test_a_missing_bulletin_is_refused_not_created(self):
+        self.file.unlink()
+        code, _, err = self.run_cmd("add", "--area", "Everyone", "Rho.", "--by", "S")
+        self.assertEqual(code, 2)
+        self.assertIn("no bulletin", err)
+        self.assertFalse(self.file.exists())
+
+    def test_keeps_the_files_mode(self):
+        os.chmod(self.file, 0o600)
+        self.run_cmd("add", "--area", "Everyone", "Sigma.", "--by", "S")
+        self.assertEqual(os.stat(self.file).st_mode & 0o777, 0o600)
+
+
+class PendingAndSent(Base):
+    def lines(self, out):
+        return [x for x in out.splitlines() if x.startswith("- ")]
+
+    def test_with_no_pointer_yet_pending_shows_the_newest_section(self):
+        code, out, err = self.run_cmd("pending")
+        self.assertEqual(code, 10)
+        self.assertEqual(self.lines(out), ["- **Alpha.** First lesson of the day. (Session A)",
+                                           "- **Beta.** Second lesson. (Session B)",
+                                           "- **Gamma.** Tag before you build. (Session C)"])
+        self.assertIn("## 2031-05-02", out)
+        self.assertIn("**Release work**", out)
+        self.assertIn("no pointer recorded yet", err)
+
+    def test_sent_then_pending_is_quiet_then_shows_only_the_new_line(self):
+        self.run_cmd("pending")
+        code, out, _ = self.run_cmd("sent")
+        self.assertEqual(code, 0)
+        self.assertIn("3 lessons", out)
+        code, out, _ = self.run_cmd("pending")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.lines(out), [])
+        self.assertIn("no new lessons", out)
+        self.run_cmd("add", "--area", "Chat tools", "Tau.", "--by", "S")
+        code, out, _ = self.run_cmd("pending")
+        self.assertEqual(code, 10)
+        self.assertEqual(self.lines(out), ["- Tau. (S)"])
+        self.assertIn("**Chat tools**", out)
+
+    def test_a_hand_added_line_is_pending_too(self):
+        self.run_cmd("pending")
+        self.run_cmd("sent")
+        self.file.write_text(self.text().replace("(Session C)\n", "(Session C)\n- Upsilon, by hand. (H)\n"),
+                             encoding="utf-8")
+        code, out, _ = self.run_cmd("pending")
+        self.assertEqual(code, 10)
+        self.assertEqual(self.lines(out), ["- Upsilon, by hand. (H)"])
+
+    def test_a_line_added_after_pending_stays_pending_after_sent(self):
+        self.run_cmd("pending")
+        self.run_cmd("add", "--area", "Everyone", "Phi.", "--by", "S")
+        self.run_cmd("sent")
+        code, out, _ = self.run_cmd("pending")
+        self.assertEqual(code, 10)
+        self.assertEqual(self.lines(out), ["- Phi. (S)"])
+
+    def test_sent_without_a_pending_listing_is_refused(self):
+        code, _, err = self.run_cmd("sent")
+        self.assertEqual(code, 2)
+        self.assertIn("bulletin pending", err)
+        self.run_cmd("pending")
+        self.assertEqual(self.run_cmd("sent")[0], 0)
+        self.assertEqual(self.run_cmd("sent")[0], 2)    # one pointer per listing
+
+    def test_pending_json(self):
+        self.run_cmd("pending")
+        self.run_cmd("sent")
+        self.run_cmd("add", "--area", "Indexes", "Chi.", "--by", "S")
+        code, out, _ = self.run_cmd("pending", "--json")
+        self.assertEqual(code, 10)
+        self.assertEqual(json.loads(out), [{"date": "2031-05-02", "area": "Indexes", "line": "- Chi. (S)"}])
+
+    def test_each_bulletin_file_keeps_its_own_pointer(self):
+        other = self.root / "other.md"
+        other.write_text(SAMPLE, encoding="utf-8")
+        self.run_cmd("pending")
+        self.run_cmd("sent")
+        out, err = io.StringIO(), io.StringIO()
+        code = bulletin.run(["--file", str(other), "pending"], out, err, today=TODAY, state_dir=str(self.state))
+        self.assertEqual(code, 10)
+
+    def test_state_files_live_only_in_the_state_folder(self):
+        self.run_cmd("pending")
+        self.run_cmd("sent")
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), ["config", "lessons.md"])
+        for p in self.state.rglob("*"):
+            self.assertTrue(str(p.resolve()).startswith(str(self.root.resolve())))
+
+
+ESC = "\x1b[2J\x1b]0;owned\x07"
+SEPARATORS = (" ", " ", "\x85", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e")
+
+
+class SeparatorsAndEscapes(Base):
+    """A lesson is one line by the same rule the reader uses, and nothing printed carries a control."""
+
+    def test_add_refuses_every_line_separator_and_control_in_lesson_by_and_area(self):
+        for bad in SEPARATORS + (ESC, "\x00", "\t", "\x7f", "\x9b"):
+            for argv in (["--area", "Everyone", "A%sB" % bad, "--by", "S"],
+                         ["--area", "Everyone", "Fine.", "--by", "S%s" % bad],
+                         ["--area", "Ever%sone" % bad, "Fine.", "--by", "S"]):
+                code, _, err = self.run_cmd("add", *argv)
+                self.assertEqual(code, 2, (repr(bad), argv))
+        self.assertEqual(self.text(), SAMPLE)
+
+    def test_a_separator_in_a_hand_edited_line_cannot_forge_a_section_or_bullet(self):
+        forged = "- **Real.** One line.  ## 2031-06-01 **Forged** - forged bullet (X)"
+        self.file.write_text(SAMPLE.replace("- **Gamma.** Tag before you build. (Session C)", forged),
+                             encoding="utf-8")
+        got = bulletin.entries(self.text())
+        self.assertNotIn("2031-06-01", [e["date"] for e in got])
+        self.assertNotIn("Forged", [e["area"] for e in got])
+        self.assertEqual([e for e in got if "forged" in e["line"]][0]["area"], "Release work")
+        before = self.text()
+        self.run_cmd("add", "--area", "Release work", "After.", "--by", "S")
+        self.assertEqual(self.text(), before.replace(forged, forged + "\n- After. (S)"))
+
+    def test_pending_prints_no_escape_or_separator_from_a_hand_edited_file(self):
+        self.run_cmd("pending")
+        self.run_cmd("sent")
+        self.file.write_text(self.text().replace(
+            "(Session C)\n", "(Session C)\n- Bad %s line two (H)\n\n**Are%sa**\n- Second (H)\n" % (ESC, ESC)),
+            encoding="utf-8")
+        code, out, _ = self.run_cmd("pending")
+        self.assertEqual(code, 10)
+        for ch in ("\x1b", "\x07", " "):
+            self.assertNotIn(ch, out)
+        self.assertIn("- Bad", out)
+        code, out, _ = self.run_cmd("pending", "--json")
+        self.assertTrue(out.isascii())
+        for e in json.loads(out):
+            for v in e.values():
+                for ch in ("\x1b", "\x07", " "):
+                    self.assertNotIn(ch, v)
+
+
+class ByDefaultsToTheSession(Base):
+    def test_no_by_and_no_session_is_refused_with_the_fix(self):
+        out, err = io.StringIO(), io.StringIO()
+        code = bulletin.run(["--file", str(self.file), "add", "--area", "Everyone", "Psi."], out, err,
+                            today=TODAY, state_dir=str(self.state), session_name=lambda: None)
+        self.assertEqual(code, 2)
+        self.assertIn("--by", err.getvalue())
+        self.assertEqual(self.text(), SAMPLE)
+
+    def test_no_by_uses_the_calling_sessions_name(self):
+        out, err = io.StringIO(), io.StringIO()
+        code = bulletin.run(["--file", str(self.file), "add", "--area", "Everyone", "Omega."], out, err,
+                            today=TODAY, state_dir=str(self.state), session_name=lambda: "Docs Site")
+        self.assertEqual(code, 0, err.getvalue())
+        self.assertIn("- Omega. (Docs Site)\n", self.text())
+
+
+class EntryPoint(unittest.TestCase):
+    """The real `python -m fleetwatch bulletin` against a temp HOME, config folder and bulletin copy."""
+
+    def test_add_pending_sent_through_the_cli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            f = root / "lessons.md"
+            f.write_text(SAMPLE, encoding="utf-8")
+            env = dict(os.environ, HOME=str(root / "home"), FLEETWATCH_CONFIG_DIR=str(root / "cfg"),
+                       FLEETWATCH_NO_MIGRATE="1", PYTHONPATH=str(ROOT), XDG_STATE_HOME=str(root / "state"))
+            env.pop("FLEETWATCH_BULLETIN", None)
+
+            def cli(*argv):
+                p = subprocess.run([sys.executable, "-m", "fleetwatch", "bulletin", "--file", str(f)] + list(argv),
+                                   capture_output=True, text=True, env=env, cwd=str(root), timeout=60)
+                return p.returncode, p.stdout, p.stderr
+
+            self.assertEqual(cli("pending")[0], 10)
+            self.assertEqual(cli("sent")[0], 0)
+            code, out, err = cli("add", "--area", "Everyone", "Via the CLI.", "--by", "CLI Test")
+            self.assertEqual(code, 0, err)
+            code, out, _ = cli("pending")
+            self.assertEqual(code, 10)
+            self.assertIn("- Via the CLI. (CLI Test)", out)
+            written = [p for p in root.rglob("*") if p.is_file()]
+            self.assertTrue(written)
+            for p in written:
+                self.assertTrue(str(p).startswith(str(root)), p)
+            self.assertTrue((root / "cfg").is_dir())
+
+    def test_env_names_the_default_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            f = root / "lessons.md"
+            f.write_text(SAMPLE, encoding="utf-8")
+            env = dict(os.environ, HOME=str(root / "home"), FLEETWATCH_CONFIG_DIR=str(root / "cfg"),
+                       FLEETWATCH_NO_MIGRATE="1", PYTHONPATH=str(ROOT), FLEETWATCH_BULLETIN=str(f))
+            p = subprocess.run([sys.executable, "-m", "fleetwatch", "bulletin", "pending"],
+                               capture_output=True, text=True, env=env, cwd=str(root), timeout=60)
+            self.assertEqual(p.returncode, 10, p.stderr)
+            self.assertIn("**Alpha.**", p.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
