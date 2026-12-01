@@ -195,6 +195,27 @@ class RefreshRoutingLoggingTests(unittest.TestCase):
         self.assertNotIn("beta", out)
         self.assertNotIn("secret-course", out)
 
+    def test_routing_failure_closes_run_marker_with_error(self):
+        refresh.configure(settings.indexer(raw={
+            "paths": {"data_dir": str(self.base / "data"), "projects_dir": str(self.base / "projects")},
+            "routing": {
+                "catch_all": "alpha",
+                "sources": {"codex": str(self.codex_dir), "antigravity": []},
+            },
+        }, cfg_dir=self.base / "config"))
+        marker_path = refresh.ROOT / "logs" / "refresh_run.json"
+        out = io.StringIO()
+        with mock.patch.object(refresh, "load_registry", return_value=self.reg), \
+                contextlib.redirect_stdout(out), \
+                self.assertRaises(routing.RoutingError) as cm:
+            refresh._main([])
+        self.assertTrue(marker_path.exists())
+        marker = json.loads(marker_path.read_text())
+        self.assertIsNotNone(marker["ended"])
+        self.assertGreaterEqual(marker["ended"], marker["started"])
+        self.assertEqual(marker["finished"], [])
+        self.assertIn(str(cm.exception), marker.get("error", ""))
+
 
 class RoutingFastPathTests(unittest.TestCase):
     def test_warm_run_skips_opening_antigravity_dbs_and_caches_unroutable_files(self):
