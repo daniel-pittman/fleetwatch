@@ -20,7 +20,7 @@ def parser():
     add.add_argument("what")
     add.add_argument("--due", required=True)
     add.add_argument("--kind", choices=sorted(data.KINDS), default="todo")
-    add.add_argument("--not-yours", action="store_true")
+    add.add_argument("--theirs", "--not-yours", dest="not_yours", action="store_true")
     for action in ("done", "remove"):
         cmd = todo_sub.add_parser(action)
         cmd.add_argument("match", help="an item ID or unique part of its text")
@@ -39,6 +39,11 @@ def parser():
 
 
 def _match(entries, query, field):
+    if not query.strip():
+        raise write_status.StatusError("match must not be empty", 2)
+    if len(query) < 4 and any(isinstance(item, dict) and item.get("id", "").startswith(query.lower())
+                              for item in entries):
+        raise write_status.StatusError("an item ID prefix needs at least 4 characters", 2)
     choices = []
     for index, item in enumerate(entries):
         label = item.get(field, "") if isinstance(item, dict) else str(item)
@@ -87,7 +92,8 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
             raise write_status.StatusError("%s (--force writes anyway)" % reason, 3)
         name, sid = data.clean(rec["name"]).strip(), rec["sessionId"]
         with write_status.locked(paths["status"]):
-            doc = write_status.current(paths["status"], name, sid)
+            taken = []
+            doc = write_status.current(paths["status"], name, sid, paths["sessions"], taken)
             if not isinstance(doc, dict):
                 raise write_status.StatusError("status file is not an object", 2)
             doc = dict(doc)
@@ -135,6 +141,8 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
             doc["updated"] = (now or datetime.now().astimezone()).isoformat(timespec="seconds")
             write_status.write_document(paths["status"], doc)
         print(message, file=out)
+        if taken:
+            print("took over status file from session %s (no longer running)" % taken[0], file=out)
         return 0
     except (write_status.StatusError, OSError, ValueError) as exc:
         print("fleetwatch status: %s" % data.clean(str(exc))[:500], file=err)

@@ -4,7 +4,9 @@ import json
 import os
 import sys
 import threading
+import time
 from datetime import datetime, timedelta
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -176,3 +178,166 @@ class StatusIntent(Tree):
             thread.join()
         self.assertEqual(sorted(results), [0, 0])
         self.assertEqual({x["q"] for x in self.doc()["questions"]}, {"First?", "Second?"})
+
+    def test_clear_takes_over_stopped_session_and_keeps_items(self):
+        self.write_status({"persona": "Robin", "working_on": "old", "questions": ["Keep?"],
+                           "upcoming": [{"what": "Keep task", "due": "2026-12-10", "yours": True}],
+                           "remind": ["Keep note"]})
+        self.command("working-on", "old")  # assign stable IDs to both items
+        previous = self.doc()
+        self.reg("My Session", "sid-new", pid=300)
+        code, out, err = self.command("working-on", "new")
+        self.assertEqual(code, 0, err)
+        self.assertIn("took over status file from session sid-9 (no longer running)", out)
+        expected = {**previous, "sessionId": "sid-new", "working_on": "new"}
+        expected["updated"] = self.doc()["updated"]
+        self.assertEqual(self.doc(), expected)
+
+    def test_successor_write_takes_over_and_keeps_other_fields(self):
+        self.command("question", "add", "Keep?")
+        self.command("todo", "add", "Keep task", "--due", "2026-12-10")
+        previous = self.doc()
+        self.reg("My Session", "sid-next", pid=300)
+        code, out, err = self.write_status({"working_on": "new"})
+        self.assertEqual(code, 0, err)
+        self.assertIn("took over status file from session sid-9 (no longer running)", out)
+        self.assertEqual(self.doc()["questions"], previous["questions"])
+        self.assertEqual(self.doc()["upcoming"], previous["upcoming"])
+
+    def test_two_live_sessions_refuse_takeover_without_writing(self):
+        self.command("question", "add", "Keep?")
+        before = self.raw()
+        self.reg("My Session", "sid-next", pid=300)
+        self.reg("Other Session", "sid-9", pid=301)
+        with mock.patch.object(data, "pid_alive", side_effect=lambda pid: pid == 301):
+            for action in (lambda: self.command("working-on", "new"),
+                           lambda: self.write_status({"working_on": "new"})):
+                code, _, err = action()
+                self.assertEqual(code, 2)
+                self.assertIn("/rename", err)
+                self.assertEqual(self.raw(), before)
+
+    def test_recent_busy_session_refuses_takeover(self):
+        self.command("question", "add", "Keep?")
+        before = self.raw()
+        self.reg("My Session", "sid-next", pid=300)
+        self.reg("Former", "sid-9", pid=301,
+                 extra={"status": "busy", "updatedAt": int(time.time() * 1000)})
+        with mock.patch.object(data, "pid_alive", return_value=False):
+            code, _, err = self.write_status({"working_on": "new"})
+        self.assertEqual(code, 2, err)
+        self.assertIn("/rename", err)
+        self.assertEqual(self.raw(), before)
+
+    def test_write_status_reports_removed_questions_without_refusing(self):
+        self.command("question", "add", "Which form?")
+        ident = self.doc()["questions"][0]["id"]
+        code, _, err = self.write_status({"questions": []})
+        self.assertEqual(code, 0, err)
+        self.assertIn("removed question %s: Which form?" % ident, err)
+        self.assertEqual(self.doc()["questions"], [])
+
+    def test_removing_due_from_protected_nonowner_needs_change(self):
+        due = (datetime.now().astimezone().date() + timedelta(days=3)).isoformat()
+        self.write_status({"upcoming": [{"what": "Near event", "due": due, "yours": False}]})
+        before = self.raw()
+        replacement = {"upcoming": [{"what": "Near event", "yours": False}]}
+        code, _, err = self.write_status(replacement)
+        self.assertEqual(code, 2, err)
+        self.assertIn("--change", err)
+        self.assertEqual(self.raw(), before)
+        self.assertEqual(self.write_status(replacement, "--change", "Near event")[0], 0)
+
+    def test_invalid_due_names_item_for_stored_and_new_values(self):
+        self.write_status({"upcoming": [{"what": "Real task", "due": "2026-12-10", "yours": True}]})
+        doc = self.doc()
+        doc["upcoming"][0]["due"] = "bad-date"
+        with open(self.target, "w") as fh:
+            json.dump(doc, fh)
+        code, _, err = self.write_status({"upcoming": [{"what": "Real task", "due": "2026-12-11", "yours": True}]})
+        self.assertEqual(code, 2, err)
+        self.assertIn("Real task", err)
+        doc["upcoming"][0]["due"] = "2026-12-10"
+        with open(self.target, "w") as fh:
+            json.dump(doc, fh)
+        code, _, err = self.write_status({"upcoming": [{"what": "Real task", "due": "bad-date", "yours": True}]})
+        self.assertEqual(code, 1, err)
+        self.assertIn("Real task", err)
+
+    def test_owner_text_and_kind_edits_under_same_id_need_change(self):
+        self.command("todo", "add", "Original", "--due", "2026-12-10")
+        item = self.doc()["upcoming"][0]
+        before = self.raw()
+        for edits in ({"what": "Rewritten"}, {"kind": "deadline"}):
+            changed = {**item, **edits}
+            code, _, err = self.write_status({"upcoming": [changed]})
+            self.assertEqual(code, 2, err)
+            self.assertIn("--change", err)
+            self.assertEqual(self.raw(), before)
+        self.assertEqual(self.write_status({"upcoming": [{**item, "what": "Rewritten"}]},
+                                           "--change", item["id"])[0], 0)
+
+    def test_duplicate_text_replacements_match_ids_before_text(self):
+        earlier = (datetime.now().astimezone().date() + timedelta(days=2)).isoformat()
+        later = (datetime.now().astimezone().date() + timedelta(days=5)).isoformat()
+        self.command("todo", "add", "Repeated", "--due", later)
+        self.command("todo", "add", "Repeated", "--due", earlier)
+        items = self.doc()["upcoming"]
+        code, _, err = self.write_status({"upcoming": list(reversed(items))})
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.doc()["upcoming"], list(reversed(items)))
+
+    def test_duplicate_text_cannot_spend_another_items_id(self):
+        due = (datetime.now().astimezone().date() + timedelta(days=2)).isoformat()
+        self.command("todo", "add", "Repeated", "--due", due)
+        self.command("todo", "add", "Repeated", "--due", due)
+        first, second = self.doc()["upcoming"]
+        before = self.raw()
+        code, _, err = self.write_status({"upcoming": [second]}, "--drop", second["id"])
+        self.assertEqual(code, 2, err)
+        self.assertIn(first["id"], err)
+        self.assertEqual(self.raw(), before)
+
+    def test_empty_match_and_short_id_prefix_are_refused(self):
+        self.command("question", "add", "Which form?")
+        ident = self.doc()["questions"][0]["id"]
+        before = self.raw()
+        for query in ("", ident[:3]):
+            code, _, err = self.command("question", "answer", query)
+            self.assertEqual(code, 2, err)
+            self.assertEqual(self.raw(), before)
+        self.assertEqual(self.command("question", "answer", ident[:4])[0], 0)
+
+    def test_malformed_status_file_names_path_and_move_aside(self):
+        with open(self.target, "w") as fh:
+            fh.write("{broken")
+        for action in (lambda: self.command("working-on", "new"),
+                       lambda: self.write_status({"working_on": "new"})):
+            code, _, err = action()
+            self.assertEqual(code, 2)
+            self.assertIn(self.target, err)
+            self.assertIn("move it aside", err)
+        with open(self.target) as fh:
+            self.assertEqual(fh.read(), "{broken")
+
+    def test_fallback_scan_is_sorted(self):
+        for filename, value in (("z.json", "last"), ("a.json", "first")):
+            with open(os.path.join(self.paths["status"], filename), "w") as fh:
+                json.dump({"session": "Former", "sessionId": "sid-9", "working_on": value}, fh)
+        original_glob = write_status.glob.glob
+        with mock.patch.object(write_status.glob, "glob", side_effect=lambda pattern: list(reversed(original_glob(pattern)))):
+            code, out, err = self.command("show", "--json")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["working_on"], "first")
+
+    def test_renamed_write_warns_about_watches_from_old_file(self):
+        self.write_status({"watches": [{"kind": "pr_stale", "repo": "example-org/widget", "days": 3}]})
+        self.reg("New Name", "sid-9", pid=300)
+        code, _, err = self.write_status({"working_on": "new"})
+        self.assertEqual(code, 0, err)
+        self.assertIn("drops the 1 watch", err)
+
+    def test_theirs_alias_adds_nonowner_item(self):
+        code, _, err = self.command("todo", "add", "Team event", "--due", "2026-12-10", "--theirs")
+        self.assertEqual(code, 0, err)
+        self.assertFalse(self.doc()["upcoming"][0]["yours"])
