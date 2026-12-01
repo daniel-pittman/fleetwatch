@@ -7,6 +7,7 @@ import io
 import json
 import os
 import plistlib
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -1614,7 +1615,7 @@ class AddDocs(unittest.TestCase):
         self.as_owner_session()
         before = self.digest()
         code, out, err = self.run_cli("docs", "add", "fleet-dev-session", "--docs", str(self.notes))
-        self.assertEqual((code, "already has a docs entry for" in err), (2, True))
+        self.assertEqual((code, "already has the include glob" in err), (2, True))
         code, out, err = self.run_cli("docs", "add", "fleet-dev-session", "--docs", str(self.emails),
                                       "--label", "docs")
         self.assertEqual((code, "labeled" in err), (2, True))
@@ -1675,6 +1676,75 @@ class AddDocs(unittest.TestCase):
         ix = refresh.Index("fleet-dev-session", reg["indexes"]["fleet-dev-session"], reg["defaults"])
         found = [p.name for spec in ix.docs_specs() for p, _l, _r in refresh.doc_corpus.discover(spec)]
         self.assertIn("new.md", found)
+
+    # -- widening an existing docs entry
+    def widen(self, *globs, folder=None):
+        argv = ["docs", "add", "fleet-dev-session", "--docs", str(folder or self.notes)]
+        for g in globs:
+            argv += ["--include", g]
+        return self.run_cli(*argv)
+
+    def test_docs_add_on_a_listed_folder_widens_its_entry(self):
+        self.join("--docs", str(self.notes), "--include", "top*.md")
+        self.as_owner_session()
+        (self.notes / "sub" / "extra.md").write_text("# Extra\n\nA second note.\n")
+        code, out, err = self.widen("sub/extra.md", "sub/d*.md")
+        self.assertEqual(code, 0, err)
+        docs = self.entry()["docs"]
+        self.assertEqual(len(docs), 1)
+        self.assertEqual(docs[0]["include"], ["top*.md", "sub/extra.md", "sub/d*.md"])
+        self.assertIn("widened docs entry", out)
+        self.assertIn("3 of 3 files match", out)
+        reg = indexes.load_registry()
+        ix = refresh.Index("fleet-dev-session", reg["indexes"]["fleet-dev-session"], reg["defaults"])
+        found = sorted(p.name for spec in ix.docs_specs() for p, _l, _r in refresh.doc_corpus.discover(spec))
+        self.assertEqual(found, ["deep.md", "extra.md", "top.md"])
+
+    def test_widening_an_entry_without_include_keeps_the_default_glob(self):
+        self.join("--docs", str(self.notes))
+        self.as_owner_session()
+        code, out, err = self.widen("*.txt")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.entry()["docs"][0]["include"], ["**/*.md", "*.txt"])
+
+    def test_a_glob_already_in_the_entry_is_refused_and_nothing_changes(self):
+        self.join("--docs", str(self.notes), "--include", "top*.md")
+        self.as_owner_session()
+        before = self.digest()
+        for globs in (("top*.md",), ("new*.md", "top*.md")):
+            code, out, err = self.widen(*globs)
+            self.assertEqual(code, 2, globs)
+            self.assertIn("already has the include glob", err)
+        self.assertEqual(self.digest(), before)
+
+    def test_widening_applies_the_never_index_and_ownership_checks(self):
+        self.join("--docs", str(self.notes), "--include", "top*.md")
+        before = self.digest()
+        self.who = indexes.Caller("session", ("Someone Else", SID2))
+        code, out, err = self.widen("sub/*.md")
+        self.assertNotEqual(code, 0)
+        self.as_owner_session()
+        code, out, err = self.widen("[g]rades/*.md")
+        self.assertEqual(code, 3, err)
+        self.assertIn("never indexed", err)
+        self.assertEqual(self.digest(), before)
+
+    def test_the_hint_for_a_file_in_a_listed_folder_widens_with_its_own_name(self):
+        self.join("--docs", str(self.notes), "--include", "top*.md")
+        self.as_owner_session()
+        doc = self.notes / "sub" / "deep[1].md"
+        doc.write_text("# One\n\nFiled in a listed folder.\n")
+        reg = indexes.load_registry()
+        hint = refresh.not_selected_hint(["index-now", "fleet-dev-session", str(doc)], reg)
+        cmd = [l for l in hint.splitlines() if "docs add" in l][0]
+        self.assertNotIn("**/*.md", cmd)
+        self.assertIn(str(self.notes), cmd)
+        code, out, err = self.run_cli(*shlex.split(cmd)[2:])
+        self.assertEqual(code, 0, err)
+        reg = indexes.load_registry()
+        ix = refresh.Index("fleet-dev-session", reg["indexes"]["fleet-dev-session"], reg["defaults"])
+        found = sorted(p.name for spec in ix.docs_specs() for p, _l, _r in refresh.doc_corpus.discover(spec))
+        self.assertEqual(found, ["deep[1].md", "top.md"])
 
 
 # ----------------------------------------------------------------- guard on index commands

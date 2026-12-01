@@ -1223,18 +1223,29 @@ def private_dirs(*dirs):
             pass
 
 
-def not_selected_hint(argv):
+def not_selected_hint(argv, reg=None):
     """For `index-now NAME PATH` refused because no docs entry selects PATH: the command that
-    adds the file's folder to an index the caller owns (empty for any other command)."""
+    adds it to an index the caller owns (empty for any other command). A file inside a folder the
+    index already lists widens that entry with a glob that names the file alone, so the folder's
+    other documents stay out; any other file adds its folder."""
     if len(argv) < 3 or argv[0] != "index-now":
         return ""
     path = Path(os.path.abspath(os.path.expanduser(argv[2])))
     if not path.parent.is_dir():
         return ""
-    return ("\nTo index it, the index's owner session adds its folder:\n"
+    folder, glob = path.parent, "**/*" + (path.suffix or ".md")
+    entry = ((reg or {}).get("indexes") or {}).get(argv[1]) or {}
+    for d in entry.get("docs") or []:
+        try:
+            base = Path(os.path.expanduser(str(d["path"]))).resolve()
+            rel = path.resolve().relative_to(base)
+        except (KeyError, TypeError, ValueError, OSError):
+            continue
+        folder, glob = Path(os.path.expanduser(str(d["path"]))), globmod.escape(rel.as_posix())
+        break
+    return ("\nTo index it, the index's owner session adds it:\n"
             "  fleetwatch index docs add %s --docs %s --include %s"
-            % (shlex.quote(argv[1]), shlex.quote(str(path.parent)),
-               shlex.quote("**/*" + (path.suffix or ".md"))))
+            % (shlex.quote(argv[1]), shlex.quote(str(folder)), shlex.quote(glob)))
 
 
 def main(argv=None):
@@ -1250,7 +1261,11 @@ def main(argv=None):
     except doc_corpus.NeverIndexed as e:
         sys.exit(str(e))
     except doc_corpus.NotSelected as e:
-        sys.exit(str(e) + not_selected_hint(sys.argv[1:] if argv is None else list(argv)))
+        try:
+            reg = load_registry()
+        except Exception:
+            reg = None
+        sys.exit(str(e) + not_selected_hint(sys.argv[1:] if argv is None else list(argv), reg))
     except (UnknownIndex, routing.RoutingError) as e:
         sys.exit(str(e))
 
