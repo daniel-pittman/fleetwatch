@@ -499,7 +499,8 @@ def discover_runs(sources, settings, cache_path=None, claimed_fn=None, stats=Non
                 failed.add(sid)
                 continue
             cached = old_cache.get(key)
-            if isinstance(cached, dict) and cached.get("sig") == sig:
+            if (isinstance(cached, dict) and cached.get("sig") == sig
+                    and (cached.get("folder") is not None or cached.get("start_time") is not None)):
                 cache_hits += 1
                 folder = cached.get("folder")
                 start_epoch = cached.get("start_time")
@@ -514,9 +515,16 @@ def discover_runs(sources, settings, cache_path=None, claimed_fn=None, stats=Non
                 if (folder is None or start_epoch is None) and getattr(src, "transient_failure", False):
                     failed.add(sid)
                     continue
+            if folder is None and start_epoch is None:
+                # A (None, None) result can come from a transient read error (OSError,
+                # sqlite3.Error, ZstdError, Antigravity ShapeError); leave it uncached so
+                # the next refresh retries it.
+                failed.add(sid)
+                continue
             if folder is None or start_epoch is None:
-                # Non-transient unroutable files are cached by sig so unchanged files are not reread.
-                new_cache[key] = {"sig": sig, "folder": None, "start_time": None}
+                # Partially readable files (missing cwd or start time only) are cached by sig
+                # with their known field preserved so unchanged unroutable files stay cached.
+                new_cache[key] = {"sig": sig, "folder": folder, "start_time": start_epoch}
                 failed.add(sid)
                 continue
             new_cache[key] = {"sig": sig, "folder": folder, "start_time": start_epoch}

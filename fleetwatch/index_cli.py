@@ -383,14 +383,27 @@ def _docs_entries(paths, include, labels, single_label="docs"):
     return out
 
 
+def _docs_label(d):
+    """Effective label of a docs entry: its `label` field when set, else its folder's name."""
+    return str(d.get("label") or Path(os.path.expanduser(str(d.get("path")))).name)
+
+
+def _docs_report_lines(entries):
+    """The glob warning and match count lines for docs entries."""
+    lines = []
+    for d in entries:
+        warn = indexes.include_warning(os.path.expanduser(d["path"]), d.get("include") or ["**/*.md"])
+        if warn:
+            lines.append(warn)
+        matched, total = indexes.match_counts(d)
+        lines.append("docs %s: %d of %d files match" % (_docs_label(d), matched, total))
+    return lines
+
+
 def _print_docs_report(entries):
     """After a docs entry is written: the glob warning, and how many documents it selects."""
-    for d in entries:
-        warn = indexes.include_warning(os.path.expanduser(d["path"]), d["include"])
-        if warn:
-            print(warn)
-        matched, total = indexes.match_counts(d)
-        print("docs %s: %d of %d files match" % (d["label"], matched, total))
+    for line in _docs_report_lines(entries):
+        print(line)
 
 
 def _entry_file(name):
@@ -525,7 +538,7 @@ def _append_docs(name, docs):
     every comment stays where it was. A folder the index already lists gets the new include globs
     appended to its entry, and a glob already there refuses the whole change; so does a new
     entry whose label matches one already there (labels compared without case). Returns the file,
-    the requested entries that widened one, and every spec that changed as it now stands."""
+    the summary lines, and the report lines (all formatted before the write)."""
     import copy
     from . import config
     entry_file = _entry_file(name)
@@ -538,9 +551,8 @@ def _append_docs(name, docs):
             raise IndexesError("the docs list of %s in %s is not a list of entries; edit it by hand"
                                % (name, entry_file.name))
         real = [os.path.realpath(os.path.expanduser(str(d.get("path")))) for d in have]
-        labels = {str(d.get("label") or Path(os.path.expanduser(str(d.get("path")))).name).casefold()
-                  for d in have}
-        widen, fresh = {}, []
+        labels = {_docs_label(d).casefold() for d in have}
+        widen, fresh, widened_labels = {}, [], {}
         for d in docs:
             where = os.path.realpath(os.path.expanduser(d["path"]))
             if where in real:
@@ -551,6 +563,7 @@ def _append_docs(name, docs):
                         raise IndexesError("index %s already has the include glob %r for %s; nothing "
                                            "was changed" % (name, g, d["path"]))
                 widen[pos] = widen.get(pos, []) + list(d["include"])
+                widened_labels[id(d)] = _docs_label(have[pos])
                 continue
             if d["label"].casefold() in labels:
                 raise IndexesError("index %s already has a docs entry labeled %r; pass --label "
@@ -571,9 +584,17 @@ def _append_docs(name, docs):
             raise IndexesError("the entry for %s in %s is not in a layout this command can extend "
                                "line by line, so nothing was changed; edit its docs list by hand"
                                % (name, entry_file.name))
+        specs = [grown[p] for p in widen] + fresh
+        summary = [
+            ("widened docs entry %s (%s) of index %s with %s"
+             % (widened_labels[id(d)], d["path"], name, ", ".join(d["include"])))
+            if id(d) in widened_labels else
+            ("added docs entry %s (%s) to index %s" % (d["label"], d["path"], name))
+            for d in docs
+        ]
+        report = _docs_report_lines(specs)
         config.atomic_write(str(entry_file), new)
-    specs = [grown[p] for p in widen] + fresh
-    return entry_file, [d for d in docs if d not in fresh], specs
+    return entry_file, summary, report
 
 
 def cmd_docs(reg, args):
@@ -626,15 +647,12 @@ def cmd_docs(reg, args):
     for d in docs:
         if not os.path.isdir(os.path.expanduser(d["path"])):
             raise IndexesError("the docs folder %s does not exist" % d["path"])
-    entry_file, widened, specs = _append_docs(name, docs)
-    for d in docs:
-        if d in widened:
-            print("widened docs entry %s (%s) of index %s with %s"
-                  % (d["label"], d["path"], name, ", ".join(d["include"])))
-        else:
-            print("added docs entry %s (%s) to index %s" % (d["label"], d["path"], name))
+    entry_file, summary, report = _append_docs(name, docs)
+    for line in summary:
+        print(line)
     print("registry entry: %s" % tilde(entry_file))
-    _print_docs_report(specs)
+    for line in report:
+        print(line)
     print("next: fleetwatch index refresh %s" % name)
     return 0
 

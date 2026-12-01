@@ -130,6 +130,21 @@ class MacosCaskRetryTests(unittest.TestCase):
         ])
         self.assertIn(["--cache", "--cask", "libreoffice"], calls)
 
+    def test_sha256_mismatch_wording_deletes_only_cached_file_and_retries_once(self):
+        proc, calls, cached_dmg, other_dmg = self._run_step([
+            (1, "Error: SHA256 mismatch\nExpected: deadbeef\nActual: cafebabe"),
+            (0, ""),
+        ])
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertFalse(cached_dmg.exists())
+        self.assertTrue(other_dmg.exists())
+        cask_calls = [c for c in calls if c[:1] == ["install"] and "--cask" in c]
+        self.assertEqual(cask_calls, [
+            ["install", "--cask", "libreoffice"],
+            ["install", "--cask", "libreoffice"],
+        ])
+        self.assertIn(["--cache", "--cask", "libreoffice"], calls)
+
     def test_second_checksum_failure_fails_the_step_and_runs_at_most_once(self):
         proc, calls, cached_dmg, other_dmg = self._run_step([
             (1, "Error: Cask libreoffice (26.8.3) reports different checksum"),

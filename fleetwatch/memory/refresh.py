@@ -1365,7 +1365,7 @@ def run_lock():
         yield True
 
 
-def _resolve_and_log_routing(reg, opts):
+def _resolve_and_log_routing(reg, opts, names=None):
     """Run resolve_routing(reg), store the plan on opts, and log start, per-index, and end lines."""
     print("[routing] started %s" % now_iso(), flush=True)
     r0 = time.monotonic()
@@ -1373,7 +1373,10 @@ def _resolve_and_log_routing(reg, opts):
     routing_s = round(time.monotonic() - r0, 1)
     opts.routing_plan = plan
     if isinstance(plan, routing.RoutingPlan):
+        allowed = set(names) if names is not None else None
         for idx_name in sorted(plan.index_durations):
+            if allowed is not None and idx_name not in allowed:
+                continue
             n_routed = len(plan.by_index.get(idx_name, ()))
             print("[%s] routing: %d sessions in %.2fs"
                   % (idx_name, n_routed, plan.index_durations[idx_name]), flush=True)
@@ -1391,7 +1394,12 @@ def _run_all(reg, names, opts):
     print("=== run started %s (%d indexes)" % (now_iso(), len(names)), flush=True)
     if mark:
         write_run_marker(t0, None, done)
-    routing_s = _resolve_and_log_routing(reg, opts)
+    try:
+        routing_s = _resolve_and_log_routing(reg, opts, names)
+    except BaseException as e:
+        if mark:
+            write_run_marker(t0, time.time(), done, error=str(e) or type(e).__name__)
+        raise
     if mark:
         write_run_marker(t0, None, done, routing_s=routing_s)
     failed, skipped = [], []
@@ -1427,16 +1435,18 @@ def refreshed_since(name, t0):
         return False
 
 
-def write_run_marker(started, ended, finished, routing_s=None):
+def write_run_marker(started, ended, finished, routing_s=None, error=None):
     """logs/refresh_run.json: when the last `refresh --all` run started and ended (None while it runs),
-    how long routing took, and the index names it finished. Times and names only. The board reads it
-    to tell a long run in progress from a stopped schedule. Written atomically, so a reader never sees
-    half a file."""
+    how long routing took, the index names it finished, and an error if routing failed. Times and names
+    only (plus any routing error). The board reads it to tell a long run in progress from a stopped
+    schedule. Written atomically, so a reader never sees half a file."""
     path = ROOT / "logs" / "refresh_run.json"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(path.name + ".tmp")
         doc = dict(started=started, ended=ended, finished=list(finished), routing_s=routing_s)
+        if error is not None:
+            doc["error"] = str(error)
         tmp.write_text(json.dumps(doc, indent=1))
         os.replace(tmp, path)
     except OSError:

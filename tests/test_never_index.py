@@ -284,6 +284,28 @@ class IndexFileNamesTheNeverIndexRule(unittest.TestCase):
         self.assertIn("is not selected by any docs entry", str(err))
         self.assertNotIsInstance(err, doc_corpus.NeverIndexed)
 
+    def test_an_unselected_never_index_file_is_still_refused_by_never_index_rule(self):
+        write(self.src / "grades" / "b.txt", "scores\n")
+        outside_roster = self.root / "outside" / "roster.txt"
+        write(outside_roster, "names\n")
+        link = self.src / "elsewhere" / "innocent.txt"
+        link.symlink_to(self.src / "grades" / "b.txt")
+        for path in (self.src / "grades" / "b.txt", outside_roster, link):
+            with self.subTest(path=path):
+                with self.assertRaises(doc_corpus.NotSelected) as cm:
+                    doc_corpus.convert_docs(*self.args, only=str(path))
+                self.assertIsInstance(cm.exception, doc_corpus.NeverIndexed)
+                self.assertIn("never-index rule", str(cm.exception))
+        # A rule-pack private_path_re also triggers NeverIndexed when no glob selects the file.
+        secret_txt = self.src / "secretcourse" / "plan.txt"
+        write(secret_txt, "plan\n")
+        args_rx = (self.args[0], self.args[1], self.args[2],
+                   PassScanner(re.compile("secretcourse", re.I)))
+        with self.assertRaises(doc_corpus.NotSelected) as cm:
+            doc_corpus.convert_docs(*args_rx, only=str(secret_txt))
+        self.assertIsInstance(cm.exception, doc_corpus.NeverIndexed)
+        self.assertIn("never-index rule", str(cm.exception))
+
     def test_no_docs_add_command_is_offered_for_a_never_index_file(self):
         path = self.src / "grades" / "b.md"
         with mock.patch.object(refresh, "_main", side_effect=doc_corpus.NeverIndexed(str(path))), \

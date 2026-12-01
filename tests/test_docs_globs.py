@@ -31,8 +31,12 @@ class CharacterClasses(unittest.TestCase):
             self.assertIsNone(indexes.docs_path_problem(self.dir, [g]), g)
 
     def test_a_class_that_cannot_be_expanded_is_refused(self):
-        for g in ("[!x]rades/**", "[a-z][a-z][a-z]/**"):
+        for g in ("[!x]rades/**", "[a-z][a-z][a-z]/**", "grades/[]/*.md", "grades/[z-a]/*.md"):
             self.assertIn("character class", indexes.docs_path_problem(self.dir, [g]) or "", g)
+
+    def test_empty_or_reversed_class_returns_none(self):
+        for g in ("[]", "grades/[]/*.md", "[z-a]", "grades/[z-a]/*.md", "grades/[a-bz-a]/*.md"):
+            self.assertIsNone(indexes.expand_classes(g), g)
 
     def test_expansion_spells_ranges_and_dedupes(self):
         self.assertEqual(indexes.expand_classes("[a-c]x[mM]"), ["axm", "axM", "bxm", "bxM", "cxm", "cxM"])

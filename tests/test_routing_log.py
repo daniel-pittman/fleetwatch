@@ -107,7 +107,7 @@ class RefreshRoutingLoggingTests(unittest.TestCase):
             },
         }
 
-    def _run_refresh(self, resolve_hook=None):
+    def _run_refresh(self, resolve_hook=None, argv=()):
         out = io.StringIO()
         real_resolve = refresh.resolve_routing
 
@@ -128,7 +128,7 @@ class RefreshRoutingLoggingTests(unittest.TestCase):
                 mock.patch.object(refresh, "resolve_routing", wrapped_resolve), \
                 contextlib.redirect_stdout(out), \
                 self.assertRaises(SystemExit) as cm:
-            refresh._main([])
+            refresh._main(list(argv))
         self.assertEqual(cm.exception.code, 0)
         return out.getvalue()
 
@@ -177,6 +177,45 @@ class RefreshRoutingLoggingTests(unittest.TestCase):
         self.assertRegex(rt_done2,
                          r"^\[routing\] finished .+: 1 sessions in \d+\.\d+s \(cache hits 1, misses 0, unplaced 0\)$")
 
+    def test_single_index_refresh_logs_routing_only_for_refreshed_index(self):
+        repo_p = self.base / "repos" / "protected"
+        repo_p.mkdir(parents=True)
+        proj_p = self.base / "projects" / "-protected"
+        sid_p = "33333333-3333-4333-8333-333333333333"
+        write_claude_transcript(proj_p, sid_p, cwd=repo_p)
+        self.reg["groups"]["ferpa"] = {"readers": []}
+        self.reg["indexes"]["secret-course"] = {
+            "group": "ferpa",
+            "owner_session": "Secret",
+            "owner_session_id": sid_p,
+            "transcripts": {"project_dir": [str(proj_p)], "sessions": [sid_p]},
+        }
+        out = self._run_refresh(argv=["--index", "alpha"])
+        self.assertIn("[alpha] routing: 1 sessions in ", out)
+        self.assertNotIn("beta", out)
+        self.assertNotIn("secret-course", out)
+
+    def test_routing_failure_closes_run_marker_with_error(self):
+        refresh.configure(settings.indexer(raw={
+            "paths": {"data_dir": str(self.base / "data"), "projects_dir": str(self.base / "projects")},
+            "routing": {
+                "catch_all": "alpha",
+                "sources": {"codex": str(self.codex_dir), "antigravity": []},
+            },
+        }, cfg_dir=self.base / "config"))
+        marker_path = refresh.ROOT / "logs" / "refresh_run.json"
+        out = io.StringIO()
+        with mock.patch.object(refresh, "load_registry", return_value=self.reg), \
+                contextlib.redirect_stdout(out), \
+                self.assertRaises(routing.RoutingError) as cm:
+            refresh._main([])
+        self.assertTrue(marker_path.exists())
+        marker = json.loads(marker_path.read_text())
+        self.assertIsNotNone(marker["ended"])
+        self.assertGreaterEqual(marker["ended"], marker["started"])
+        self.assertEqual(marker["finished"], [])
+        self.assertIn(str(cm.exception), marker.get("error", ""))
+
 
 class RoutingFastPathTests(unittest.TestCase):
     def test_warm_run_skips_opening_antigravity_dbs_and_caches_unroutable_files(self):
@@ -213,6 +252,62 @@ class RoutingFastPathTests(unittest.TestCase):
                                             cache_path=cache, placement_path=placements)
             self.assertEqual(len(plan2.placements), 2)
             self.assertEqual((plan2.cache_hits, plan2.cache_misses), (3, 0))
+
+    def test_discover_runs_does_not_cache_transient_read_errors_and_retries_next_refresh(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            repo = base / "repo"
+            repo.mkdir()
+            agy_dir = base / "agy"
+            agy_dir.mkdir()
+            db_path = agy_dir / "22222222-0000-4000-8000-000000000001.db"
+            _write_agy_db(db_path, f"file://{repo}", 1775037900)
+
+            codex_dir = base / "codex"
+            codex_dir.mkdir()
+            write_codex_rollout(codex_dir, CODEX_1, repo, ts="2026-04-01T10:05:00.000Z")
+
+            cfg = settings.indexer(raw={
+                "routing": {"sources": {"codex": str(codex_dir), "antigravity": str(agy_dir)}},
+            }, cfg_dir=base / "cfg")
+
+            # Antigravity transient errors: OSError, sqlite3.Error, ShapeError.
+            agy_errors = (
+                ("oserror", OSError("temporary I/O error")),
+                ("sqlite", sqlite3.OperationalError("database is locked")),
+                ("shape", antigravity_parse.ShapeError("missing tables", "steps table absent")),
+            )
+            for label, err in agy_errors:
+                with self.subTest(provider="antigravity", error=label):
+                    cache = base / f"cache-agy-{label}.json"
+                    sources = {"antigravity": antigravity_parse.AntigravitySource}
+                    with mock.patch.object(antigravity_parse, "open_conversation", side_effect=err):
+                        runs1, _present1, unrd1 = routing.discover_runs(sources, cfg, cache_path=cache)
+                    self.assertEqual(runs1, [])
+                    self.assertIn("22222222-0000-4000-8000-000000000001", unrd1["antigravity"])
+                    # Next refresh with the exact same file signature retries and succeeds.
+                    runs2, _present2, unrd2 = routing.discover_runs(sources, cfg, cache_path=cache)
+                    self.assertEqual(len(runs2), 1)
+                    self.assertEqual(runs2[0].session_id, "22222222-0000-4000-8000-000000000001")
+                    self.assertEqual(unrd2["antigravity"], set())
+
+            # Codex transient errors: OSError, ZstdError.
+            codex_errors = (
+                ("oserror", OSError("temporary I/O error")),
+                ("zstd", codex_parse.ZstdError("zstd interrupted")),
+            )
+            for label, err in codex_errors:
+                with self.subTest(provider="codex", error=label):
+                    cache = base / f"cache-codex-{label}.json"
+                    sources = {"codex": codex_parse.CodexSource}
+                    with mock.patch.object(codex_parse, "Rollout", side_effect=err):
+                        runs1, _present1, unrd1 = routing.discover_runs(sources, cfg, cache_path=cache)
+                    self.assertEqual(runs1, [])
+                    self.assertIn(CODEX_1, unrd1["codex"])
+                    runs2, _present2, unrd2 = routing.discover_runs(sources, cfg, cache_path=cache)
+                    self.assertEqual(len(runs2), 1)
+                    self.assertEqual(runs2[0].session_id, CODEX_1)
+                    self.assertEqual(unrd2["codex"], set())
 
     def test_ledger_scan_checks_time_window_before_path_normalization(self):
         with tempfile.TemporaryDirectory() as tmp:

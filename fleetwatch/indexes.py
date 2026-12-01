@@ -333,11 +333,12 @@ def locate(reg, name):
 def session_config(name, entry, settings):
     """The engine config of a session index, generated from its registry entry: sender kinds
     from the entry's `kinds` map and the owner kind, one folder kind per docs label."""
+    from .memory import doc_corpus
     t = entry.get("transcripts") or {}
     kinds = dict(t.get("kinds") or {})
     owner = kinds.get("owner") or kinds.get(settings.owner_kind) or settings.owner_kind
     names = [owner] + [kinds.get(k, k) for k in OWNER_KINDS_FIXED]
-    labels = [str(d["label"]) for d in entry.get("docs") or [] if d.get("label")]
+    labels = [str(doc_corpus.migrate_label(d["label"])) for d in entry.get("docs") or [] if d.get("label")]
     rules = [{"field": "filename", "pattern": "\\.%s\\.md$" % k, "kind": k} for k in names]
     rules += [{"field": "folder", "pattern": "^%s$" % re.escape(lb), "kind": lb} for lb in labels]
     who = entry.get("owner_session") or name
@@ -432,8 +433,9 @@ CLASS_EXPANSION_CAP = 256
 
 def expand_classes(glob):
     """Every literal a glob's character classes can spell (`[g]rades` gives `grades`), so the
-    never-index check reads names a class would otherwise hide. None when a class is negated, or
-    the spellings pass CLASS_EXPANSION_CAP, since the names it can select are then unknowable."""
+    never-index check reads names a class would otherwise hide. None when a class is negated,
+    empty, reversed, or the spellings pass CLASS_EXPANSION_CAP, since the names it can select
+    are then unknowable."""
     out = [""]
     pos = 0
     for m in CLASS_RE.finditer(glob):
@@ -442,11 +444,16 @@ def expand_classes(glob):
         chars, body, i = [], m.group(2), 0
         while i < len(body):
             if i + 2 < len(body) and body[i + 1] == "-":
-                chars += [chr(c) for c in range(ord(body[i]), ord(body[i + 2]) + 1)]
+                lo, hi = ord(body[i]), ord(body[i + 2])
+                if lo > hi:
+                    return None
+                chars += [chr(c) for c in range(lo, hi + 1)]
                 i += 3
             else:
                 chars.append(body[i])
                 i += 1
+        if not chars:
+            return None
         out = [o + glob[pos:m.start()] + c for o in out for c in dict.fromkeys(chars)]
         pos = m.end()
         if len(out) > CLASS_EXPANSION_CAP:
