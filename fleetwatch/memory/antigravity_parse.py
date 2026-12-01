@@ -324,6 +324,15 @@ class AntigravitySource:
         ts = stamp(pw.first(row[0], 5, 1)) if row and isinstance(row[0], bytes) else None
         return cwd if cwd.startswith("/") and "\x00" not in cwd else None, ts
 
+    def list_runs(self, dirs):
+        """(session_id, path) for each conversation file without opening its SQLite database."""
+        found = []
+        for d in (dirs if isinstance(dirs, (list, tuple)) else [dirs]):
+            for p in sorted(Path(d).glob("*.db")):
+                if CONVERSATION_RE.fullmatch(p.name):
+                    found.append((p.name[:-3], p))
+        return found
+
     def list(self, project_dir, state_dir, automated_prefixes, sessions, exclude_automated):
         """(keep, skipped): every conversation in the folders as (creation time, id, path),
         oldest first. Antigravity runs no automated one-shot sessions to skip."""

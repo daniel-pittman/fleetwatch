@@ -274,10 +274,14 @@ class CodexSource:
 
     def run_meta(self, path):
         """(working folder, start time) from a rollout's session_meta line, or (None, None)."""
+        self.transient_failure = False
         try:
             with Rollout(path, partial=True) as r:
                 line = r.fh.readline()
             d = json.loads(line)
+        except ZstdMissing:
+            self.transient_failure = True
+            return None, None
         except (OSError, ValueError, ZstdError):
             return None, None
         if not isinstance(d, dict) or d.get("type") != "session_meta":
