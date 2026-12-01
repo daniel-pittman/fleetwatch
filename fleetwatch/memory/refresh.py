@@ -1234,7 +1234,7 @@ def not_selected_hint(argv):
     return ("\nTo index it, the index's owner session adds its folder:\n"
             "  fleetwatch index docs add %s --docs %s --include %s"
             % (shlex.quote(argv[1]), shlex.quote(str(path.parent)),
-               shlex.quote("**/*" + (path.suffix.lower() or ".md"))))
+               shlex.quote("**/*" + (path.suffix or ".md"))))
 
 
 def main(argv=None):
