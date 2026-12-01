@@ -55,13 +55,14 @@ class Reload(unittest.TestCase):
         self.addCleanup(t.stop)
 
     def test_a_reload_waits_for_the_teardown_before_bootstrap(self):
-        fake = Launchd(settle=3)
+        fake, out = Launchd(settle=3), io.StringIO()
         with mock.patch.object(schedule, "launchctl", fake):
-            self.assertTrue(schedule.load(out=open("/dev/null", "w"), job=schedule.INDEX))
+            self.assertTrue(schedule.load(out=out, job=schedule.INDEX))
         self.assertEqual(fake.calls.count("bootstrap"), 1)
+        self.assertEqual(out.getvalue(), "loaded %s\n" % schedule.INDEX.label)
 
     def test_a_bootstrap_that_still_races_is_retried_once(self):
-        fake = Launchd(settle=0)
+        fake, out = Launchd(settle=0), io.StringIO()
         real_call = fake.__call__
         failed = []
 
@@ -71,8 +72,9 @@ class Reload(unittest.TestCase):
                 return subprocess.CompletedProcess(args, 5, "", "Bootstrap failed: 5: Input/output error")
             return real_call(*args)
         with mock.patch.object(schedule, "launchctl", flaky):
-            self.assertTrue(schedule.load(out=open("/dev/null", "w"), job=schedule.INDEX))
+            self.assertTrue(schedule.load(out=out, job=schedule.INDEX))
         self.assertEqual(fake.calls.count("bootstrap") + len(failed), 2)
+        self.assertEqual(out.getvalue(), "loaded %s\n" % schedule.INDEX.label)
 
     def test_the_retry_pauses_before_the_second_bootstrap(self):
         events = []
@@ -91,12 +93,14 @@ class Reload(unittest.TestCase):
         self.assertGreaterEqual(schedule.RETRY_PAUSE_S, 1.0)
 
     def test_a_bootstrap_that_keeps_failing_reports_it(self):
+        out = io.StringIO()
         def broken(*args):
             if args[0] == "print":
                 return subprocess.CompletedProcess(args, 113, "", "")
             return subprocess.CompletedProcess(args, 5, "", "Bootstrap failed: 5: Input/output error")
         with mock.patch.object(schedule, "launchctl", broken):
-            self.assertFalse(schedule.load(out=open("/dev/null", "w"), job=schedule.INDEX))
+            self.assertFalse(schedule.load(out=out, job=schedule.INDEX))
+        self.assertIn("could not load %s" % schedule.INDEX.label, out.getvalue())
 
 
 if __name__ == "__main__":
