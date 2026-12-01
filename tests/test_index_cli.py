@@ -1213,17 +1213,17 @@ class AddDocs(unittest.TestCase):
         out = self.join("--docs", str(self.notes), "--include", "*.md")
         self.assertIn("warning: no --include glob contains '**/'", out)
         self.assertIn("1 subfolder (sub)", out)
-        self.assertIn("docs docs: 1 docs matched of 2 files", out)
+        self.assertIn("docs docs: 1 of 2 files match", out)
 
     def test_no_warning_with_a_recursive_glob_or_without_subfolders(self):
         out = self.join("--docs", str(self.notes), "--include", "*.md", "--include", "**/*.md")
         self.assertNotIn("warning", out)
-        self.assertIn("2 docs matched of 2 files", out)
+        self.assertIn("2 of 2 files match", out)
         code, out, err = self.run_cli("add", "--session", "Other", "--session-id", SID2, "--name", "o",
                                       "--group", "oss", "--docs", str(self.emails), "--include", "*.md")
         self.assertEqual(code, 0, err)
         self.assertNotIn("warning", out)
-        self.assertIn("1 docs matched of 1 files", out)
+        self.assertIn("1 of 1 files match", out)
 
     # -- #41 item 1: index docs add
     def test_the_owner_session_adds_a_docs_entry(self):
@@ -1237,7 +1237,7 @@ class AddDocs(unittest.TestCase):
         self.assertEqual([d["label"] for d in docs], ["docs", "emails"])
         self.assertEqual(docs[1], {"label": "emails", "path": str(self.emails), "include": ["*.md"]})
         self.assertEqual(self.entry_file().read_text().splitlines()[0], head)
-        self.assertIn("1 docs matched of 1 files", out)
+        self.assertIn("1 of 1 files match", out)
         reg = indexes.load_registry()
         ix = refresh.Index("fleet-dev-session", reg["indexes"]["fleet-dev-session"], reg["defaults"])
         self.assertEqual(len(ix.docs_specs()), 2)
@@ -1249,7 +1249,7 @@ class AddDocs(unittest.TestCase):
                                       "--include", "*.md")
         self.assertEqual(code, 0, err)
         self.assertIn("warning: no --include glob contains '**/'", out)
-        self.assertIn("1 docs matched of 2 files", out)
+        self.assertIn("1 of 2 files match", out)
 
     def test_another_session_cannot_add_docs_to_an_index_it_can_read(self):
         self.join()
@@ -1330,7 +1330,7 @@ class AddDocs(unittest.TestCase):
         (self.notes / "grades").mkdir()
         (self.notes / "grades" / "b.md").write_text("# B\n\nstudent marks\n")
         out = self.join("--docs", str(self.notes), "--include", "**/*.md")
-        self.assertIn("2 docs matched of 3 files", out)
+        self.assertIn("2 of 3 files match", out)
         reg = indexes.load_registry()
         ix = refresh.Index("fleet-dev-session", reg["indexes"]["fleet-dev-session"], reg["defaults"])
         found = sorted(p.name for spec in ix.docs_specs()

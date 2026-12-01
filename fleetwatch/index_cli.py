@@ -390,7 +390,7 @@ def _print_docs_report(entries):
         if warn:
             print(warn)
         matched, total = indexes.match_counts(d)
-        print("docs %s: %d docs matched of %d files" % (d["label"], matched, total))
+        print("docs %s: %d of %d files match" % (d["label"], matched, total))
 
 
 def _entry_file(name):
