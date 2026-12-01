@@ -508,6 +508,20 @@ class EntryPoint(unittest.TestCase):
         self.assertIn(["dm", "--unread"], self.calls())
         self.assert_writes_inside_tmp()
 
+    def test_only_zhs_own_header_marks_a_listing_incomplete(self):
+        self.base_run()
+        title = "Pipeline: TO DO (2 issues)\n  #12 Fix the thing\n  #13 Pipeline: x (listing incomplete)\n"
+        self.fx(dict(self.ordinary, board={"TO DO": title}))
+        code, out, _ = self.cli()
+        self.assertEqual(code, 10, out)
+        self.assertIn("BOARD #13 entered TO DO", out)
+        colored = ("\n\x1b[1mPipeline: TO DO\x1b[0m (100 issues \u2014 showing 100 of 140, listing incomplete)\n\n"
+                   "  #12 Fix the thing\n")
+        self.fx(dict(self.ordinary, board={"TO DO": colored}))
+        code, out, _ = self.cli()
+        self.assertEqual(code, 2, out)
+        self.assertIn("FAIL board TO DO (zh says the listing is incomplete)", out)
+
     def test_a_config_with_an_unknown_key_is_refused(self):
         self.write_config('colour = "blue"\n')
         code, out, err = self.cli()

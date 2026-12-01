@@ -56,7 +56,10 @@ BOARD_ISSUE = re.compile(r"^\s+#\s*(\d+)\s", re.M)
 RUN_CAP, RUN_PAGE = 1000, 100
 # gh pr list pages through GraphQL up to --limit; a list that reaches it may have been cut short.
 PR_CAP = 1000
-BOARD_INCOMPLETE = "listing incomplete"   # zh's own words when it could not page through a pipeline
+# zh's own words, at the end of its "Pipeline: <name> (<counts>...)" header, when it could not page through
+# a pipeline. Issue titles print below the header, so only the header is searched.
+BOARD_INCOMPLETE = "listing incomplete)"
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 STRINGS = ("name", "repo", "slack_scan", "slack_workspace", "slack_state_dir", "dm_scan", "watcher_pid_file",
            "watcher_hint", "zh", "board_dir", "gh", "state_dir")
@@ -228,9 +231,20 @@ class CommandReads:
     def board(self, pipeline):
         text = self._run(shlex.split(self.cfg["zh"]) + ["pipeline", pipeline, "--no-urls"],
                          cwd=self.cfg["board_dir"])
-        if BOARD_INCOMPLETE in text:
+        if _board_incomplete(text):
             raise ReadFailed("zh says the listing is incomplete")
         return sorted({int(n) for n in BOARD_ISSUE.findall(text)})
+
+
+def _board_incomplete(text):
+    """True when zh's header line, the first starting "Pipeline:" before any issue line, says so."""
+    for line in text.split("\n"):
+        line = ANSI.sub("", line).strip()
+        if line.startswith("Pipeline:"):
+            return line.endswith(BOARD_INCOMPLETE)
+        if line.startswith("#"):
+            return False
+    return False
 
 
 def _json_object(line):
