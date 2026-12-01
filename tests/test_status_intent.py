@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from test_v7 import Tree
-from fleetwatch import data, status, write_status
+from fleetwatch import data, prune, resume, status, write_status
 
 
 class StatusIntent(Tree):
@@ -50,6 +50,8 @@ class StatusIntent(Tree):
         self.assertRegex(q["id"], r"^[0-9a-f]{8}$")
         self.assertEqual(data.items_of(self.doc()["questions"])[0][0], "Which form?")
         self.assertEqual(data.session_upcoming(self.doc(), "My Session", [])[0]["what"], "Send form")
+        self.assertEqual(prune.open_items(self.doc()), (1, 1))
+        self.assertEqual(resume.left_of(self.doc())["questions"], 1)
         self.assertEqual(self.command("working-on", "Waiting for form")[0], 0)
         code, out, _ = self.command("show", "--json")
         self.assertEqual(code, 0)
