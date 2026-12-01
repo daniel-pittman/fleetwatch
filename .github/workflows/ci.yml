@@ -94,7 +94,7 @@ jobs:
           brew install --cask libreoffice >"$log" 2>&1 || rc=$?
           cat "$log"
           if [ "$rc" -ne 0 ]; then
-            if grep -qi 'checksum' "$log"; then
+            if grep -qiE 'checksum|sha256 mismatch' "$log"; then
               cached="$(brew --cache --cask libreoffice)"
               if [ -n "$cached" ]; then
                 rm -f -- "$cached"
