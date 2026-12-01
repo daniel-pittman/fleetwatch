@@ -297,6 +297,13 @@ class RejectedQueries(unittest.TestCase):
         self.assertIn("deadline.md", self.bm25("friday_lab parking", loose=True)[0])
 
 
+    def test_hybrid_keyword_search_does_not_or_in_a_bare_number(self):
+        self.assertEqual(self.bm25("budget deadline 2027", loose=True)[0], ["budget.md", "deadline.md"])
+        # A range and a code keep their digits.
+        self.assertEqual(self.bm25("2026-2027 2027 funding timeline", loose=True)[0], ["catalog.md"])
+        self.assertEqual(self.bm25("CS-3600 2027 syllabus policy", loose=True)[0], ["catalog.md"])
+
+
 class Errors(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
