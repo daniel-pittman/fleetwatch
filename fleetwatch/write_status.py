@@ -285,8 +285,10 @@ def guard_changes(old, doc, drops, changes, now):
         if not isinstance(item, dict):
             continue
         matches = [(i, x) for i, x in enumerate(after) if i not in used_after and isinstance(x, dict) and
-                   ((item.get("id") and x.get("id") == item["id"]) or
-                    item_label(x).casefold() == item_label(item).casefold())]
+                   item.get("id") and x.get("id") == item["id"]]
+        if not matches:
+            matches = [(i, x) for i, x in enumerate(after) if i not in used_after and isinstance(x, dict) and
+                       item_label(x).casefold() == item_label(item).casefold()]
         replacement = matches[0][1] if matches else None
         if matches:
             used_after.add(matches[0][0])

@@ -263,3 +263,13 @@ class StatusIntent(Tree):
             self.assertEqual(self.raw(), before)
         self.assertEqual(self.write_status({"upcoming": [{**item, "what": "Rewritten"}]},
                                            "--change", item["id"])[0], 0)
+
+    def test_duplicate_text_replacements_match_ids_before_text(self):
+        earlier = (datetime.now().astimezone().date() + timedelta(days=2)).isoformat()
+        later = (datetime.now().astimezone().date() + timedelta(days=5)).isoformat()
+        self.command("todo", "add", "Repeated", "--due", later)
+        self.command("todo", "add", "Repeated", "--due", earlier)
+        items = self.doc()["upcoming"]
+        code, _, err = self.write_status({"upcoming": list(reversed(items))})
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.doc()["upcoming"], list(reversed(items)))
