@@ -330,5 +330,27 @@ class EntryPoint(unittest.TestCase):
             self.assertIn("**Alpha.**", p.stdout)
 
 
+    def test_a_bare_relative_name_works_by_flag_and_by_env(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            f = root / "lessons.md"
+            f.write_text(SAMPLE, encoding="utf-8")
+            base = dict(os.environ, HOME=str(root / "home"), FLEETWATCH_CONFIG_DIR=str(root / "cfg"),
+                        FLEETWATCH_NO_MIGRATE="1", PYTHONPATH=str(ROOT))
+            base.pop("FLEETWATCH_BULLETIN", None)
+            for flag, env in ((["--file", "lessons.md"], base), ([], dict(base, FLEETWATCH_BULLETIN="lessons.md"))):
+                lesson = "Relative %s." % ("flag" if flag else "env")
+                p = subprocess.run([sys.executable, "-m", "fleetwatch", "bulletin"] + flag
+                                   + ["add", "--area", "Everyone", lesson, "--by", "T"],
+                                   capture_output=True, text=True, env=env, cwd=str(root), timeout=60)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertIn("- %s (T)" % lesson, f.read_text(encoding="utf-8"))
+                p = subprocess.run([sys.executable, "-m", "fleetwatch", "bulletin"] + flag + ["pending"],
+                                   capture_output=True, text=True, env=env, cwd=str(root), timeout=60)
+                self.assertEqual(p.returncode, 10, p.stderr)
+            for p in root.rglob("*"):
+                self.assertTrue(str(p).startswith(str(root)), p)
+
+
 if __name__ == "__main__":
     unittest.main()

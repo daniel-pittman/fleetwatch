@@ -41,7 +41,12 @@ class BulletinError(Exception):
 
 
 def default_file():
-    return os.path.expanduser(os.environ.get("FLEETWATCH_BULLETIN") or DEFAULT_FILE)
+    return _resolve(os.environ.get("FLEETWATCH_BULLETIN") or DEFAULT_FILE)
+
+
+def _resolve(path):
+    """An absolute path: a bare name has no folder for atomic_write's temp file."""
+    return os.path.abspath(os.path.expanduser(path))
 
 
 def _lines(text):
@@ -312,7 +317,7 @@ def build_parser():
 
 def run(argv, out, err, today=None, now=None, state_dir=None, session_name=None):
     args = build_parser().parse_args(argv)
-    path = os.path.expanduser(args.file) if args.file else default_file()
+    path = _resolve(args.file) if args.file else default_file()
     now = now or datetime.now(settings.LOCAL_TZ)
     today = today or now.date()
     state_dir = state_dir or settings.config_dir()
