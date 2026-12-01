@@ -159,7 +159,8 @@ def validate(payload):
                 try:
                     item = data.parse_upcoming_item(x)
                 except (ValueError, TypeError) as exc:
-                    raise StatusError("bad upcoming item (%s)" % data.clean(exc)) from None
+                    label = data.clean(x.get("what", "?")) if isinstance(x, dict) else "?"
+                    raise StatusError("bad upcoming item %r (%s)" % (label, data.clean(exc))) from None
                 clean_item = {"what": item["what"], "kind": item["kind"], "yours": item["yours"]}
                 if x.get("due") is not None:
                     clean_item["due"] = x["due"]
@@ -295,6 +296,10 @@ def guard_changes(old, doc, drops, changes, now):
         if replacement is None or done:
             removed.append(item)
         due = item.get("due")
+        if due is not None and data.to_epoch(due) is None:
+            raise StatusError("invalid due for stored item %r" % item_label(item), 2)
+        if replacement and replacement.get("due") is not None and data.to_epoch(replacement["due"]) is None:
+            raise StatusError("invalid due for item %r" % item_label(replacement), 2)
         try:
             due_date = data.parse_due(due)[0].date() if due is not None else None
         except (ValueError, TypeError):
@@ -303,8 +308,8 @@ def guard_changes(old, doc, drops, changes, now):
         protected = item.get("yours") is True or (due_date is not None and due_date <= today + timedelta(days=7))
         weakened = bool(replacement and not done and
                         ((item.get("yours") is True and replacement.get("yours") is not True) or
-                         (due is not None and replacement.get("due") is not None and
-                          data.to_epoch(replacement["due"]) > data.to_epoch(due))))
+                         (due is not None and (replacement.get("due") is None or
+                          data.to_epoch(replacement["due"]) > data.to_epoch(due)))))
         if protected and not done and ((replacement is None and not named_drop) or
                                        (weakened and not named_change)):
             action = "change" if weakened else "drop"

@@ -223,3 +223,30 @@ class StatusIntent(Tree):
         self.assertEqual(code, 0, err)
         self.assertIn("removed question %s: Which form?" % ident, err)
         self.assertEqual(self.doc()["questions"], [])
+
+    def test_removing_due_from_protected_nonowner_needs_change(self):
+        due = (datetime.now().astimezone().date() + timedelta(days=3)).isoformat()
+        self.write_status({"upcoming": [{"what": "Near event", "due": due, "yours": False}]})
+        before = self.raw()
+        replacement = {"upcoming": [{"what": "Near event", "yours": False}]}
+        code, _, err = self.write_status(replacement)
+        self.assertEqual(code, 2, err)
+        self.assertIn("--change", err)
+        self.assertEqual(self.raw(), before)
+        self.assertEqual(self.write_status(replacement, "--change", "Near event")[0], 0)
+
+    def test_invalid_due_names_item_for_stored_and_new_values(self):
+        self.write_status({"upcoming": [{"what": "Real task", "due": "2026-12-10", "yours": True}]})
+        doc = self.doc()
+        doc["upcoming"][0]["due"] = "bad-date"
+        with open(self.target, "w") as fh:
+            json.dump(doc, fh)
+        code, _, err = self.write_status({"upcoming": [{"what": "Real task", "due": "2026-12-11", "yours": True}]})
+        self.assertEqual(code, 2, err)
+        self.assertIn("Real task", err)
+        doc["upcoming"][0]["due"] = "2026-12-10"
+        with open(self.target, "w") as fh:
+            json.dump(doc, fh)
+        code, _, err = self.write_status({"upcoming": [{"what": "Real task", "due": "bad-date", "yours": True}]})
+        self.assertEqual(code, 1, err)
+        self.assertIn("Real task", err)
