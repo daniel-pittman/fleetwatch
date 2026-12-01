@@ -92,8 +92,8 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
             raise write_status.StatusError("%s (--force writes anyway)" % reason, 3)
         name, sid = data.clean(rec["name"]).strip(), rec["sessionId"]
         with write_status.locked(paths["status"]):
-            taken = []
-            doc = write_status.current(paths["status"], name, sid, paths["sessions"], taken)
+            taken, aside = [], []
+            doc = write_status.current(paths["status"], name, sid, paths["sessions"], taken, aside)
             if not isinstance(doc, dict):
                 raise write_status.StatusError("status file is not an object", 2)
             doc = dict(doc)
@@ -139,8 +139,11 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
                 doc[field] = []
                 message = "cleared %d %s" % (count, field)
             doc["updated"] = (now or datetime.now().astimezone()).isoformat(timespec="seconds")
+            parked = write_status.set_aside(paths["status"], aside)
             write_status.write_document(paths["status"], doc)
         print(message, file=out)
+        for old_sid, path in parked:
+            print("moved the stopped session %s's status file aside to %s" % (old_sid, path), file=out)
         if taken:
             print("took over status file from session %s (no longer running)" % taken[0], file=out)
         return 0
