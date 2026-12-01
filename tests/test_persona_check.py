@@ -170,6 +170,20 @@ class Engine(unittest.TestCase):
         self.assertEqual(res.pending["runs_seen"], base["runs_seen"])
         self.assertEqual(res.pending["board"], base["board"])
 
+    def test_a_list_that_fills_its_limit_is_a_failed_read(self):
+        base = {"checked_at": "2031-05-02T12:00:00Z"}
+        full = [run(i) for i in range(persona.LIST_LIMIT)]
+        res = persona.check(cfg(), FakeReads(runs=full), base, T1)
+        self.assertEqual(res.code, 2)
+        self.assertIn("FAIL run list (returned its full limit of %d, so some may be missing)"
+                      % persona.LIST_LIMIT, res.lines)
+        prs = [pr(i, "%08d" % i) for i in range(1, persona.LIST_LIMIT + 1)]
+        res = persona.check(cfg(), FakeReads(prs=prs), base, T1)
+        self.assertEqual(res.code, 2)
+        self.assertTrue(any(x.startswith("FAIL open PR list (returned its full limit") for x in res.lines))
+        ok = persona.check(cfg(), FakeReads(runs=full[:-1]), base, T1)
+        self.assertNotEqual(ok.code, 2)
+
     def test_dead_watcher_pid_is_a_change(self):
         pid = dead_pid()
         res = persona.check(cfg(watcher_hint="re-arm the watcher"), FakeReads(),

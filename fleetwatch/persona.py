@@ -17,6 +17,7 @@ Safety rules a firing relies on:
   handling the messages.
 - CI runs are listed from `run_window_hours` before the baseline, because a run that started before one
   check can finish after it; `runs_seen` (id:status:conclusion) keeps an unchanged run from repeating.
+  A PR or run list that fills its limit may be cut short, so it is a failed read.
 - Skipped runs started by comments, issues and review events are dropped: the review workflow's own
   triggers produce them on every comment.
 - It writes only `pending.json` and `baseline.json` in its state folder: reads are held in memory, so
@@ -46,6 +47,8 @@ NOISE_EVENTS = ("issues", "issue_comment", "pull_request_review", "pull_request_
 PR_FIELDS = "number,headRefOid,author,isDraft,reviewDecision,latestReviews,comments"
 RUN_FIELDS = "databaseId,workflowName,headBranch,event,status,conclusion"
 BOARD_ISSUE = re.compile(r"^\s+#\s*(\d+)\s", re.M)
+# A PR or run list that comes back this long may have been cut short, so it counts as a failed read.
+LIST_LIMIT = 200
 
 STRINGS = ("name", "repo", "slack_scan", "slack_workspace", "slack_state_dir", "dm_scan", "watcher_pid_file",
            "watcher_hint", "zh", "board_dir", "gh", "state_dir")
@@ -172,13 +175,13 @@ class CommandReads:
         return shlex.split(self.cfg["gh"]) + ["-R", self.cfg["repo"]] + list(args)
 
     def prs(self):
-        d = self._json(self._gh("pr", "list", "--state", "open", "--limit", "200", "--json", PR_FIELDS))
+        d = self._json(self._gh("pr", "list", "--state", "open", "--limit", str(LIST_LIMIT), "--json", PR_FIELDS))
         if not isinstance(d, list):
             raise ReadFailed("the PR list is not a list")
         return d
 
     def runs(self, created_from):
-        d = self._json(self._gh("run", "list", "--created", ">=" + created_from, "--limit", "200",
+        d = self._json(self._gh("run", "list", "--created", ">=" + created_from, "--limit", str(LIST_LIMIT),
                                 "--json", RUN_FIELDS))
         if not isinstance(d, list):
             raise ReadFailed("the run list is not a list")
@@ -247,6 +250,8 @@ def check(cfg, reads, base, now, watcher_pid=None):
     for key, fut in jobs.items():
         try:
             got[key] = fut.result()
+            if key in (("prs",), ("runs",)) and len(got[key]) >= LIST_LIMIT:
+                raise ReadFailed("returned its full limit of %d, so some may be missing" % LIST_LIMIT)
         except ReadFailed as exc:
             got[key] = exc
         except Exception as exc:   # a read that broke in an unexpected way is still a failed read
