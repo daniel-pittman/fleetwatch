@@ -312,3 +312,8 @@ class StatusIntent(Tree):
         code, _, err = self.write_status({"working_on": "new"})
         self.assertEqual(code, 0, err)
         self.assertIn("drops the 1 watch", err)
+
+    def test_theirs_alias_adds_nonowner_item(self):
+        code, _, err = self.command("todo", "add", "Team event", "--due", "2026-12-10", "--theirs")
+        self.assertEqual(code, 0, err)
+        self.assertFalse(self.doc()["upcoming"][0]["yours"])

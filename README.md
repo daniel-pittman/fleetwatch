@@ -455,9 +455,29 @@ Only `session` and `updated` are required. `sessionId` is optional and stamped b
 
 The join order is the file's `sessionId` against the live session with that ID, then the exact name. A rename therefore keeps the session's file attached: the row shows the current name, with a dim "renamed from <old>" note for 24 hours after the registry's `nameSince`. Two files with one `sessionId` count as one session, and the newest `updated` wins. A file whose `sessionId` matches no live session follows the stale rules.
 
+### `fleetwatch status` for single changes
+
+Run these commands from the named session that owns the file. They preserve its other fields and item IDs:
+
+```
+fleetwatch status show
+fleetwatch status show --json
+fleetwatch status working-on "adding retry to the invoice job"
+fleetwatch status todo add "Send form" --due 2026-12-10
+fleetwatch status todo add "Attend launch" --due 2026-12-10 --theirs
+fleetwatch status todo done abcd1234
+fleetwatch status todo remove abcd1234
+fleetwatch status question add "Which form?"
+fleetwatch status question answer abcd1234
+fleetwatch status clear --upcoming
+fleetwatch status clear --questions
+```
+
+`--not-yours` is an alias for `--theirs`. `done`, `remove` and `answer` accept an item ID prefix of at least four characters or a unique part of its text. An empty or ambiguous match is refused, with candidates listed. `todo remove` and `clear` are intentional removals; use `show` first to review the current file.
+
 ### `fleetwatch write-status` in detail
 
-Sessions write their file through this subcommand rather than by hand:
+Use `fleetwatch status` for one change. For a complete replacement, send JSON to `write-status`:
 
 ```
 echo '{"working_on": "adding retry to the invoice job", "questions": ["Should refunds over the limit need a second approver?"]}' | fleetwatch write-status
@@ -466,6 +486,8 @@ echo '{"working_on": "adding retry to the invoice job", "questions": ["Should re
 - stdin takes JSON with any of `persona`, `cadence_min`, `working_on`, `questions`, `upcoming`, `remind`, `watches` (see Watches). Absent fields are not written (no merge with the old file). Strings go through `clean()`; a malformed payload exits 1 with a message.
 - It finds the calling session by walking its process ancestry to the first pid with a `~/.claude/sessions/<pid>.json`, and stamps `session`, `sessionId` and `updated` (local offset). With no session above it, it exits 2 and writes nothing. A helper subagent that calls it resolves to its parent session, which is the right owner.
 - It writes `~/.claude/state/fleetwatch/<slug-of-current-name>.json` atomically, then deletes any other file in that folder with the same `sessionId` (the file under the old name after a rename). Files with a different or missing `sessionId` are never touched.
+- A stopped session's status file under the same name is taken over by the new session, preserving its fields and item IDs on the first write. If both sessions are live, the command refuses the write and asks you to `/rename` one of them.
+- Protected upcoming items (your items and items past due or due within seven days) cannot be silently dropped, completed by omission, moved to a later date, or stripped of their due date. Pass `--drop ID-OR-TEXT` for an intentional removal, or `--change ID-OR-TEXT` for an intentional change. Rewriting your item's text, kind, or ownership under the same ID also needs `--change`. The command reports removed questions and upcoming items.
 - An `upcoming` item is refused, and nothing is written, when it has a key other than `what`, `due`, `kind` and `yours` (a date under `when`, `date`, `by` or `deadline` gets "did you mean due?"), a `kind` that is not one fleetwatch knows, or `"yours": true` with no `due`. Every item of yours has a date; when the real one is unknown the error suggests a `"kind": "checkin"` item with the day to look again. The error goes back to the session that wrote it, so it learns the format on the spot. Files already in the folder are read as before.
 - It refuses, exit 3 with nothing written, when the calling session looks like a helper: a registry name that matches a worktree or run id (`wt-`, `run-`, `t<N>-`, a bare id), a headless `-p` or SDK run (entrypoint `sdk-...`), or a session whose name Claude Code derived itself instead of someone choosing it. The message says what to do ("helper sessions don't write status; the session that started you does", or "name this session with /rename to report status"). `--force` writes anyway, for the rare legitimate case. This keeps orphan questions from helpers off the board.
 - `--print-path` prints the target path. `--dry-run` prints the JSON it would write; the helper refusal applies to it too, so use `--force` to preview as a helper. `--sessions-dir` and `--status-dir` override the folders.

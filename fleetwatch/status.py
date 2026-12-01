@@ -20,7 +20,7 @@ def parser():
     add.add_argument("what")
     add.add_argument("--due", required=True)
     add.add_argument("--kind", choices=sorted(data.KINDS), default="todo")
-    add.add_argument("--not-yours", action="store_true")
+    add.add_argument("--theirs", "--not-yours", dest="not_yours", action="store_true")
     for action in ("done", "remove"):
         cmd = todo_sub.add_parser(action)
         cmd.add_argument("match", help="an item ID or unique part of its text")
