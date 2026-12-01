@@ -161,25 +161,49 @@ class Sweep(unittest.TestCase):
         self.assertEqual((self.box.outside / "precious.txt").read_text(), "keep me\n")
 
     def test_a_folder_swapped_for_a_link_after_the_listing_is_not_removed(self):
-        self.box.folder(GOOD[0])
-        real_lstat = os.lstat
+        victim = self.box.folder(GOOD[0])
+        real_dir = plugins._real_dir
         swapped = []
 
-        def lstat(path, *a, **kw):
-            result = real_lstat(path, *a, **kw)
+        def check_dir(path, *a, **kw):
+            result = real_dir(path, *a, **kw)
             if not swapped and os.fspath(path).endswith(GOOD[0]):
                 swapped.append(path)
                 import shutil
-                shutil.rmtree(path)
-                os.symlink(self.box.outside, path)
+                shutil.rmtree(victim)
+                os.symlink(self.box.outside, victim)
             return result
-        with mock.patch.object(plugins.os, "lstat", lstat):
+        with mock.patch.object(plugins, "_real_dir", check_dir):
             code, out = sweep(self.box)
         self.assertTrue(swapped)
         self.assertEqual(code, 0, out)
         self.assertIn("skipped %s" % GOOD[0], out)
         self.assertEqual((self.box.outside / "precious.txt").read_text(), "keep me\n")
         self.assertTrue(os.path.islink(self.box.cache / GOOD[0]))
+
+    def test_a_swapped_cache_parent_cannot_redirect_the_delete(self):
+        self.box.folder(GOOD[0])
+        decoy = self.box.under(self.box.home / "precious_docs")
+        decoy_victim = self.box.folder(GOOD[0], parent=decoy)
+        (decoy_victim / "keep.txt").write_text("must survive\n")
+        moved = self.box.under(self.box.cache.with_name("cache_moved"))
+        real_targets = plugins.targets
+        swapped = []
+
+        def swap_after_list(*a, **kw):
+            found = real_targets(*a, **kw)
+            if not swapped:
+                swapped.append(True)
+                os.rename(self.box.cache, moved)
+                os.symlink(decoy, self.box.cache)
+            return found
+
+        with mock.patch.object(plugins, "targets", swap_after_list):
+            code, out = sweep(self.box)
+        self.assertTrue(swapped)
+        self.assertEqual(code, 0, out)
+        self.assertEqual((decoy_victim / "keep.txt").read_text(), "must survive\n")
+        self.assertFalse((moved / GOOD[0]).exists())
 
     def test_a_folder_modified_within_a_day_is_kept(self):
         recent = self.box.folder(GOOD[0], age_h=1)

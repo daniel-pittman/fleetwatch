@@ -16,6 +16,7 @@ The cache folder is ~/.claude/plugins/cache under the current home folder. A cal
 folder. `fleetwatch plugins schedule install|remove|status` manages the daily job.
 """
 import argparse
+import inspect
 import os
 import re
 import shutil
@@ -27,6 +28,18 @@ from pathlib import Path
 # Both pieces are ASCII-only and fullmatch is used, so a trailing newline or a Unicode digit never matches.
 TEMP_NAME = re.compile(r"temp_(git|subdir)_[0-9]{13}_[a-z0-9]{6}(\.clone)?")
 MIN_AGE_S = 24 * 3600
+
+_SUPPORTS_PINNED_DIR = (
+    hasattr(os, "O_NOFOLLOW")
+    and hasattr(os, "O_DIRECTORY")
+    and os.listdir in os.supports_fd
+    and os.stat in os.supports_dir_fd
+    and os.stat in os.supports_follow_symlinks
+    and os.open in os.supports_dir_fd
+    and os.scandir in os.supports_fd
+    and getattr(shutil.rmtree, "avoids_symlink_attacks", False)
+    and "dir_fd" in inspect.signature(shutil.rmtree).parameters
+)
 
 
 def cache_dir():
@@ -43,8 +56,50 @@ def inside_home(path):
         return False
 
 
-def tree_bytes(path):
+def _tree_bytes_fd(name, dir_fd):
+    """The bytes under a real directory `name` relative to `dir_fd`, following no link."""
+    try:
+        root_fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
+    except OSError:
+        return 0
+    total, seen, stack = 0, set(), [root_fd]
+    try:
+        while stack:
+            cur = stack.pop()
+            try:
+                with os.scandir(cur) as it:
+                    entries = list(it)
+                for e in entries:
+                    try:
+                        st = e.stat(follow_symlinks=False)
+                        if stat.S_ISDIR(st.st_mode):
+                            try:
+                                sub = os.open(e.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=cur)
+                                stack.append(sub)
+                            except OSError:
+                                continue
+                            continue
+                        key = (st.st_dev, st.st_ino)
+                        if st.st_nlink > 1 and key in seen:
+                            continue
+                        seen.add(key)
+                        total += st.st_size
+                    except OSError:
+                        continue
+            except OSError:
+                pass
+            finally:
+                os.close(cur)
+    finally:
+        for fd in stack:
+            os.close(fd)
+    return total
+
+
+def tree_bytes(path, dir_fd=None):
     """The bytes under a real directory, counting each hard-linked file once and following no link."""
+    if dir_fd is not None:
+        return _tree_bytes_fd(path, dir_fd)
     total, seen, stack = 0, set(), [path]
     while stack:
         try:
@@ -67,23 +122,24 @@ def tree_bytes(path):
     return total
 
 
-def _real_dir(path):
-    """The lstat of `path` when it is a real directory (not a link), else None."""
+def _real_dir(path, dir_fd=None):
+    """The stat of `path` (not following links) when it is a real directory, else None."""
     try:
-        st = os.lstat(path)
+        st = os.stat(path, dir_fd=dir_fd, follow_symlinks=False) if dir_fd is not None else os.lstat(path)
     except OSError:
         return None
     return st if stat.S_ISDIR(st.st_mode) else None
 
 
-def targets(root, now):
+def targets(root, now, dir_fd=None):
     """(name, path) for each entry directly under `root` that passes every guard, sorted by name."""
     found = []
-    for name in sorted(os.listdir(root)):
+    names = os.listdir(dir_fd) if dir_fd is not None else os.listdir(root)
+    for name in sorted(names):
         if not TEMP_NAME.fullmatch(name):
             continue
         path = os.path.join(root, name)
-        st = _real_dir(path)
+        st = _real_dir(name, dir_fd=dir_fd) if dir_fd is not None else _real_dir(path)
         if st is None or now - st.st_mtime <= MIN_AGE_S:
             continue
         found.append((name, path))
@@ -113,31 +169,49 @@ def sweep(out, dry_run=False, cache=None, now=None):
         return 1
     root = os.path.realpath(cache)
     now = time.time() if now is None else now
+    dir_fd = None
     try:
-        found = targets(root, now)
-    except OSError as e:
-        print("could not read %s: %s" % (cache, e), file=out)
-        return 1
-    count = freed = failed = 0
-    verb = "would remove" if dry_run else "removed"
-    for name, path in found:
-        if dry_run:
-            size = tree_bytes(path)
-            print("would remove %s (%s)" % (name, size_label(size)), file=out)
-            count, freed = count + 1, freed + size
-            continue
+        if _SUPPORTS_PINNED_DIR:
+            try:
+                dir_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            except OSError as e:
+                print("could not read %s: %s" % (cache, e), file=out)
+                return 1
         try:
-            if os.path.dirname(path) != root or not inside_home(path) or _real_dir(path) is None:
-                print("skipped %s: it is no longer a real folder directly in the cache" % name, file=out)
-                continue
-            size = tree_bytes(path)
-            shutil.rmtree(path)
+            found = targets(root, now, dir_fd=dir_fd)
         except OSError as e:
-            failed += 1
-            print("could not remove %s: %s" % (name, e), file=out)
-            continue
-        count, freed = count + 1, freed + size
-        print("removed %s (%s)" % (name, size_label(size)), file=out)
+            print("could not read %s: %s" % (cache, e), file=out)
+            return 1
+        count = freed = failed = 0
+        verb = "would remove" if dry_run else "removed"
+        for name, path in found:
+            if dry_run:
+                size = tree_bytes(name, dir_fd=dir_fd) if dir_fd is not None else tree_bytes(path)
+                print("would remove %s (%s)" % (name, size_label(size)), file=out)
+                count, freed = count + 1, freed + size
+                continue
+            try:
+                if dir_fd is not None:
+                    if _real_dir(name, dir_fd=dir_fd) is None:
+                        print("skipped %s: it is no longer a real folder directly in the cache" % name, file=out)
+                        continue
+                    size = tree_bytes(name, dir_fd=dir_fd)
+                    shutil.rmtree(name, dir_fd=dir_fd)
+                else:
+                    if os.path.dirname(path) != root or not inside_home(path) or _real_dir(path) is None:
+                        print("skipped %s: it is no longer a real folder directly in the cache" % name, file=out)
+                        continue
+                    size = tree_bytes(path)
+                    shutil.rmtree(path)
+            except OSError as e:
+                failed += 1
+                print("could not remove %s: %s" % (name, e), file=out)
+                continue
+            count, freed = count + 1, freed + size
+            print("removed %s (%s)" % (name, size_label(size)), file=out)
+    finally:
+        if dir_fd is not None:
+            os.close(dir_fd)
     print("plugin cache sweep%s: %s %s, %s %s%s"
           % (" (dry run)" if dry_run else "", verb, _plural(count, "folder"),
              "would free" if dry_run else "freed", size_label(freed),
