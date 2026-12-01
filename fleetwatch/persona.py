@@ -160,13 +160,20 @@ class CommandReads:
         return d
 
     def dms(self):
+        """One line per DM with news. The output carries other people's words, so failure is decided only
+        out of band: the scan's exit status, or a status line that parses as a JSON object with "ok": false
+        at its top level (a message's text sits inside that object, never at its top level)."""
         text = self._run(shlex.split(self.cfg["dm_scan"]))
-        if "FAIL" in text.split() or '"ok": false' in text:
-            raise ReadFailed("the DM scan reported a failure")
         out = []
-        for line in text.splitlines():
+        for line in text.split("\n"):
             line = line.strip()
-            if not line or _is_scan_marker(line):
+            if not line:
+                continue
+            status = _json_object(line)
+            if status is not None and status.get("ok") is False:
+                raise ReadFailed("the DM scan reported a failure: %s"
+                                 % data.clean(str(status.get("error") or "no reason given"))[:80])
+            if status is not None and set(status) == {"dm_scan"}:
                 continue
             out.append(line)
         return out
@@ -193,13 +200,13 @@ class CommandReads:
         return sorted({int(n) for n in BOARD_ISSUE.findall(text)})
 
 
-def _is_scan_marker(line):
-    """A DM scan's own progress line, such as {"dm_scan": "done"}: not a message."""
+def _json_object(line):
+    """The line as a JSON object, or None when it is not one."""
     try:
         d = json.loads(line)
     except ValueError:
-        return False
-    return isinstance(d, dict) and set(d) == {"dm_scan"}
+        return None
+    return d if isinstance(d, dict) else None
 
 
 def _parse_stamp(s):

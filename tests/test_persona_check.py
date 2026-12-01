@@ -362,6 +362,47 @@ class EntryPoint(unittest.TestCase):
         self.assertIn("WATCHER", out)
         self.assertIn("is not running", out)
 
+    def base_run(self):
+        self.cli()
+        self.cli("commit")
+        self.ordinary = {"prs": [pr(7, "abcdef1234")], "runs": [run(1)],
+                         "board": {"TO DO": "Pipeline: TO DO\n  #12 Fix the thing\n"}}
+
+    def test_a_dm_saying_fail_is_a_message_not_a_failed_read(self):
+        self.base_run()
+        dm = {"ok": True, "count": 1, "dm_with": "U9",
+              "new": [{"ts": "1.2", "user": "U9", "text": 'FAIL "ok": false the build FAIL'}]}
+        self.fx(dict(self.ordinary, dms="%s\nFAIL\n{\"dm_scan\":\"done\"}\n" % json.dumps(dm)))
+        code, out, _ = self.cli()
+        self.assertEqual(code, 10, out)
+        self.assertNotIn("FAIL dm scan", out)
+        self.assertIn('DM {"ok": true, "count": 1, "dm_with": "U9"', out)
+        self.assertIn("DM FAIL", out)
+
+    def test_a_dm_scan_fails_only_out_of_band(self):
+        self.base_run()
+        self.fx(dict(self.ordinary, dm_fail=True))
+        code, out, _ = self.cli()
+        self.assertEqual(code, 2)
+        self.assertIn("FAIL dm scan (exit 1", out)
+        status = {"ok": False, "error": "ratelimited", "dm_with": "U9"}
+        self.fx(dict(self.ordinary, dms=json.dumps(status) + "\n"))
+        code, out, _ = self.cli()
+        self.assertEqual(code, 2)
+        self.assertIn("FAIL dm scan", out)
+
+    def test_a_run_list_at_its_limit_exits_2_and_keeps_the_baseline(self):
+        self.base_run()
+        before = (self.state / "baseline.json").read_bytes()
+        self.fx(dict(self.ordinary, runs=[run(i) for i in range(1000, 1000 + persona.LIST_LIMIT)]))
+        code, out, _ = self.cli()
+        self.assertEqual(code, 2)
+        self.assertIn("FAIL run list (returned its full limit of %d" % persona.LIST_LIMIT, out)
+        self.assertEqual(self.cli("commit")[0], 2)
+        self.assertEqual((self.state / "baseline.json").read_bytes(), before)
+        limits = [c[c.index("--limit") + 1] for c in self.calls() if c[0] == "gh" and "--limit" in c]
+        self.assertEqual(set(limits), {str(persona.LIST_LIMIT)})
+
     def test_a_config_with_an_unknown_key_is_refused(self):
         self.write_config('colour = "blue"\n')
         code, out, err = self.cli()
