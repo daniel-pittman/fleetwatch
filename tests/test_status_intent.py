@@ -287,6 +287,17 @@ class StatusIntent(Tree):
         self.assertEqual(code, 0, err)
         self.assertEqual(self.doc()["upcoming"], list(reversed(items)))
 
+    def test_duplicate_text_cannot_spend_another_items_id(self):
+        due = (datetime.now().astimezone().date() + timedelta(days=2)).isoformat()
+        self.command("todo", "add", "Repeated", "--due", due)
+        self.command("todo", "add", "Repeated", "--due", due)
+        first, second = self.doc()["upcoming"]
+        before = self.raw()
+        code, _, err = self.write_status({"upcoming": [second]}, "--drop", second["id"])
+        self.assertEqual(code, 2, err)
+        self.assertIn(first["id"], err)
+        self.assertEqual(self.raw(), before)
+
     def test_empty_match_and_short_id_prefix_are_refused(self):
         self.command("question", "add", "Which form?")
         ident = self.doc()["questions"][0]["id"]

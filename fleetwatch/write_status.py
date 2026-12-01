@@ -282,6 +282,8 @@ def guard_changes(old, doc, drops, changes, now):
     removed = []
     named_drops = _named_items(before, drops, "drop")
     named_changes = _named_items(before, changes, "change")
+    old_ids = {x.get("id") for x in before if isinstance(x, dict) and x.get("id")}
+    reserved_after = {i for i, x in enumerate(after) if isinstance(x, dict) and x.get("id") in old_ids}
     used_after = set()
     for old_index, item in enumerate(before):
         if not isinstance(item, dict):
@@ -289,7 +291,8 @@ def guard_changes(old, doc, drops, changes, now):
         matches = [(i, x) for i, x in enumerate(after) if i not in used_after and isinstance(x, dict) and
                    item.get("id") and x.get("id") == item["id"]]
         if not matches:
-            matches = [(i, x) for i, x in enumerate(after) if i not in used_after and isinstance(x, dict) and
+            matches = [(i, x) for i, x in enumerate(after) if i not in used_after and i not in reserved_after and
+                       isinstance(x, dict) and
                        item_label(x).casefold() == item_label(item).casefold()]
         replacement = matches[0][1] if matches else None
         if matches:
