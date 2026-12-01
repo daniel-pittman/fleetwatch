@@ -267,9 +267,13 @@ class Locks(unittest.TestCase):
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("plain FAILED (1 in a row): timed out after 1s", log.read_text())
         info = json.loads((self.state / "last_run.json").read_text())
+        runs, since = index_health.read_streak(self.root, "plain")
+        self.assertEqual(runs, 1)
+        self.assertIsNotNone(since)
         h = index_health.Health(name="plain", group="g", kind="plain",
-                                state="ok" if info["ok"] else "failed", streak=3)
-        self.assertTrue(h.streak_problem(0))
+                                state="ok" if info["ok"] else "failed", streak=runs,
+                                streak_since=since, streak_limits=(1, index_health.STREAK_HOURS))
+        self.assertIn("failed 1 run in a row", h.streak_problem(since))
 
     def test_a_session_index_build_that_times_out_is_recorded_as_failed(self):
         state = self.root / "sess" / "state"

@@ -14,7 +14,7 @@ os.environ.setdefault("FLEETWATCH_NO_MIGRATE", "1")
 from fleetwatch import index_migrate  # noqa: E402
 from fleetwatch.memory import refresh, session_parse, session_tagger  # noqa: E402
 
-ODD = "a b c\u0085d\x0be\x0cf\x1cg"
+ODD = "a\u2028b\u2029c\u0085d\x0be\x0cf\x1cg"
 
 
 def jsonl(*recs):
@@ -26,6 +26,10 @@ class Separators(unittest.TestCase):
         t = tempfile.TemporaryDirectory()
         self.addCleanup(t.cleanup)
         self.dir = Path(t.name)
+
+    def test_the_fixture_holds_every_separator_str_splitlines_honors(self):
+        for ch in "\u2028\u2029\u0085\x0b\x0c\x1c":
+            self.assertIn(ch, ODD)
 
     def test_the_fixture_really_splits_under_splitlines(self):
         self.assertGreater(len(jsonl({"t": ODD}).splitlines()), 2)

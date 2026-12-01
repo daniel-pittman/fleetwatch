@@ -1207,6 +1207,14 @@ def rescue_terms(query):
     return out
 
 
+def without_bare_numbers(words):
+    """`words` minus the ones that are only digits, which would pull in every chunk that mentions
+    the number. A range or a code ("2026-2027", "CS-3600") is not bare. A list of numbers
+    alone is kept whole, so such a query still searches."""
+    kept = [w for w in words if not w.isdigit()]
+    return kept or list(words)
+
+
 def content_terms(query):
     """The words worth matching on: no stopwords, no one or two letter fragments."""
     return [t for t in tokenize(query)
@@ -1246,7 +1254,7 @@ def bm25_search(con, query, args, limit, loose=False, notes=None):
     if loose and not deliberate and len(terms) > 1:
         # The keyword half of a hybrid search keeps a range or a code ("2026-2027", "CS-3600")
         # whole, so a chunk that holds only that word still gets a keyword match.
-        rows = run(quoted_or(rescue_terms(query) or terms))
+        rows = run(quoted_or(without_bare_numbers(rescue_terms(query) or terms)))
     else:
         rows = run(query)
         if not rows and not deliberate and len(terms) > 1:
