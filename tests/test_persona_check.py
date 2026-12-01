@@ -240,6 +240,10 @@ class Config(unittest.TestCase):
             with self.assertRaises(persona.ConfigError, msg=key):
                 persona.validate_config(dict(CFG, **{key: val}), "p.toml")
 
+    def test_dm_scan_is_home_expanded_like_the_other_commands(self):
+        c = persona.validate_config(dict(CFG, dm_scan="~/bin/dm-scan --unread"), "p.toml")
+        self.assertEqual(c["dm_scan"], os.path.expanduser("~/bin/dm-scan") + " --unread")
+
     def test_channels_need_the_slack_settings(self):
         c = dict(CFG)
         c.pop("slack_workspace")
@@ -270,10 +274,11 @@ class EntryPoint(unittest.TestCase):
         self.pidfile.write_text(str(os.getpid()))
         self.config = self.root / "persona.toml"
         self.write_config()
-        self.fx({"prs": [pr(7, "abcdef1234")], "runs": [run(1)],
-                 "slack": {"C1": {"ok": True, "latest_ts": "9.1",
-                                  "new": [{"ts": "9.1", "user": "U1", "text": "hello"}]}},
-                 "board": {"TO DO": "Pipeline: TO DO\n  #12 Fix the thing\n"}})
+        self.fixture_default = {"prs": [pr(7, "abcdef1234")], "runs": [run(1)],
+                                "slack": {"C1": {"ok": True, "latest_ts": "9.1",
+                                                 "new": [{"ts": "9.1", "user": "U1", "text": "hello"}]}},
+                                "board": {"TO DO": "Pipeline: TO DO\n  #12 Fix the thing\n"}}
+        self.fx(self.fixture_default)
 
     def write_config(self, extra=""):
         self.config.write_text(
@@ -452,6 +457,21 @@ class EntryPoint(unittest.TestCase):
         code, out, _ = self.cli()
         self.assertEqual(code, 2)
         self.assertIn("FAIL board TO DO (zh says the listing is incomplete)", out)
+
+    def test_a_dm_scan_under_home_runs_as_the_readme_shows_it(self):
+        home_bin = self.root / "home" / "bin"
+        home_bin.mkdir(parents=True)
+        (home_bin / "dm-scan").write_text((self.bin / "dm-scan").read_text())
+        (home_bin / "dm-scan").chmod(0o755)
+        self.config.write_text(self.config.read_text().replace(
+            'dm_scan = "%s"' % (self.bin / "dm-scan"), 'dm_scan = "~/bin/dm-scan --unread"'))
+        self.fx(dict(self.fixture_default, dms="DM from U2: ping\n"))
+        code, out, err = self.cli()
+        self.assertEqual(code, 10, out + err)
+        self.assertNotIn("FAIL dm scan", out)
+        self.assertIn("DM DM from U2: ping", out)
+        self.assertIn(["dm", "--unread"], self.calls())
+        self.assert_writes_inside_tmp()
 
     def test_a_config_with_an_unknown_key_is_refused(self):
         self.write_config('colour = "blue"\n')

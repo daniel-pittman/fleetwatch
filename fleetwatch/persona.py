@@ -62,7 +62,7 @@ STRINGS = ("name", "repo", "slack_scan", "slack_workspace", "slack_state_dir", "
            "watcher_hint", "zh", "board_dir", "gh", "state_dir")
 LISTS = ("channels", "pipelines")
 NUMBERS = {"run_window_hours": 3, "timeout_s": 60}
-PATHS = ("slack_scan", "slack_state_dir", "watcher_pid_file", "zh", "board_dir", "state_dir")
+PATHS = ("slack_scan", "slack_state_dir", "dm_scan", "watcher_pid_file", "zh", "board_dir", "state_dir")
 KEYS = STRINGS + LISTS + tuple(NUMBERS)
 
 
