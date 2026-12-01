@@ -1322,14 +1322,12 @@ def _main(argv):
                                                         SETTINGS.protected_groups) for name in names):
         sys.exit(3)
     if opts.index:
-        opts.routing_plan = resolve_routing(reg)
         return _run_all(reg, names, opts)
     with run_lock() as held:
         if not held:
             print("a refresh run is already in progress; nothing started")
             sys.exit(0)
         # Routing can write sticky session placements, so it runs under the run lock.
-        opts.routing_plan = resolve_routing(reg)
         _run_all(reg, names, opts)
 
 
@@ -1350,13 +1348,36 @@ def run_lock():
         yield True
 
 
+def _resolve_and_log_routing(reg, opts):
+    """Run resolve_routing(reg), store the plan on opts, and log start, per-index, and end lines."""
+    print("[routing] started %s" % now_iso(), flush=True)
+    r0 = time.monotonic()
+    plan = resolve_routing(reg)
+    routing_s = round(time.monotonic() - r0, 1)
+    opts.routing_plan = plan
+    if isinstance(plan, routing.RoutingPlan):
+        for idx_name in sorted(plan.index_durations):
+            n_routed = len(plan.by_index.get(idx_name, ()))
+            print("[%s] routing: %d sessions in %.2fs"
+                  % (idx_name, n_routed, plan.index_durations[idx_name]), flush=True)
+        print("[routing] finished %s: %d sessions in %.1fs (cache hits %d, misses %d, unplaced %d)" % (
+            now_iso(), len(plan.placements), routing_s,
+            plan.cache_hits, plan.cache_misses, len(plan.unplaced)), flush=True)
+    else:
+        print("[routing] finished %s: in %.1fs" % (now_iso(), routing_s), flush=True)
+    return routing_s
+
+
 def _run_all(reg, names, opts):
-    print("=== run started %s (%d indexes)" % (now_iso(), len(names)), flush=True)
-    failed, skipped = [], []
     t0, done = time.time(), []
     mark = not opts.index
+    print("=== run started %s (%d indexes)" % (now_iso(), len(names)), flush=True)
     if mark:
         write_run_marker(t0, None, done)
+    routing_s = _resolve_and_log_routing(reg, opts)
+    if mark:
+        write_run_marker(t0, None, done, routing_s=routing_s)
+    failed, skipped = [], []
     for name in names:
         res = run_one(reg, name, opts)
         if res == SKIPPED:
@@ -1369,12 +1390,14 @@ def _run_all(reg, names, opts):
             failed.append(name)
             record_streak(name, last_error(name))
         if mark:
-            write_run_marker(t0, None, done)
+            write_run_marker(t0, None, done, routing_s=routing_s)
+    t_end = time.time()
     if mark:
-        write_run_marker(t0, time.time(), done)
-    print("=== run finished %s: %d ok, %d skipped, %d failed%s" % (
+        write_run_marker(t0, t_end, done, routing_s=routing_s)
+    total_s = round(t_end - t0, 1)
+    print("=== run finished %s: %d ok, %d skipped, %d failed%s (total %.1fs, routing %.1fs)" % (
         now_iso(), len(names) - len(failed) - len(skipped), len(skipped), len(failed),
-        " (%s)" % ", ".join(failed) if failed else ""), flush=True)
+        " (%s)" % ", ".join(failed) if failed else "", total_s, routing_s), flush=True)
     sys.exit(0 if not failed else 1)
 
 
@@ -1387,15 +1410,17 @@ def refreshed_since(name, t0):
         return False
 
 
-def write_run_marker(started, ended, finished):
-    """logs/refresh_run.json: when the last `refresh --all` run started and ended (None while it runs)
-    and the index names it finished. Times and names only. The board reads it to tell a long run
-    in progress from a stopped schedule. Written atomically, so a reader never sees half a file."""
+def write_run_marker(started, ended, finished, routing_s=None):
+    """logs/refresh_run.json: when the last `refresh --all` run started and ended (None while it runs),
+    how long routing took, and the index names it finished. Times and names only. The board reads it
+    to tell a long run in progress from a stopped schedule. Written atomically, so a reader never sees
+    half a file."""
     path = ROOT / "logs" / "refresh_run.json"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(path.name + ".tmp")
-        tmp.write_text(json.dumps(dict(started=started, ended=ended, finished=list(finished)), indent=1))
+        doc = dict(started=started, ended=ended, finished=list(finished), routing_s=routing_s)
+        tmp.write_text(json.dumps(doc, indent=1))
         os.replace(tmp, path)
     except OSError:
         pass
