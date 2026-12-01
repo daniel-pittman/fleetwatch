@@ -309,6 +309,9 @@ def check(cfg, reads, base, now, watcher_pid=None):
             continue
         d = got[("slack", ch)]
         new = d.get("new") or []
+        if not isinstance(new, list) or not all(isinstance(m, dict) for m in new):
+            fails.append("slack scan %s (unexpected shape)" % ch)
+            continue
         for m in new:
             text = data.clean(str(m.get("text") or "")).replace("\n", " ")[:160]
             changes.append("SLACK %s ts=%s thread=%s user=%s %s"
@@ -386,10 +389,14 @@ def _pr_snapshot(prs):
         n = str(int(p["number"]))
         heads[n] = str(p["headRefOid"])[:8]
         reviews[n] = {"decision": p.get("reviewDecision") or "",
-                      "latest": sorted("%s:%s" % (r["author"]["login"], r["state"])
-                                       for r in p.get("latestReviews") or []),
+                      "latest": sorted("%s:%s" % (_login(r), r["state"]) for r in p.get("latestReviews") or []),
                       "comments": len(p.get("comments") or [])}
     return heads, reviews
+
+
+def _login(review):
+    """The reviewer's login; GitHub gives a deleted account's review a null author and shows it as ghost."""
+    return (review.get("author") or {}).get("login") or "ghost"
 
 
 def _pr_changes(base, heads, reviews):

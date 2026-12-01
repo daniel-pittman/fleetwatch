@@ -200,6 +200,21 @@ class Engine(unittest.TestCase):
             for kind in ("SLACK ", "DM ", "RUN 5 ", "PR #7 REVIEW DECISION", "PR #7 REVIEW login"):
                 self.assertEqual(len([x for x in printed if x.startswith(kind)]), 1, (repr(sep), kind))
 
+    def test_a_review_from_a_deleted_account_is_read(self):
+        base = persona.check(cfg(), FakeReads(prs=[pr(7, "abcdef1234")]), {}, T0).pending
+        gone = dict(pr(7, "abcdef1234"), latestReviews=[{"author": None, "state": "APPROVED"}])
+        res = persona.check(cfg(), FakeReads(prs=[gone]), base, T1)
+        self.assertEqual(res.code, 10, res.lines)
+        self.assertIn("PR #7 REVIEW ghost:APPROVED", res.lines)
+
+    def test_a_malformed_slack_new_list_is_a_failed_read(self):
+        for new in ({"ts": "1"}, "text", 5, ["not a message"], [None]):
+            res = persona.check(cfg(), FakeReads(slack={"C1": {"ok": True, "latest_ts": "1", "new": new}}),
+                                {"checked_at": "2031-05-02T12:00:00Z"}, T1)
+            self.assertEqual(res.code, 2, (new, res.lines))
+            self.assertIn("FAIL slack scan C1 (unexpected shape)", res.lines)
+            self.assertFalse(res.pending["ok"])
+
     def test_dead_watcher_pid_is_a_change(self):
         pid = dead_pid()
         res = persona.check(cfg(watcher_hint="re-arm the watcher"), FakeReads(),
