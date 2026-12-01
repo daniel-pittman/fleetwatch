@@ -374,6 +374,9 @@ def check(cfg, reads, base, now, watcher_pid=None):
     if not lines:
         shown = " ".join("#%s %s" % (n, h) for n, h in sorted(heads.items(), key=lambda x: int(x[0])))
         lines = ["QUIET since %s (heads %s)" % (since or "first run", shown)]
+    # Every field above can carry outside text (Slack, DMs, PR reviews, run names). A firing splits this
+    # output into lines and acts on ACK lines, so no field may hold a character splitlines() breaks on.
+    lines = [data.one_line(x) for x in lines]
     return Result(lines, pending, FAILED if fails else (CHANGES if changes else QUIET))
 
 
