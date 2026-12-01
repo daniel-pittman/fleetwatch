@@ -5,6 +5,7 @@ import os
 import sys
 import threading
 from datetime import datetime, timedelta
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -176,3 +177,41 @@ class StatusIntent(Tree):
             thread.join()
         self.assertEqual(sorted(results), [0, 0])
         self.assertEqual({x["q"] for x in self.doc()["questions"]}, {"First?", "Second?"})
+
+    def test_clear_takes_over_stopped_session_and_keeps_items(self):
+        self.write_status({"persona": "Robin", "working_on": "old", "questions": ["Keep?"],
+                           "upcoming": [{"what": "Keep task", "due": "2026-12-10", "yours": True}],
+                           "remind": ["Keep note"]})
+        self.command("working-on", "old")  # assign stable IDs to both items
+        previous = self.doc()
+        self.reg("My Session", "sid-new", pid=300)
+        code, out, err = self.command("working-on", "new")
+        self.assertEqual(code, 0, err)
+        self.assertIn("took over status file from session sid-9 (no longer running)", out)
+        expected = {**previous, "sessionId": "sid-new", "working_on": "new"}
+        expected["updated"] = self.doc()["updated"]
+        self.assertEqual(self.doc(), expected)
+
+    def test_successor_write_takes_over_and_keeps_other_fields(self):
+        self.command("question", "add", "Keep?")
+        self.command("todo", "add", "Keep task", "--due", "2026-12-10")
+        previous = self.doc()
+        self.reg("My Session", "sid-next", pid=300)
+        code, out, err = self.write_status({"working_on": "new"})
+        self.assertEqual(code, 0, err)
+        self.assertIn("took over status file from session sid-9 (no longer running)", out)
+        self.assertEqual(self.doc()["questions"], previous["questions"])
+        self.assertEqual(self.doc()["upcoming"], previous["upcoming"])
+
+    def test_two_live_sessions_refuse_takeover_without_writing(self):
+        self.command("question", "add", "Keep?")
+        before = self.raw()
+        self.reg("My Session", "sid-next", pid=300)
+        self.reg("Other Session", "sid-9", pid=301)
+        with mock.patch.object(data, "pid_alive", side_effect=lambda pid: pid == 301):
+            for action in (lambda: self.command("working-on", "new"),
+                           lambda: self.write_status({"working_on": "new"})):
+                code, _, err = action()
+                self.assertEqual(code, 2)
+                self.assertIn("/rename", err)
+                self.assertEqual(self.raw(), before)

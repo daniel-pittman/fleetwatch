@@ -87,7 +87,8 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
             raise write_status.StatusError("%s (--force writes anyway)" % reason, 3)
         name, sid = data.clean(rec["name"]).strip(), rec["sessionId"]
         with write_status.locked(paths["status"]):
-            doc = write_status.current(paths["status"], name, sid)
+            taken = []
+            doc = write_status.current(paths["status"], name, sid, paths["sessions"], taken)
             if not isinstance(doc, dict):
                 raise write_status.StatusError("status file is not an object", 2)
             doc = dict(doc)
@@ -135,6 +136,8 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
             doc["updated"] = (now or datetime.now().astimezone()).isoformat(timespec="seconds")
             write_status.write_document(paths["status"], doc)
         print(message, file=out)
+        if taken:
+            print("took over status file from session %s (no longer running)" % taken[0], file=out)
         return 0
     except (write_status.StatusError, OSError, ValueError) as exc:
         print("fleetwatch status: %s" % data.clean(str(exc))[:500], file=err)

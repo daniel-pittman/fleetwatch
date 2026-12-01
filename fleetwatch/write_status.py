@@ -203,12 +203,16 @@ def locked(folder):
         os.close(fd)
 
 
-def current(folder, name, sid):
+def current(folder, name, sid, sessions_dir=None, taken=None):
     target = os.path.join(folder, slug(name) + ".json")
     try:
         doc = data.load_json(target)
         if isinstance(doc, dict) and doc.get("sessionId") not in (None, sid):
-            raise StatusError("status file belongs to another session", 2)
+            old_sid = doc["sessionId"]
+            if sessions_dir is None or old_sid in watches.live_sids(sessions_dir):
+                raise StatusError("status file belongs to another live session; /rename one of the two sessions", 2)
+            if taken is not None:
+                taken.append(old_sid)
         return doc
     except FileNotFoundError:
         pass
@@ -414,11 +418,14 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
             print("fleetwatch write-status: note: a looping session should write working_on every firing",
                   file=err)
         with locked(paths["status"]):
-            old = current(paths["status"], name, sid)
+            taken = []
+            old = current(paths["status"], name, sid, paths["sessions"], taken)
+            if taken:
+                doc = {**old, **doc}
             carry_ids(old, doc)
             removed = guard_changes(old, doc, args.drop, args.change, now)
             doc["upcoming"] = [x for x in doc.get("upcoming", []) if not x.get("done")] if "upcoming" in doc else doc.get("upcoming", [])
-            if "upcoming" not in payload:
+            if "upcoming" not in payload and not taken:
                 doc.pop("upcoming", None)
             if args.dry_run:
                 print(json.dumps(doc, indent=1, ensure_ascii=False), file=out)
@@ -426,6 +433,8 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
             dropped = dropped_watches(target, doc)
             target, _ = write_document(paths["status"], doc)
         print("wrote %s" % target, file=out)
+        if taken:
+            print("took over status file from session %s (no longer running)" % taken[0], file=out)
         for item in removed:
             print("fleetwatch write-status: removed %s: %s" % (item.get("id", "(no id)"),
                                                               item_label(item)), file=err)
