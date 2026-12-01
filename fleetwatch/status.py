@@ -39,6 +39,11 @@ def parser():
 
 
 def _match(entries, query, field):
+    if not query.strip():
+        raise write_status.StatusError("match must not be empty", 2)
+    if len(query) < 4 and any(isinstance(item, dict) and item.get("id", "").startswith(query.lower())
+                              for item in entries):
+        raise write_status.StatusError("an item ID prefix needs at least 4 characters", 2)
     choices = []
     for index, item in enumerate(entries):
         label = item.get(field, "") if isinstance(item, dict) else str(item)

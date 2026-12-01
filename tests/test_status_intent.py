@@ -273,3 +273,13 @@ class StatusIntent(Tree):
         code, _, err = self.write_status({"upcoming": list(reversed(items))})
         self.assertEqual(code, 0, err)
         self.assertEqual(self.doc()["upcoming"], list(reversed(items)))
+
+    def test_empty_match_and_short_id_prefix_are_refused(self):
+        self.command("question", "add", "Which form?")
+        ident = self.doc()["questions"][0]["id"]
+        before = self.raw()
+        for query in ("", ident[:3]):
+            code, _, err = self.command("question", "answer", query)
+            self.assertEqual(code, 2, err)
+            self.assertEqual(self.raw(), before)
+        self.assertEqual(self.command("question", "answer", ident[:4])[0], 0)
