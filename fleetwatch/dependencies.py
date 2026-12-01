@@ -400,6 +400,8 @@ JOBS = (
                   "sweep removes them", legacy=(archive.LEGACY_LABEL,), last_run=lambda: None,
                   own_live_install=lambda out: archive.install(out),
                   own_live_uninstall=lambda out: archive.uninstall(out), checks_last_run=False),
+    _schedule_job(schedule.PLUGINS, "plugins sweep", "removes the plugin updater's leftover temp clones from "
+                  "the plugin cache"),
 )
 
 FOLDERS = (
@@ -586,7 +588,8 @@ def markdown():
              "| Job | What it does | Runs | launchd label (macOS) | systemd unit | Its own install | Replaces |",
              "|---|---|---|---|---|---|---|"]
     for j in JOBS:
-        runs = "kept running" if j.interval_s is None else "every %d minutes" % (j.interval_s // 60)
+        runs = ("kept running" if j.interval_s is None else "every day" if j.interval_s == 86400
+                else "every %d minutes" % (j.interval_s // 60))
         lines.append("| %s | %s (`%s`) | %s | `%s` | `%s` | `%s` | %s |" % (
             j.name, j.purpose, j.command, runs, j.label, j.unit, j.own_install,
             ", ".join("`%s`" % x for x in j.legacy) or ""))

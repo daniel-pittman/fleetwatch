@@ -1,12 +1,13 @@
-"""`fleetwatch index schedule`, `fleetwatch watch schedule` and `fleetwatch archive`: install|remove|status for
-fleetwatch's timed background jobs. The index job runs `fleetwatch index refresh --all` every 30 minutes;
-the watch job runs `fleetwatch watch run` every 15 minutes; the archive job runs `fleetwatch archive run`
-every hour. All run niced. The index and archive jobs are also macOS background jobs with low-priority
-I/O; the watch job is not, because macOS throttles a background job's network calls and every watch
-lookup is one.
+"""`fleetwatch index schedule`, `fleetwatch watch schedule`, `fleetwatch archive` and `fleetwatch plugins
+schedule`: install|remove|status for fleetwatch's timed background jobs. The index job runs
+`fleetwatch index refresh --all` every 30 minutes; the watch job runs `fleetwatch watch run` every 15
+minutes; the archive job runs `fleetwatch archive run` every hour; the plugins job runs
+`fleetwatch plugins sweep` once a day. All run niced. The index, archive and plugins jobs are also macOS
+background jobs with low-priority I/O; the watch job is not, because macOS throttles a background job's
+network calls and every watch lookup is one.
 
 macOS: a launchd agent in ~/Library/LaunchAgents (local.fleetwatch.index-refresh, local.fleetwatch.watch-run,
-local.fleetwatch.archive).
+local.fleetwatch.archive, local.fleetwatch.plugins-sweep).
 install writes the plist and prints the launchctl command; it never loads it. Elsewhere: a systemd user timer
 pair when ~/.config/systemd/user can be written, and the equivalent cron line is printed. Logs go to the
 fleetwatch state folder.
@@ -41,6 +42,8 @@ WATCH = Job("local.fleetwatch.watch-run", "fleetwatch-watch-run", ("watch", "run
             "fleetwatch watch run", "fleetwatch watch schedule", background=False)
 ARCHIVE = Job("local.fleetwatch.archive", "fleetwatch-archive", ("archive", "run"), 3600,
               "fleetwatch archive run", "fleetwatch archive")
+PLUGINS = Job("local.fleetwatch.plugins-sweep", "fleetwatch-plugins-sweep", ("plugins", "sweep"), 86400,
+              "fleetwatch plugins sweep", "fleetwatch plugins schedule")
 LABEL = INDEX.label
 INTERVAL_S = INDEX.interval_s
 # Carried into the job's environment when set at install time: where fleetwatch's folders are, for the
@@ -201,6 +204,21 @@ def _systemd_env_line(key, value):
     return 'Environment="%s"\n' % escaped
 
 
+def every(job):
+    """How a timer describes its period: "day" for a daily job, else minutes."""
+    if job.interval_s == 86400:
+        return "day"
+    return "%d minutes" % (job.interval_s // 60)
+
+
+def cron_schedule(job):
+    """The five cron time fields for the job. A daily job runs at 03:17, an off-minute, because a cron
+    minute step cannot span a day."""
+    if job.interval_s == 86400:
+        return "17 3 * * *"
+    return "*/%d * * * *" % (job.interval_s // 60)
+
+
 def _log_name(job):
     return job.unit[len("fleetwatch-"):]
 
@@ -265,15 +283,15 @@ def install(out=None, job=INDEX, hint=True):
             % (job.what, "IOSchedulingClass=idle\n" if job.background else "",
                "".join(_systemd_env_line(k, v) for k, v in environment), logs, cmd))
         timer.write_text(
-            "[Unit]\nDescription=%s every %d minutes\n\n[Timer]\n"
+            "[Unit]\nDescription=%s every %s\n\n[Timer]\n"
             "OnBootSec=5min\nOnUnitActiveSec=%dmin\n\n[Install]\nWantedBy=timers.target\n"
-            % (job.what, minutes, minutes))
+            % (job.what, every(job), minutes))
         print("wrote the timer in %s (not enabled)" % service.parent, file=out)
         print("to start it: systemctl --user enable --now %s" % timer.name, file=out)
     except OSError as e:
         print("could not write a systemd timer (%s)" % e, file=out)
-    print("or use cron: */%d * * * * %snice %s >> %s 2>&1"
-          % (minutes, cron_env, cmd, shlex.quote(str(log_dir / (_log_name(job) + ".log")))), file=out)
+    print("or use cron: %s %snice %s >> %s 2>&1"
+          % (cron_schedule(job), cron_env, cmd, shlex.quote(str(log_dir / (_log_name(job) + ".log")))), file=out)
     return 0
 
 

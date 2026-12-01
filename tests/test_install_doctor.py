@@ -24,7 +24,7 @@ from fleetwatch import index_health, install_cli, notify, schedule, services, vi
 REPO = Path(__file__).resolve().parent.parent
 LEGACY_INDEX, LEGACY_ARCHIVE = "local.search-indexes.refresh", "local.claude-session-archive"
 OURS = ("local.fleetwatch.index-refresh", "local.fleetwatch.watch-run", "local.fleetwatch.notify",
-        "local.fleetwatch.archive")
+        "local.fleetwatch.archive", "local.fleetwatch.plugins-sweep")
 MUTATING = ("bootstrap", "bootout", "kickstart")
 
 
@@ -118,7 +118,7 @@ class Home:
     def job_logs(self, ago=60):
         self.state.mkdir(parents=True, exist_ok=True)
         t = time.time() - ago
-        for name in ("index-refresh", "watch-run"):
+        for name in ("index-refresh", "watch-run", "plugins-sweep"):
             p = self.state / (name + ".log")
             p.write_text("=== run started\n")
             os.utime(p, (t, t))
@@ -164,6 +164,9 @@ class Install(unittest.TestCase):
         archive = plistlib.loads((self.h.agents / "local.fleetwatch.archive.plist").read_bytes())
         self.assertEqual(archive["ProgramArguments"][-2:], ["archive", "run"])
         self.assertEqual(archive["StartInterval"], 3600)
+        sweep = plistlib.loads((self.h.agents / "local.fleetwatch.plugins-sweep.plist").read_bytes())
+        self.assertEqual(sweep["ProgramArguments"][-2:], ["plugins", "sweep"])
+        self.assertEqual(sweep["StartInterval"], 86400)
         for folder in (self.h.root / "data" / "fleetwatch", self.h.state, self.h.archive):
             self.assertTrue(folder.is_dir(), folder)
         self.assertIn("next: fleetwatch doctor", out)
@@ -324,7 +327,8 @@ class Install(unittest.TestCase):
             self.assertEqual(install_cli.install_main([], out, m), 0, out.getvalue())
             units = self.h.root / "systemd"
             for name in ("fleetwatch-index-refresh.timer", "fleetwatch-watch-run.timer", "fleetwatch-notify.service",
-                         "fleetwatch-archive.timer", "fleetwatch-archive.service"):
+                         "fleetwatch-archive.timer", "fleetwatch-archive.service",
+                         "fleetwatch-plugins-sweep.timer", "fleetwatch-plugins-sweep.service"):
                 self.assertTrue((units / name).exists(), name)
             self.assertIn(["enable", "--now", "fleetwatch-archive.timer"], calls)
             self.assertIn(["enable", "--now", "fleetwatch-notify.service"], calls)
@@ -421,6 +425,25 @@ class Doctor(unittest.TestCase):
         st["running"] = []
         self.h.state_file.write_text(json.dumps(st))
         self.assertEqual(list(self.failing()[1]), [("notify", "running")])
+
+    def test_the_daily_plugins_sweep_is_installed_loaded_and_checked_for_its_last_run(self):
+        self.healthy()
+        _, rows = self.rows()
+        self.assertEqual(rows[("plugins sweep", "installed")]["status"], "ok")
+        self.assertEqual(rows[("plugins sweep", "loaded")]["status"], "ok")
+        self.assertEqual(rows[("plugins sweep", "last run")]["status"], "ok")
+        self.assertEqual(deps.INVENTORY[[e.name for e in deps.INVENTORY].index("plugins sweep")].interval_s, 86400)
+        # a daily job that has not run for two days is stale
+        log = self.h.state / "plugins-sweep.log"
+        old = time.time() - 49 * 3600
+        os.utime(log, (old, old))
+        code, bad = self.failing()
+        self.assertEqual(code, 1)
+        self.assertEqual(list(bad), [("plugins sweep", "last run")])
+        # not installed: reported, and the fix is install
+        (self.h.agents / "local.fleetwatch.plugins-sweep.plist").unlink()
+        code, bad = self.failing()
+        self.assertEqual(bad[("plugins sweep", "installed")]["fix"], "fleetwatch install")
 
     def test_a_stale_last_run(self):
         self.healthy()

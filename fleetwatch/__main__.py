@@ -15,6 +15,7 @@ def build_parser():
                "  archive             run | install | uninstall | status: the transcript archive\n"
                "  park [NAME]         mark a session finished for now, with a note\n"
                "  unpark [NAME]       take a session off the parked list\n"
+               "  plugins             sweep | schedule: remove the plugin updater's leftover temp clones\n"
                "  prune               move finished sessions' status files to .pruned/\n"
                "  write-status        write this session's status file from JSON on stdin\n"
                "  launch record       record a Codex or Antigravity launch from a Claude Code hook\n"
@@ -80,6 +81,9 @@ def main(argv=None):
     if argv[:1] == ["watch"]:
         from . import watches
         return watches.main(argv[1:])
+    if argv[:1] == ["plugins"]:
+        from . import plugins
+        return plugins.main(argv[1:])
     if argv[:1] == ["prune"]:
         from . import prune
         return prune.main(argv[1:])
