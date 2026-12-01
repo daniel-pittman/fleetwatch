@@ -249,6 +249,55 @@ class Engine(unittest.TestCase):
         self.assertLess(time.monotonic() - t, 5)
 
 
+class Pages(persona.CommandReads):
+    """CommandReads with the REST run listing scripted: one (total_count, runs) per page asked for."""
+
+    def __init__(self, pages):
+        super().__init__(cfg())
+        self.pages, self.asked, self.last = list(pages), 0, 0
+
+    def _json(self, argv, cwd=None):
+        """Past the scripted pages, an empty page with the last total, as GitHub answers."""
+        self.asked += 1
+        total, runs = self.pages.pop(0) if self.pages else (self.last, [])
+        self.last = total
+        return {"total_count": total, "workflow_runs": runs}
+
+
+def rest(i):
+    return {"id": i, "name": "CI", "head_branch": "main", "event": "push", "status": "completed",
+            "conclusion": "success"}
+
+
+class RunListing(unittest.TestCase):
+    def test_a_complete_listing_reads(self):
+        got = Pages([(150, [rest(i) for i in range(100)]), (150, [rest(i) for i in range(100, 150)])]).runs("x")
+        self.assertEqual(len(got), 150)
+
+    def test_an_empty_page_before_the_total_is_a_failed_read(self):
+        with self.assertRaises(persona.ReadFailed) as cm:
+            Pages([(150, [rest(i) for i in range(100)]), (150, [])]).runs("x")
+        self.assertIn("read 100 of the 150 runs", str(cm.exception))
+
+    def test_the_latest_total_count_decides(self):
+        with self.assertRaises(persona.ReadFailed):
+            Pages([(150, [rest(i) for i in range(100)]), (160, [rest(i) for i in range(100, 150)])]).runs("x")
+
+    def test_the_page_cap_with_fewer_runs_than_the_total_is_a_failed_read(self):
+        # Ten full pages where a newer run pushed one run down a page, so one id repeats.
+        pages = [(persona.RUN_CAP, [rest(p * 100 + i - (1 if p else 0)) for i in range(100)]) for p in range(10)]
+        reads = Pages(pages)
+        with self.assertRaises(persona.ReadFailed):
+            reads.runs("x")
+        self.assertEqual(reads.asked, persona.RUN_CAP // persona.RUN_PAGE)
+
+    def test_a_malformed_run_entry_is_a_failed_read(self):
+        for bad in ("run", None, {"name": "CI"}, {"id": None}):
+            with self.assertRaises(persona.ReadFailed, msg=repr(bad)) as cm:
+                Pages([(2, [rest(1), bad])]).runs("x")
+            self.assertIn("unexpected shape", str(cm.exception))
+
+
 def dead_pid():
     p = subprocess.Popen([sys.executable, "-c", "pass"])
     p.wait()

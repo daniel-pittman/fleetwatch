@@ -200,32 +200,38 @@ class CommandReads:
 
     def runs(self, created_from):
         """Every run created since created_from, page by page through the REST listing, as gh run list's
-        field names. More than RUN_CAP runs is a failed read: GitHub will not list the rest."""
+        field names. A listing that cannot be shown complete is a failed read: more than RUN_CAP runs (GitHub
+        will not list the rest), a malformed entry, or an end (an empty page or the cap) with fewer runs
+        than the latest total_count."""
         query = "created=%s&per_page=%d" % (quote(">=" + created_from, safe=""), RUN_PAGE)
-        out, seen, total, page = [], set(), None, 1
+        out, seen, page = [], set(), 1
         while True:
             d = self._json(shlex.split(self.cfg["gh"]) + [
                 "api", "--method", "GET", "repos/%s/actions/runs?%s&page=%d" % (self.cfg["repo"], query, page)])
             if not isinstance(d, dict) or not isinstance(d.get("workflow_runs"), list) \
                     or not isinstance(d.get("total_count"), int):
                 raise ReadFailed("the run listing has an unexpected shape")
-            if total is None:
-                total = d["total_count"]
-                if total > RUN_CAP:
-                    raise ReadFailed("%d runs since %s, more than the %d GitHub lists; after a long gap run "
-                                     "`fleetwatch persona check resync`, else lower run_window_hours"
-                                     % (total, created_from, RUN_CAP))
+            total = d["total_count"]
+            if total > RUN_CAP:
+                raise ReadFailed("%d runs since %s, more than the %d GitHub lists; after a long gap run "
+                                 "`fleetwatch persona check resync`, else lower run_window_hours"
+                                 % (total, created_from, RUN_CAP))
             batch = d["workflow_runs"]
             for r in batch:
+                if not isinstance(r, dict) or not isinstance(r.get("id"), int):
+                    raise ReadFailed("a run in the listing has an unexpected shape")
                 # A run that starts mid-listing pushes the others down a page, so ids can repeat.
-                if not isinstance(r, dict) or r.get("id") in seen:
+                if r["id"] in seen:
                     continue
-                seen.add(r.get("id"))
-                out.append({"databaseId": r.get("id"), "workflowName": r.get("name"),
+                seen.add(r["id"])
+                out.append({"databaseId": r["id"], "workflowName": r.get("name"),
                             "headBranch": r.get("head_branch"), "event": r.get("event"),
                             "status": r.get("status"), "conclusion": r.get("conclusion")})
-            if not batch or len(out) >= total or page * RUN_PAGE >= RUN_CAP:
+            if len(out) >= total:
                 return out
+            if not batch or page * RUN_PAGE >= RUN_CAP:
+                raise ReadFailed("read %d of the %d runs since %s before the listing ended"
+                                 % (len(out), total, created_from))
             page += 1
 
     def board(self, pipeline):
