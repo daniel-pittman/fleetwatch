@@ -130,6 +130,8 @@ class Sweep(unittest.TestCase):
         target = self.box.outside / "target"
         target.mkdir()
         (target / "data").write_text("keep\n")
+        old = time.time() - 30 * HOUR      # old enough that only the link guard protects it
+        os.utime(target, (old, old))
         link = self.box.link(GOOD[0], target)
         dangling = self.box.link(GOOD[1], self.box.outside / "gone")
         code, out = sweep(self.box)
@@ -140,6 +142,8 @@ class Sweep(unittest.TestCase):
         self.assertEqual((self.box.outside / "precious.txt").read_text(), "keep me\n")
 
     def test_a_link_to_a_file_is_skipped(self):
+        old = time.time() - 30 * HOUR
+        os.utime(self.box.outside / "precious.txt", (old, old))
         link = self.box.link(GOOD[0], self.box.outside / "precious.txt")
         code, out = sweep(self.box)
         self.assertEqual(code, 0, out)
