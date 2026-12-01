@@ -1,16 +1,20 @@
 """`fleetwatch write-status`: a session writes its own status file, keyed by its stable sessionId."""
 import argparse
+import contextlib
+import fcntl
 import glob
 import json
 import os
 import re
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
+import uuid
 
 from . import data, watches
 from .config import atomic_write
 
 FIELDS = ("persona", "cadence_min", "working_on", "questions", "upcoming", "remind", "watches")
+STAMPED = ("session", "sessionId", "updated")
 MAX_INPUT = 256 * 1024
 HELPER_ENTRYPOINT = "sdk-"   # Claude Code records this for -p and SDK runs (resume.HELPER_ENTRYPOINT)
 
@@ -78,7 +82,7 @@ def _when(value, field):
     return value
 
 
-UPCOMING_KEYS = ("what", "due", "kind", "yours")
+UPCOMING_KEYS = ("what", "due", "kind", "yours", "id", "done")
 # Keys sessions reach for when they mean `due`; naming the fix teaches the session at once
 DUE_SYNONYMS = ("when", "date", "by", "deadline", "due_date", "on")
 
@@ -89,6 +93,10 @@ def _check_upcoming_shape(x):
     Every item of theirs carries a date."""
     if not isinstance(x, dict):
         return  # parse_upcoming_item names this one
+    if x.get("done") is not None and not isinstance(x["done"], bool):
+        raise StatusError("bad upcoming item: done must be a boolean")
+    if "id" in x:
+        _check_id(x["id"])
     for key in sorted(set(x) - set(UPCOMING_KEYS)):
         hint = "; did you mean due?" if key in DUE_SYNONYMS else ""
         raise StatusError("bad upcoming item: unknown key %r (allowed: %s)%s"
@@ -108,11 +116,13 @@ def validate(payload):
     """The cleaned fields from stdin; StatusError when the payload is malformed."""
     if not isinstance(payload, dict):
         raise StatusError("the payload must be a JSON object")
-    extra = sorted(set(payload) - set(FIELDS))
+    extra = sorted(set(payload) - set(FIELDS) - set(STAMPED))
     if extra:
         raise StatusError("unknown field(s): %s" % ", ".join(data.clean(k) for k in extra))
     out = {}
     for key, val in payload.items():
+        if key in STAMPED:
+            continue
         if key in ("persona", "working_on"):
             out[key] = _text(val, key)
         elif key == "cadence_min":
@@ -129,11 +139,13 @@ def validate(payload):
             qs = []
             for x in val:
                 if isinstance(x, dict):
-                    if set(x) - {"q", "since"}:
-                        raise StatusError("a question object takes only q and since")
+                    if set(x) - {"q", "since", "id"}:
+                        raise StatusError("a question object takes only q, since and id")
                     q = {"q": _text(x.get("q"), "question")}
                     if x.get("since") is not None:
                         q["since"] = _when(x["since"], "since")
+                    if "id" in x:
+                        q["id"] = _check_id(x["id"])
                     qs.append(q)
                 else:
                     qs.append(_text(x, "question"))
@@ -151,6 +163,10 @@ def validate(payload):
                 clean_item = {"what": item["what"], "kind": item["kind"], "yours": item["yours"]}
                 if x.get("due") is not None:
                     clean_item["due"] = x["due"]
+                if "id" in x:
+                    clean_item["id"] = x["id"]
+                if x.get("done"):
+                    clean_item["done"] = True
                 items.append(clean_item)
             out[key] = items
         elif key == "watches":
@@ -159,6 +175,158 @@ def validate(payload):
             except watches.WatchError as exc:
                 raise StatusError(str(exc)) from None
     return out
+
+
+def _check_id(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{8}", value):
+        raise StatusError("item id must be eight lowercase hex digits")
+    return value
+
+
+def new_id(used):
+    while True:
+        value = uuid.uuid4().hex[:8]
+        if value not in used:
+            used.add(value)
+            return value
+
+
+@contextlib.contextmanager
+def locked(folder):
+    """Lock the directory so atomic replacements cannot invalidate the lock inode."""
+    os.makedirs(folder, exist_ok=True)
+    fd = os.open(folder, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def current(folder, name, sid):
+    target = os.path.join(folder, slug(name) + ".json")
+    try:
+        doc = data.load_json(target)
+        if isinstance(doc, dict) and doc.get("sessionId") not in (None, sid):
+            raise StatusError("status file belongs to another session", 2)
+        return doc
+    except FileNotFoundError:
+        pass
+    except ValueError as exc:
+        raise StatusError("status file is malformed (%s)" % data.clean(exc)[:80], 2) from None
+    for path in glob.glob(os.path.join(folder, "*.json")):
+        try:
+            doc = data.load_json(path)
+        except (OSError, ValueError):
+            continue
+        if isinstance(doc, dict) and doc.get("sessionId") == sid:
+            return doc
+    return {}
+
+
+def ensure_ids(doc):
+    """Give legacy entries IDs while preserving IDs and all reader-visible fields."""
+    used = {x.get("id") for field in ("upcoming", "questions") for x in doc.get(field, [])
+            if isinstance(x, dict) and isinstance(x.get("id"), str)}
+    for field in ("upcoming", "questions"):
+        if field not in doc:
+            continue
+        entries = []
+        for entry in doc[field]:
+            if field == "questions" and isinstance(entry, str):
+                entry = {"q": entry}
+            if isinstance(entry, dict) and not entry.get("id"):
+                entry["id"] = new_id(used)
+            entries.append(entry)
+        doc[field] = entries
+    return doc
+
+
+def item_label(item):
+    return data.clean(item.get("what", "")) if isinstance(item, dict) else ""
+
+
+def _matches_selector(item, selector):
+    return selector == item.get("id") or selector.casefold() == item_label(item).casefold()
+
+
+def _named_items(before, selectors, flag):
+    named = set()
+    for selector in selectors:
+        matches = [(i, x) for i, x in enumerate(before) if isinstance(x, dict) and
+                   _matches_selector(x, selector)]
+        if len(matches) != 1:
+            candidates = matches if matches else [(i, x) for i, x in enumerate(before)
+                                                  if isinstance(x, dict)]
+            listing = "; ".join("%s %s" % (x.get("id", "(no id)"), item_label(x))
+                                for _, x in candidates) or "(none)"
+            raise StatusError("--%s %r matches %d items; candidates: %s" %
+                              (flag, selector, len(matches), listing), 2)
+        named.add(matches[0][0])
+    return named
+
+
+def guard_changes(old, doc, drops, changes, now):
+    """Refuse silent removal or weakening of protected upcoming items."""
+    before = old.get("upcoming", []) if isinstance(old, dict) else []
+    after = doc.get("upcoming", [])
+    if not isinstance(before, list):
+        return []
+    removed = []
+    named_drops = _named_items(before, drops, "drop")
+    named_changes = _named_items(before, changes, "change")
+    used_after = set()
+    for old_index, item in enumerate(before):
+        if not isinstance(item, dict):
+            continue
+        matches = [(i, x) for i, x in enumerate(after) if i not in used_after and isinstance(x, dict) and
+                   ((item.get("id") and x.get("id") == item["id"]) or
+                    item_label(x).casefold() == item_label(item).casefold())]
+        replacement = matches[0][1] if matches else None
+        if matches:
+            used_after.add(matches[0][0])
+        named_drop = old_index in named_drops
+        named_change = old_index in named_changes
+        done = bool(replacement and replacement.get("done"))
+        if replacement is None or done:
+            removed.append(item)
+        due = item.get("due")
+        try:
+            due_date = data.parse_due(due)[0].date() if due is not None else None
+        except (ValueError, TypeError):
+            due_date = None
+        today = (now or datetime.now().astimezone()).date()
+        protected = item.get("yours") is True or (due_date is not None and due_date <= today + timedelta(days=7))
+        weakened = bool(replacement and not done and
+                        ((item.get("yours") is True and replacement.get("yours") is not True) or
+                         (due is not None and replacement.get("due") is not None and
+                          data.to_epoch(replacement["due"]) > data.to_epoch(due))))
+        if protected and not done and ((replacement is None and not named_drop) or
+                                       (weakened and not named_change)):
+            action = "change" if weakened else "drop"
+            raise StatusError("refusing to %s protected item %r; use --%s %r or fleetwatch status todo %s"
+                              % (action, item_label(item), action, item.get("id") or item_label(item),
+                                 "done" if action == "drop" else "remove"), 2)
+    return removed
+
+
+def carry_ids(old, doc):
+    """A full write keeps IDs when the caller supplies the same item without its ID."""
+    for field, text_key in (("upcoming", "what"), ("questions", "q")):
+        prior = old.get(field, []) if isinstance(old, dict) else []
+        for index, entry in enumerate(doc.get(field, [])):
+            if field == "questions" and isinstance(entry, str):
+                same = [x for x in prior if isinstance(x, dict) and x.get("q") == entry and x.get("id")]
+                if len(same) == 1:
+                    doc[field][index] = {"q": entry, "id": same[0]["id"]}
+                continue
+            if not isinstance(entry, dict) or entry.get("id"):
+                continue
+            text = entry.get(text_key)
+            same = [x for x in prior if isinstance(x, dict) and x.get(text_key) == text and x.get("id")]
+            if len(same) == 1:
+                entry["id"] = same[0]["id"]
+    return doc
 
 
 def dropped_watches(target, doc):
@@ -201,11 +369,16 @@ def build_parser():
     p = argparse.ArgumentParser(
         prog="fleetwatch write-status",
         description="Write this session's status file from JSON on stdin (persona, cadence_min, "
-                    "working_on, questions, upcoming, remind, watches). Absent fields are not written.")
+                    "working_on, questions, upcoming, remind, watches). Absent fields are not written. "
+                    "For single changes use fleetwatch status.")
     p.add_argument("--print-path", action="store_true", help="print the file it would write and exit")
     p.add_argument("--dry-run", action="store_true", help="print the JSON it would write and exit")
     p.add_argument("--force", action="store_true",
                    help="write even when this session looks like a helper (worktree lane, headless run, unnamed)")
+    p.add_argument("--drop", action="append", default=[], metavar="ID-OR-TEXT",
+                   help="allow removal of this protected upcoming item")
+    p.add_argument("--change", action="append", default=[], metavar="ID-OR-TEXT",
+                   help="allow changing ownership or delaying this protected upcoming item")
     p.add_argument("--sessions-dir")
     p.add_argument("--status-dir")
     return p
@@ -237,15 +410,26 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
         except ValueError as exc:
             raise StatusError("stdin is not valid JSON (%s)" % data.clean(exc)[:60]) from None
         doc = build_document(validate(payload), name, sid, now)
-        if args.dry_run:
-            print(json.dumps(doc, indent=1, ensure_ascii=False), file=out)
-            return 0
         if "cadence_min" in payload and "working_on" not in payload:
             print("fleetwatch write-status: note: a looping session should write working_on every firing",
                   file=err)
-        dropped = dropped_watches(target, doc)
-        target, _ = write_document(paths["status"], doc)
+        with locked(paths["status"]):
+            old = current(paths["status"], name, sid)
+            carry_ids(old, doc)
+            removed = guard_changes(old, doc, args.drop, args.change, now)
+            doc["upcoming"] = [x for x in doc.get("upcoming", []) if not x.get("done")] if "upcoming" in doc else doc.get("upcoming", [])
+            if "upcoming" not in payload:
+                doc.pop("upcoming", None)
+            if args.dry_run:
+                print(json.dumps(doc, indent=1, ensure_ascii=False), file=out)
+                return 0
+            dropped = dropped_watches(target, doc)
+            target, _ = write_document(paths["status"], doc)
         print("wrote %s" % target, file=out)
+        for item in removed:
+            print("fleetwatch write-status: removed %s: %s" % (item.get("id", "(no id)"),
+                                                              item_label(item)), file=err)
+        print("fleetwatch write-status: note: use fleetwatch status for single changes", file=err)
         if dropped:
             print("fleetwatch write-status: note: this write drops the %s the last status declared; send "
                   "\"watches\" on every write to keep them" % data.plural(dropped, "watch", "watches"), file=err)
