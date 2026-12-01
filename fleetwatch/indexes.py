@@ -333,11 +333,12 @@ def locate(reg, name):
 def session_config(name, entry, settings):
     """The engine config of a session index, generated from its registry entry: sender kinds
     from the entry's `kinds` map and the owner kind, one folder kind per docs label."""
+    from .memory import doc_corpus
     t = entry.get("transcripts") or {}
     kinds = dict(t.get("kinds") or {})
     owner = kinds.get("owner") or kinds.get(settings.owner_kind) or settings.owner_kind
     names = [owner] + [kinds.get(k, k) for k in OWNER_KINDS_FIXED]
-    labels = [str(d["label"]) for d in entry.get("docs") or [] if d.get("label")]
+    labels = [str(doc_corpus.migrate_label(d["label"])) for d in entry.get("docs") or [] if d.get("label")]
     rules = [{"field": "filename", "pattern": "\\.%s\\.md$" % k, "kind": k} for k in names]
     rules += [{"field": "folder", "pattern": "^%s$" % re.escape(lb), "kind": lb} for lb in labels]
     who = entry.get("owner_session") or name
