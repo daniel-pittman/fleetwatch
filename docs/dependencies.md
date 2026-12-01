@@ -12,6 +12,7 @@ Generated from `fleetwatch/dependencies.py` by `fleetwatch doctor --inventory`; 
 | watch run | checks GitHub for stopped sessions' watches (`fleetwatch watch run`) | every 15 minutes | `local.fleetwatch.watch-run` | `fleetwatch-watch-run.timer` | `fleetwatch watch schedule install` |  |
 | notify | desktop notifications when something new needs you (`fleetwatch notify`) | kept running | `local.fleetwatch.notify` | `fleetwatch-notify.service` | `fleetwatch notify schedule install` |  |
 | archive | copies Claude Code transcripts into the archive before the retention sweep removes them (`fleetwatch archive run`) | every 60 minutes | `local.fleetwatch.archive` | `fleetwatch-archive.timer` | `fleetwatch archive install` | `local.claude-session-archive` |
+| plugins sweep | removes the plugin updater's leftover temp clones from the plugin cache (`fleetwatch plugins sweep`) | every day | `local.fleetwatch.plugins-sweep` | `fleetwatch-plugins-sweep.timer` | `fleetwatch plugins schedule install` |  |
 
 Doctor checks each job: installed, loaded (a kept-running job: running), the last run no older than 2 times its interval, no older job it replaces still installed or loaded, and no two loaded jobs running the same fleetwatch command.
 

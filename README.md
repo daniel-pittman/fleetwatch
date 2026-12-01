@@ -74,7 +74,7 @@ Reference folders with PDF, Office or scanned files also use `pdftotext`, `pando
     fleetwatch doctor --fix         # make the safe repairs, report the rest
     fleetwatch uninstall            # stop and remove every job
 
-fleetwatch runs four background jobs, as launchd agents on macOS (in `~/Library/LaunchAgents`) or systemd user units elsewhere (systemd 240 or later), each logging to fleetwatch's state folder:
+fleetwatch runs five background jobs, as launchd agents on macOS (in `~/Library/LaunchAgents`) or systemd user units elsewhere (systemd 240 or later), each logging to fleetwatch's state folder:
 
 | Job | What it does | Runs | Its own command |
 |---|---|---|---|
@@ -82,12 +82,15 @@ fleetwatch runs four background jobs, as launchd agents on macOS (in `~/Library/
 | `local.fleetwatch.watch-run` | `fleetwatch watch run`: checks GitHub for stopped sessions' watches | every 15 minutes | `fleetwatch watch schedule` |
 | `local.fleetwatch.notify` | `fleetwatch notify`: desktop notifications | kept running | `fleetwatch notify schedule` |
 | `local.fleetwatch.archive` | `fleetwatch archive run`: copies transcripts into the archive before Claude Code's retention sweep removes them | every 60 minutes | `fleetwatch archive` |
+| `local.fleetwatch.plugins-sweep` | `fleetwatch plugins sweep`: removes the plugin updater's leftover temp clones from `~/.claude/plugins/cache` | every day | `fleetwatch plugins schedule` |
 
 `fleetwatch install` writes every job and starts it (`launchctl bootstrap`, or `systemctl --user enable --now`), and creates fleetwatch's data and state folders and the archive folder. It is idempotent: a job that is current and loaded is left alone, and one whose file changed is reloaded. It also retires the older jobs these replace, `local.search-indexes.refresh` (the previous index refresher) and `local.claude-session-archive` (the previous archiver): each is unloaded once its replacement has started, and its plist is moved into `legacy/` in the state folder, never deleted. A job that does not start leaves the older job it replaces in place. `fleetwatch uninstall` stops and removes fleetwatch's own jobs; folders, the archive, the indexes and the retired plists stay. Each job's own `schedule install` command still writes its file alone and only prints the command that starts it.
 
 `fleetwatch doctor` checks every job (installed; loaded, or running for notify; the last run no older than twice its interval; no older job it replaces still installed or loaded; no two loaded jobs running the same fleetwatch command), the folders, the optional programs, the archive (its last run, and coverage: a live transcript written before the last run started that has no archive copy is a problem) and the indexes (one whose scheduled refresh has failed 3 runs in a row, or for 6 hours, is named with its last error's first line). A missing optional program is a warning only. `--json` prints the checks as JSON. `--fix` makes only the safe repairs: it installs or starts a job that is missing, not loaded or not running, creates a missing folder, and retires an older job, keeping its plist. A stale run, a duplicate job and an archive gap are reported for you to look at. The full inventory, generated from `fleetwatch/dependencies.py`, is [docs/dependencies.md](docs/dependencies.md).
 
 **Trying it without touching your own jobs.** `FLEETWATCH_LAUNCH_AGENTS_DIR` (or `FLEETWATCH_SYSTEMD_USER_DIR`) moves where these commands write their files. With one set and no replacement command, `fleetwatch install`, `uninstall` and `doctor` never run the real `launchctl` or `systemctl`; they write the files and say what they would have run. `FLEETWATCH_LAUNCHCTL` and `FLEETWATCH_SYSTEMCTL` replace those commands (split like a shell command line), for a stand-in such as `tests/fake_launchd.py`.
+
+**The plugin cache sweep.** Claude Code's plugin updater leaves a full clone of each marketplace plugin it checks in a `temp_git_*` or `temp_subdir_*` folder under `~/.claude/plugins/cache` and never removes it; one machine had 374 of them (698 MB) after 25 days, and nothing reads them. `fleetwatch plugins sweep` removes only entries directly under that folder whose whole name matches `temp_(git|subdir)_<13 digits>_<6 lowercase letters or digits>` with an optional `.clone`, that are real directories (a symbolic link is skipped, never followed or removed), and that were last modified more than 24 hours ago. It removes each by its own path, does not follow links inside it, logs each removal with the count and bytes freed, and goes on after a folder it cannot remove (exit 1 at the end). `--dry-run` prints what it would remove and changes nothing. It refuses to run if the cache folder resolves outside your home folder. `fleetwatch plugins schedule install|remove|status` writes the daily job; `fleetwatch install` installs it with the others. This works around a missing cleanup in the updater; it does not touch the named plugin folders beside the temp ones.
 
 ## Quickstart
 
@@ -140,7 +143,7 @@ fleetwatch runs four background jobs, as launchd agents on macOS (in `~/Library/
 
 5. **Run the board.** `fleetwatch` in any terminal, or Control-Shift-F.
 6. **Optional: give a session a memory** (needs the extras). Session memory is opt-in, one session at a time. Leave it off for a private session: a session with no index still shows on the board, and nothing from its transcript is stored. A session can opt itself in, with no setup by hand: ask it to "give yourself a fleetwatch index in the work group", and it runs `fleetwatch index add --group work`, then `fleetwatch index refresh` (the first one downloads the models, see Install). `index add` finds the session it runs under and registers that session's own transcripts. From then on, the session searches its own memory with `fleetwatch search "what did we decide about retries"`. The recommended paragraph in the step 4 block makes every new session ask you this once, so no session is indexed without your yes.
-7. **Start the background jobs.** `fleetwatch install` installs and starts the index refresh, the watch run, notifications and the transcript archive, and retires older jobs they replace. Then `fleetwatch doctor` checks that everything is in place. See Background jobs.
+7. **Start the background jobs.** `fleetwatch install` installs and starts the index refresh, the watch run, notifications, the transcript archive and the plugin cache sweep, and retires older jobs they replace. Then `fleetwatch doctor` checks that everything is in place. See Background jobs.
 8. **Optional: check notifications.** `fleetwatch notify --test` sends one. See Notifications.
 
 ## The three layers
