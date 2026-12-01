@@ -1365,7 +1365,7 @@ def run_lock():
         yield True
 
 
-def _resolve_and_log_routing(reg, opts):
+def _resolve_and_log_routing(reg, opts, names=None):
     """Run resolve_routing(reg), store the plan on opts, and log start, per-index, and end lines."""
     print("[routing] started %s" % now_iso(), flush=True)
     r0 = time.monotonic()
@@ -1373,7 +1373,10 @@ def _resolve_and_log_routing(reg, opts):
     routing_s = round(time.monotonic() - r0, 1)
     opts.routing_plan = plan
     if isinstance(plan, routing.RoutingPlan):
+        allowed = set(names) if names is not None else None
         for idx_name in sorted(plan.index_durations):
+            if allowed is not None and idx_name not in allowed:
+                continue
             n_routed = len(plan.by_index.get(idx_name, ()))
             print("[%s] routing: %d sessions in %.2fs"
                   % (idx_name, n_routed, plan.index_durations[idx_name]), flush=True)
@@ -1391,7 +1394,7 @@ def _run_all(reg, names, opts):
     print("=== run started %s (%d indexes)" % (now_iso(), len(names)), flush=True)
     if mark:
         write_run_marker(t0, None, done)
-    routing_s = _resolve_and_log_routing(reg, opts)
+    routing_s = _resolve_and_log_routing(reg, opts, names)
     if mark:
         write_run_marker(t0, None, done, routing_s=routing_s)
     failed, skipped = [], []

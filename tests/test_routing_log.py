@@ -107,7 +107,7 @@ class RefreshRoutingLoggingTests(unittest.TestCase):
             },
         }
 
-    def _run_refresh(self, resolve_hook=None):
+    def _run_refresh(self, resolve_hook=None, argv=()):
         out = io.StringIO()
         real_resolve = refresh.resolve_routing
 
@@ -128,7 +128,7 @@ class RefreshRoutingLoggingTests(unittest.TestCase):
                 mock.patch.object(refresh, "resolve_routing", wrapped_resolve), \
                 contextlib.redirect_stdout(out), \
                 self.assertRaises(SystemExit) as cm:
-            refresh._main([])
+            refresh._main(list(argv))
         self.assertEqual(cm.exception.code, 0)
         return out.getvalue()
 
@@ -176,6 +176,24 @@ class RefreshRoutingLoggingTests(unittest.TestCase):
         rt_done2 = next(ln for ln in out2.splitlines() if ln.startswith("[routing] finished "))
         self.assertRegex(rt_done2,
                          r"^\[routing\] finished .+: 1 sessions in \d+\.\d+s \(cache hits 1, misses 0, unplaced 0\)$")
+
+    def test_single_index_refresh_logs_routing_only_for_refreshed_index(self):
+        repo_p = self.base / "repos" / "protected"
+        repo_p.mkdir(parents=True)
+        proj_p = self.base / "projects" / "-protected"
+        sid_p = "33333333-3333-4333-8333-333333333333"
+        write_claude_transcript(proj_p, sid_p, cwd=repo_p)
+        self.reg["groups"]["ferpa"] = {"readers": []}
+        self.reg["indexes"]["secret-course"] = {
+            "group": "ferpa",
+            "owner_session": "Secret",
+            "owner_session_id": sid_p,
+            "transcripts": {"project_dir": [str(proj_p)], "sessions": [sid_p]},
+        }
+        out = self._run_refresh(argv=["--index", "alpha"])
+        self.assertIn("[alpha] routing: 1 sessions in ", out)
+        self.assertNotIn("beta", out)
+        self.assertNotIn("secret-course", out)
 
 
 class RoutingFastPathTests(unittest.TestCase):
