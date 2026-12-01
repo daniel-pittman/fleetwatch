@@ -513,25 +513,57 @@ class EntryPoint(unittest.TestCase):
         code, out, _ = self.cli()
         self.assertEqual(code, 2, out)
         self.assertIn("FAIL run list (%d runs since" % (persona.RUN_CAP + 55), out)
-        self.assertIn("persona check resync", out)
+        # An automated firing reads FAIL lines; recovery that skips runs unreported is a person's call.
+        self.assertNotIn("resync", out)
         self.assertEqual(self.cli("commit")[0], 2)
         self.assertEqual(self.cli()[0], 2)        # it latches until someone acts
-        code, out, err = self.cli("resync")
+        code, out, err = self.cli("resync", "--yes")
         self.assertEqual(code, 0, out + err)
         self.assertIn("RESYNC", out)
-        self.assertIn("skipped the gap since %s" % stale, out)
+        self.assertIn("since %s" % stale, out)
         self.assertFalse((self.state / "pending.json").exists())
         code, out, err = self.cli()
         self.assertEqual(code, 0, out + err)
         self.assertTrue(out.startswith("QUIET since "), out)
 
+    def test_resync_needs_yes(self):
+        self.base_run()
+        before = (self.state / "baseline.json").read_bytes()
+        code, out, err = self.cli("resync")
+        self.assertEqual(code, 2)
+        self.assertIn("--yes", err)
+        self.assertEqual((self.state / "baseline.json").read_bytes(), before)
+
+    def test_resync_resets_only_the_run_baseline(self):
+        self.base_run()
+        before = json.loads((self.state / "baseline.json").read_text())
+        stale = (datetime.now(timezone.utc) - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        (self.state / "baseline.json").write_text(json.dumps(dict(before, checked_at=stale)))
+        waiting = {"prs": [pr(7, "fedcba9876"), pr(8, "1234567890")], "runs": [run(1), run(2)],
+                   "board": {"TO DO": "Pipeline: TO DO\n  #12 Fix the thing\n  #13 New\n"}}
+        self.fx(waiting)
+        code, out, err = self.cli("resync", "--yes")
+        self.assertEqual(code, 0, out + err)
+        after = json.loads((self.state / "baseline.json").read_text())
+        self.assertEqual(after["pr_heads"], before["pr_heads"])
+        self.assertEqual(after["pr_reviews"], before["pr_reviews"])
+        self.assertEqual(after["board"], before["board"])
+        self.assertEqual(sorted(after["runs_seen"]), ["1:completed:success", "2:completed:success"])
+        self.assertNotEqual(after["checked_at"], stale)
+        code, out, err = self.cli()
+        self.assertEqual(code, 10, out + err)
+        self.assertIn("PR #7 PUSH abcdef12 -> fedcba98", out)
+        self.assertIn("PR #8 NEW head 12345678", out)
+        self.assertIn("BOARD #13 entered TO DO", out)
+        self.assertNotIn("RUN ", out)
+
     def test_resync_with_a_failed_read_changes_nothing(self):
         self.base_run()
         before = (self.state / "baseline.json").read_bytes()
         self.fx({"gh_fail": True})
-        code, out, err = self.cli("resync")
+        code, out, err = self.cli("resync", "--yes")
         self.assertEqual(code, 2)
-        self.assertIn("FAIL open PR list", out)
+        self.assertIn("FAIL run list", out)
         self.assertEqual((self.state / "baseline.json").read_bytes(), before)
 
     def test_a_board_listing_zh_marks_incomplete_is_a_failed_read(self):
