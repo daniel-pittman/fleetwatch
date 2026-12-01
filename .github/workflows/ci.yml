@@ -88,7 +88,22 @@ jobs:
           HOMEBREW_NO_ANALYTICS: "1"
         run: |
           brew install pandoc tesseract poppler
-          brew install --cask libreoffice
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          rc=0
+          brew install --cask libreoffice >"$log" 2>&1 || rc=$?
+          cat "$log"
+          if [ "$rc" -ne 0 ]; then
+            if grep -qi 'checksum' "$log"; then
+              cached="$(brew --cache --cask libreoffice)"
+              if [ -n "$cached" ]; then
+                rm -f -- "$cached"
+              fi
+              brew install --cask libreoffice
+            else
+              exit "$rc"
+            fi
+          fi
 
       - name: Check the document converters are on PATH
         run: |
