@@ -250,3 +250,16 @@ class StatusIntent(Tree):
         code, _, err = self.write_status({"upcoming": [{"what": "Real task", "due": "bad-date", "yours": True}]})
         self.assertEqual(code, 1, err)
         self.assertIn("Real task", err)
+
+    def test_owner_text_and_kind_edits_under_same_id_need_change(self):
+        self.command("todo", "add", "Original", "--due", "2026-12-10")
+        item = self.doc()["upcoming"][0]
+        before = self.raw()
+        for edits in ({"what": "Rewritten"}, {"kind": "deadline"}):
+            changed = {**item, **edits}
+            code, _, err = self.write_status({"upcoming": [changed]})
+            self.assertEqual(code, 2, err)
+            self.assertIn("--change", err)
+            self.assertEqual(self.raw(), before)
+        self.assertEqual(self.write_status({"upcoming": [{**item, "what": "Rewritten"}]},
+                                           "--change", item["id"])[0], 0)

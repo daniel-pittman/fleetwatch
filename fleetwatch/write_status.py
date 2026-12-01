@@ -308,6 +308,10 @@ def guard_changes(old, doc, drops, changes, now):
         protected = item.get("yours") is True or (due_date is not None and due_date <= today + timedelta(days=7))
         weakened = bool(replacement and not done and
                         ((item.get("yours") is True and replacement.get("yours") is not True) or
+                         (item.get("yours") is True and item.get("id") and
+                          replacement.get("id") == item["id"] and
+                          (item.get("what") != replacement.get("what") or
+                           item.get("kind", "milestone") != replacement.get("kind", "milestone"))) or
                          (due is not None and (replacement.get("due") is None or
                           data.to_epoch(replacement["due"]) > data.to_epoch(due)))))
         if protected and not done and ((replacement is None and not named_drop) or
