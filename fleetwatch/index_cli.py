@@ -362,6 +362,7 @@ def _docs_entries(paths, include, labels, single_label="docs"):
         why = indexes.docs_path_problem(folder, include)
         if why:
             raise Refused(why)
+        given = bool(labels)
         if labels:
             label = labels[i]
         elif single_label and len(paths) == 1:
@@ -371,7 +372,9 @@ def _docs_entries(paths, include, labels, single_label="docs"):
         if not LABEL_RE.fullmatch(label) or ".." in label:
             raise IndexesError("docs label %r is not allowed: a label becomes a folder name in the "
                                "corpus, so use letters, digits, '.', '_', '-' and spaces, starting "
-                               "with a letter or digit, with no '..' or separator" % label)
+                               "with a letter or digit, with no '..' or separator%s"
+                               % (label, "" if given else "; the folder's name gave this one, "
+                                  "so pass --label to name it"))
         out.append({"label": label, "path": tilde(folder), "include": list(include)})
     seen_paths = [os.path.realpath(os.path.expanduser(d["path"])) for d in out]
     # Labels are compared without case: each is a corpus folder, one folder on macOS.
