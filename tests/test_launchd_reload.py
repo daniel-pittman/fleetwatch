@@ -3,6 +3,7 @@
 bootout returns before launchd has finished unloading the job, and a bootstrap in that window fails
 with "Input/output error" (5). load() waits for the job to read as unloaded and retries once.
 """
+import io
 import subprocess
 import tempfile
 import unittest
@@ -72,6 +73,22 @@ class Reload(unittest.TestCase):
         with mock.patch.object(schedule, "launchctl", flaky):
             self.assertTrue(schedule.load(out=open("/dev/null", "w"), job=schedule.INDEX))
         self.assertEqual(fake.calls.count("bootstrap") + len(failed), 2)
+
+    def test_the_retry_pauses_before_the_second_bootstrap(self):
+        events = []
+
+        def launchctl(*args):
+            if args[0] == "print":
+                return subprocess.CompletedProcess(args, 113, "", "")
+            events.append(args[0])
+            if len(events) == 1:
+                return subprocess.CompletedProcess(args, 5, "", "Bootstrap failed: 5: Input/output error")
+            return subprocess.CompletedProcess(args, 0, "", "")
+        with mock.patch.object(schedule, "launchctl", launchctl), \
+                mock.patch.object(schedule.time, "sleep", lambda s: events.append(("sleep", s))):
+            schedule.load(out=io.StringIO(), job=schedule.INDEX)
+        self.assertEqual(events[:3], ["bootstrap", ("sleep", schedule.RETRY_PAUSE_S), "bootstrap"])
+        self.assertGreaterEqual(schedule.RETRY_PAUSE_S, 1.0)
 
     def test_a_bootstrap_that_keeps_failing_reports_it(self):
         def broken(*args):

@@ -96,6 +96,7 @@ def is_loaded(label):
 
 
 LOAD_SETTLE_S = 5.0
+RETRY_PAUSE_S = 1.0
 
 
 def _wait_unloaded(label, timeout=None):
@@ -122,7 +123,9 @@ def load(out=None, job=INDEX):
         _wait_unloaded(job.label)
     proc = launchctl("bootstrap", gui_domain(), str(path))
     if proc.returncode != 0 and not is_loaded(job.label):
-        _wait_unloaded(job.label)
+        # The job already reads as unloaded here, so polling returns at once; the pause gives launchd
+        # the time the failed bootstrap showed it still needs.
+        time.sleep(RETRY_PAUSE_S)
         proc = launchctl("bootstrap", gui_domain(), str(path))
     if proc.returncode != 0 or not is_loaded(job.label):
         print("could not load %s: %s" % (job.label, _first_line(proc)), file=out)
