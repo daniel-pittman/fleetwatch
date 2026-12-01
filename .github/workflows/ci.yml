@@ -92,7 +92,7 @@ jobs:
           brew install pandoc tesseract poppler
           log="$(mktemp)"
           trap 'rm -f "$log"' EXIT
-          checksum_pattern='checksum|sha256 mismatch'
+          checksum_pattern='checksum|sha-?256 mismatch'
           rc=0
           brew install --cask libreoffice >"$log" 2>&1 || rc=$?
           cat "$log"
