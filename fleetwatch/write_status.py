@@ -333,6 +333,26 @@ def carry_ids(old, doc):
     return doc
 
 
+def removed_questions(old, doc):
+    """Questions absent from a full replacement, including duplicate legacy questions."""
+    before = old.get("questions", []) if isinstance(old, dict) else []
+    after = doc.get("questions", [])
+    remaining = list(after) if isinstance(after, list) else []
+    removed = []
+    for entry in before if isinstance(before, list) else []:
+        text = entry.get("q", "") if isinstance(entry, dict) else entry
+        ident = entry.get("id") if isinstance(entry, dict) else None
+        match = next((i for i, candidate in enumerate(remaining)
+                      if (ident and isinstance(candidate, dict) and candidate.get("id") == ident) or
+                      (not ident and (candidate.get("q", "") if isinstance(candidate, dict) else candidate) == text)),
+                     None)
+        if match is None:
+            removed.append((ident or "(no id)", text))
+        else:
+            remaining.pop(match)
+    return removed
+
+
 def dropped_watches(target, doc):
     """How many watches the file at target declares that doc leaves out (each write replaces the file)."""
     if "watches" in doc:
@@ -423,6 +443,7 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
             if taken:
                 doc = {**old, **doc}
             carry_ids(old, doc)
+            removed_q = removed_questions(old, doc)
             removed = guard_changes(old, doc, args.drop, args.change, now)
             doc["upcoming"] = [x for x in doc.get("upcoming", []) if not x.get("done")] if "upcoming" in doc else doc.get("upcoming", [])
             if "upcoming" not in payload and not taken:
@@ -438,6 +459,9 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
         for item in removed:
             print("fleetwatch write-status: removed %s: %s" % (item.get("id", "(no id)"),
                                                               item_label(item)), file=err)
+        for ident, question in removed_q:
+            print("fleetwatch write-status: removed question %s: %s" %
+                  (ident, data.clean(question)), file=err)
         print("fleetwatch write-status: note: use fleetwatch status for single changes", file=err)
         if dropped:
             print("fleetwatch write-status: note: this write drops the %s the last status declared; send "

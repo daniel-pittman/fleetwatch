@@ -215,3 +215,11 @@ class StatusIntent(Tree):
                 self.assertEqual(code, 2)
                 self.assertIn("/rename", err)
                 self.assertEqual(self.raw(), before)
+
+    def test_write_status_reports_removed_questions_without_refusing(self):
+        self.command("question", "add", "Which form?")
+        ident = self.doc()["questions"][0]["id"]
+        code, _, err = self.write_status({"questions": []})
+        self.assertEqual(code, 0, err)
+        self.assertIn("removed question %s: Which form?" % ident, err)
+        self.assertEqual(self.doc()["questions"], [])
