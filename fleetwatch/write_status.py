@@ -205,7 +205,25 @@ def locked(folder):
         os.close(fd)
 
 
-def current(folder, name, sid, sessions_dir=None, taken=None):
+def _own_file(folder, sid):
+    for path in sorted(glob.glob(os.path.join(folder, "*.json"))):
+        try:
+            doc = data.load_json(path)
+        except (OSError, ValueError):
+            continue
+        if isinstance(doc, dict) and doc.get("sessionId") == sid:
+            return doc
+    return None
+
+
+def current(folder, name, sid, sessions_dir=None, taken=None, aside=None):
+    """The caller's status document: the file at its name, else a file holding its sessionId.
+
+    When the name's file belongs to a stopped session and the caller already has a file of its
+    own (a /rename onto that name), the caller's own document wins and the stopped file's path
+    goes on `aside`; the caller must move it with set_aside() before writing, or the write
+    overwrites it. Without a file of its own, the caller takes over the stopped file (`taken`).
+    """
     target = os.path.join(folder, slug(name) + ".json")
     try:
         doc = data.load_json(target)
@@ -213,6 +231,10 @@ def current(folder, name, sid, sessions_dir=None, taken=None):
             old_sid = doc["sessionId"]
             if sessions_dir is None or prune.live_now({"sessions": sessions_dir}, time.time(), old_sid, ""):
                 raise StatusError("status file belongs to another live session; /rename one of the two sessions", 2)
+            own = _own_file(folder, sid)
+            if own is not None and aside is not None:
+                aside.append((old_sid, target))
+                return own
             if taken is not None:
                 taken.append(old_sid)
         return doc
@@ -221,14 +243,13 @@ def current(folder, name, sid, sessions_dir=None, taken=None):
     except ValueError as exc:
         raise StatusError("status file %s is malformed (%s); move it aside" %
                           (target, data.clean(exc)[:80]), 2) from None
-    for path in sorted(glob.glob(os.path.join(folder, "*.json"))):
-        try:
-            doc = data.load_json(path)
-        except (OSError, ValueError):
-            continue
-        if isinstance(doc, dict) and doc.get("sessionId") == sid:
-            return doc
-    return {}
+    own = _own_file(folder, sid)
+    return {} if own is None else own
+
+
+def set_aside(folder, aside):
+    """Park each stopped session's file from current() in .pruned/; returns (sessionId, new path) pairs."""
+    return [(old_sid, prune.park(folder, path, time.time())) for old_sid, path in aside]
 
 
 def ensure_ids(doc):
@@ -450,8 +471,8 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
             print("fleetwatch write-status: note: a looping session should write working_on every firing",
                   file=err)
         with locked(paths["status"]):
-            taken = []
-            old = current(paths["status"], name, sid, paths["sessions"], taken)
+            taken, aside = [], []
+            old = current(paths["status"], name, sid, paths["sessions"], taken, aside)
             if taken:
                 doc = {**old, **doc}
             carry_ids(old, doc)
@@ -464,8 +485,11 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
                 print(json.dumps(doc, indent=1, ensure_ascii=False), file=out)
                 return 0
             dropped = dropped_watches(old, doc)
+            parked = set_aside(paths["status"], aside)
             target, _ = write_document(paths["status"], doc)
         print("wrote %s" % target, file=out)
+        for old_sid, path in parked:
+            print("moved the stopped session %s's status file aside to %s" % (old_sid, path), file=out)
         if taken:
             print("took over status file from session %s (no longer running)" % taken[0], file=out)
         for item in removed:

@@ -204,6 +204,72 @@ class StatusIntent(Tree):
         self.assertEqual(self.doc()["questions"], previous["questions"])
         self.assertEqual(self.doc()["upcoming"], previous["upcoming"])
 
+    def rename_onto_stopped_name(self):
+        """sid-9 owns my-session.json with items, is renamed to "Bar", and bar.json is sid-2's (stopped)."""
+        self.command("question", "add", "Keep?")
+        self.command("todo", "add", "Keep task", "--due", "2026-12-10")
+        mine = self.doc()
+        bar = os.path.join(self.paths["status"], "bar.json")
+        with open(bar, "w") as fh:
+            json.dump({"session": "Bar", "sessionId": "sid-2", "updated": "2026-11-01T09:00:00+00:00",
+                       "working_on": "stopped work", "questions": [{"q": "Theirs?", "id": "0badf00d"}]}, fh)
+        with open(bar, "rb") as fh:
+            stopped = fh.read()
+        self.reg("Bar", "sid-9", pid=300)
+        return mine, bar, stopped
+
+    def assert_kept_own_file(self, mine, bar, stopped, out, err):
+        parked = os.path.join(self.paths["status"], prune.PRUNED, "bar.json")
+        self.assertTrue(os.path.realpath(parked).startswith(os.path.realpath(self.tmp.name)))
+        with open(bar) as fh:
+            now = json.load(fh)
+        self.assertEqual(now["sessionId"], "sid-9")
+        self.assertEqual(now["session"], "Bar")
+        self.assertEqual(now["questions"], mine["questions"])
+        self.assertEqual(now["upcoming"], mine["upcoming"])
+        self.assertFalse(os.path.exists(self.target))
+        with open(parked, "rb") as fh:
+            self.assertEqual(fh.read(), stopped)
+        self.assertIn("moved the stopped session sid-2's status file aside to %s" % parked, out)
+        self.assertNotIn("took over", out)
+        self.assertNotIn("removed", err)
+
+    def test_rename_onto_stopped_name_keeps_own_items_via_status(self):
+        mine, bar, stopped = self.rename_onto_stopped_name()
+        code, out, err = self.command("working-on", "renamed")
+        self.assertEqual(code, 0, err)
+        self.assert_kept_own_file(mine, bar, stopped, out, err)
+
+    def test_rename_onto_stopped_name_keeps_own_items_via_write_status(self):
+        mine, bar, stopped = self.rename_onto_stopped_name()
+        code, out, err = self.write_status({"working_on": "renamed", "questions": ["Keep?"],
+                                            "upcoming": [{"what": "Keep task", "due": "2026-12-10",
+                                                          "kind": "todo", "yours": True}]})
+        self.assertEqual(code, 0, err)
+        self.assert_kept_own_file(mine, bar, stopped, out, err)
+
+    def test_rename_onto_stopped_name_guards_own_items(self):
+        mine, bar, stopped = self.rename_onto_stopped_name()
+        code, out, err = self.write_status({"working_on": "renamed"})
+        self.assertEqual(code, 2, out)
+        self.assertIn("refusing to drop protected item 'Keep task'", err)
+        with open(bar, "rb") as fh:
+            self.assertEqual(fh.read(), stopped)
+        self.assertEqual(self.doc(), mine)
+        self.assertFalse(os.path.exists(os.path.join(self.paths["status"], prune.PRUNED)))
+
+    def test_rename_onto_stopped_name_dry_run_moves_nothing(self):
+        mine, bar, stopped = self.rename_onto_stopped_name()
+        code, out, err = self.write_status({"working_on": "renamed", "questions": ["Keep?"],
+                                            "upcoming": [{"what": "Keep task", "due": "2026-12-10",
+                                                          "kind": "todo", "yours": True}]}, "--dry-run")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["questions"], mine["questions"])
+        with open(bar, "rb") as fh:
+            self.assertEqual(fh.read(), stopped)
+        self.assertEqual(self.doc(), mine)
+        self.assertFalse(os.path.exists(os.path.join(self.paths["status"], prune.PRUNED)))
+
     def test_two_live_sessions_refuse_takeover_without_writing(self):
         self.command("question", "add", "Keep?")
         before = self.raw()
