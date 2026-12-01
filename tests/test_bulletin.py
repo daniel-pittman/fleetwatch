@@ -352,5 +352,27 @@ class EntryPoint(unittest.TestCase):
                 self.assertTrue(str(p).startswith(str(root)), p)
 
 
+    def test_pointer_and_lock_follow_the_config_folder_never_the_real_one(self):
+        """With only HOME moved, and with FLEETWATCH_CONFIG_DIR set, the pointer record and lock land
+        in that folder and nowhere outside the temp tree."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            f = root / "lessons.md"
+            f.write_text(SAMPLE, encoding="utf-8")
+            base = dict(os.environ, HOME=str(root / "home"), FLEETWATCH_NO_MIGRATE="1", PYTHONPATH=str(ROOT))
+            for k in ("FLEETWATCH_BULLETIN", "FLEETWATCH_CONFIG_DIR", "XDG_CONFIG_HOME"):
+                base.pop(k, None)
+            for env, folder in ((base, root / "home" / ".config" / "fleetwatch"),
+                                (dict(base, FLEETWATCH_CONFIG_DIR=str(root / "cfg")), root / "cfg")):
+                for verb in (["add", "--area", "Everyone", "Kept local.", "--by", "T"], ["pending"], ["sent"]):
+                    p = subprocess.run([sys.executable, "-m", "fleetwatch", "bulletin", "--file", str(f)] + verb,
+                                       capture_output=True, text=True, env=env, cwd=str(root), timeout=60)
+                    self.assertIn(p.returncode, (0, 10), p.stderr)
+                names = sorted(p.suffix for p in folder.glob("bulletin-*"))
+                self.assertEqual(names, [".json", ".lock"], folder)
+            for p in root.rglob("*"):
+                self.assertTrue(str(p).startswith(str(root)), p)
+
+
 if __name__ == "__main__":
     unittest.main()
