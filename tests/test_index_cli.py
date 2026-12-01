@@ -1746,6 +1746,37 @@ class AddDocs(unittest.TestCase):
         found = sorted(p.name for spec in ix.docs_specs() for p, _l, _r in refresh.doc_corpus.discover(spec))
         self.assertEqual(found, ["deep[1].md", "top.md"])
 
+    def test_widening_an_entry_without_label_succeeds_and_uses_folder_name(self):
+        self.join("--docs", str(self.notes), "--include", "top*.md")
+        entry_file = self.entry_file()
+        part = yaml.safe_load(entry_file.read_text())
+        part["indexes"]["fleet-dev-session"]["docs"][0].pop("label", None)
+        entry_file.write_text(yaml.safe_dump(part, sort_keys=False))
+        self.as_owner_session()
+        code, out, err = self.widen("sub/*.md")
+        self.assertEqual(code, 0, err)
+        self.assertIn("widened docs entry notes (", out)
+        self.assertIn("docs notes: 2 of 2 files match", out)
+        self.assertEqual(self.entry()["docs"][0]["include"], ["top*.md", "sub/*.md"])
+
+    def test_widening_an_entry_prints_its_real_label_not_folder_name(self):
+        self.join("--docs", str(self.notes), "--label", "custom-notes", "--include", "top*.md")
+        self.as_owner_session()
+        code, out, err = self.widen("sub/*.md")
+        self.assertEqual(code, 0, err)
+        self.assertIn("widened docs entry custom-notes (", out)
+        self.assertIn("docs custom-notes: 2 of 2 files match", out)
+        self.assertNotIn("widened docs entry notes (", out)
+
+    def test_docs_report_runs_before_writing_the_registry(self):
+        self.join("--docs", str(self.notes), "--include", "top*.md")
+        self.as_owner_session()
+        before = self.digest()
+        with mock.patch.object(indexes, "match_counts", side_effect=RuntimeError("report boom")):
+            with self.assertRaises(RuntimeError):
+                self.widen("sub/*.md")
+        self.assertEqual(self.digest(), before)
+
 
 # ----------------------------------------------------------------- guard on index commands
 
