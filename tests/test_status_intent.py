@@ -283,3 +283,32 @@ class StatusIntent(Tree):
             self.assertEqual(code, 2, err)
             self.assertEqual(self.raw(), before)
         self.assertEqual(self.command("question", "answer", ident[:4])[0], 0)
+
+    def test_malformed_status_file_names_path_and_move_aside(self):
+        with open(self.target, "w") as fh:
+            fh.write("{broken")
+        for action in (lambda: self.command("working-on", "new"),
+                       lambda: self.write_status({"working_on": "new"})):
+            code, _, err = action()
+            self.assertEqual(code, 2)
+            self.assertIn(self.target, err)
+            self.assertIn("move it aside", err)
+        with open(self.target) as fh:
+            self.assertEqual(fh.read(), "{broken")
+
+    def test_fallback_scan_is_sorted(self):
+        for filename, value in (("z.json", "last"), ("a.json", "first")):
+            with open(os.path.join(self.paths["status"], filename), "w") as fh:
+                json.dump({"session": "Former", "sessionId": "sid-9", "working_on": value}, fh)
+        original_glob = write_status.glob.glob
+        with mock.patch.object(write_status.glob, "glob", side_effect=lambda pattern: list(reversed(original_glob(pattern)))):
+            code, out, err = self.command("show", "--json")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["working_on"], "first")
+
+    def test_renamed_write_warns_about_watches_from_old_file(self):
+        self.write_status({"watches": [{"kind": "pr_stale", "repo": "example-org/widget", "days": 3}]})
+        self.reg("New Name", "sid-9", pid=300)
+        code, _, err = self.write_status({"working_on": "new"})
+        self.assertEqual(code, 0, err)
+        self.assertIn("drops the 1 watch", err)

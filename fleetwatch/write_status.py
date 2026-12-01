@@ -218,8 +218,9 @@ def current(folder, name, sid, sessions_dir=None, taken=None):
     except FileNotFoundError:
         pass
     except ValueError as exc:
-        raise StatusError("status file is malformed (%s)" % data.clean(exc)[:80], 2) from None
-    for path in glob.glob(os.path.join(folder, "*.json")):
+        raise StatusError("status file %s is malformed (%s); move it aside" %
+                          (target, data.clean(exc)[:80]), 2) from None
+    for path in sorted(glob.glob(os.path.join(folder, "*.json"))):
         try:
             doc = data.load_json(path)
         except (OSError, ValueError):
@@ -364,13 +365,9 @@ def removed_questions(old, doc):
     return removed
 
 
-def dropped_watches(target, doc):
-    """How many watches the file at target declares that doc leaves out (each write replaces the file)."""
+def dropped_watches(old, doc):
+    """How many watches the prior file declares that this replacement leaves out."""
     if "watches" in doc:
-        return 0
-    try:
-        old = data.load_json(target)
-    except (OSError, ValueError):
         return 0
     return len(old["watches"]) if isinstance(old, dict) and isinstance(old.get("watches"), list) else 0
 
@@ -462,7 +459,7 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
             if args.dry_run:
                 print(json.dumps(doc, indent=1, ensure_ascii=False), file=out)
                 return 0
-            dropped = dropped_watches(target, doc)
+            dropped = dropped_watches(old, doc)
             target, _ = write_document(paths["status"], doc)
         print("wrote %s" % target, file=out)
         if taken:
