@@ -62,8 +62,10 @@ jobs:
           cache-dependency-path: pyproject.toml
 
       # The document converters the indexer shells out to. tests/indexer_checks/doc_formats.py
-      # skips without them on a contributor's machine; every leg here sets
-      # FLEETWATCH_REQUIRE_DOC_TOOLS, so a missing program fails the run instead.
+      # skips without them on a contributor's machine. The test run sets
+      # FLEETWATCH_REQUIRE_DOC_TOOLS, so a missing program fails it instead, except
+      # a program named in FLEETWATCH_DOC_TOOLS_ABSENT (the macOS leg names soffice
+      # when its LibreOffice download fails its checksum twice).
       - name: Install the document converters (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -90,24 +92,51 @@ jobs:
           brew install pandoc tesseract poppler
           log="$(mktemp)"
           trap 'rm -f "$log"' EXIT
+          checksum_pattern='checksum|sha256 mismatch'
           rc=0
           brew install --cask libreoffice >"$log" 2>&1 || rc=$?
           cat "$log"
           if [ "$rc" -ne 0 ]; then
-            if grep -qiE 'checksum|sha256 mismatch' "$log"; then
-              cached="$(brew --cache --cask libreoffice)"
-              if [ -n "$cached" ]; then
-                rm -f -- "$cached"
-              fi
-              brew install --cask libreoffice
-            else
+            if ! grep -qiE "$checksum_pattern" "$log"; then
               exit "$rc"
+            fi
+            # A checksum failure leaves a bad download behind, and the restored
+            # Homebrew cache can hold older LibreOffice downloads under other names.
+            cached="$(brew --cache --cask libreoffice)"
+            if [ -n "$cached" ] && [ -f "$cached" ]; then
+              rm -f -- "$cached"
+            fi
+            downloads="$(brew --cache)/downloads"
+            if [ "$downloads" != "/downloads" ] && [ -d "$downloads" ]; then
+              find "$downloads" -maxdepth 1 -type f -name '*LibreOffice_*' -delete
+            fi
+            rc=0
+            brew install --cask libreoffice >"$log" 2>&1 || rc=$?
+            cat "$log"
+            if [ "$rc" -ne 0 ]; then
+              if ! grep -qiE "$checksum_pattern" "$log"; then
+                exit "$rc"
+              fi
+              # The checksum is never skipped or weakened: this leg runs without
+              # LibreOffice and its tests skip here.
+              echo "::warning::The LibreOffice download failed its checksum twice, so this leg runs without LibreOffice and its LibreOffice-backed tests skip here."
+              echo "FLEETWATCH_DOC_TOOLS_ABSENT=soffice" >> "$GITHUB_ENV"
             fi
           fi
 
+      # FLEETWATCH_DOC_TOOLS_ABSENT (space- or comma-separated) names programs an
+      # earlier step could not install; they are skipped here and in the test suite.
       - name: Check the document converters are on PATH
         run: |
+          absent=" ${FLEETWATCH_DOC_TOOLS_ABSENT:-} "
+          absent="${absent//,/ }"
           for tool in pandoc soffice tesseract pdftotext pdftoppm; do
+            case "$absent" in
+              *[[:space:]]"$tool"[[:space:]]*)
+                echo "skipped: $tool (named in FLEETWATCH_DOC_TOOLS_ABSENT)"
+                continue
+                ;;
+            esac
             command -v "$tool" || { echo "missing: $tool"; exit 1; }
           done
 

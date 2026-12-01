@@ -9,7 +9,8 @@ skip, failure handling and the manifest. Exits 1 on any failure.
 The fixtures and checks need three programs on PATH. When one is missing the check prints one
 `skip:` line per missing program and exits SKIP_EXIT, which the unittest wrapper reports as a
 skip; with FLEETWATCH_REQUIRE_DOC_TOOLS set (the CI legs that install them) a missing program
-is a failure instead.
+is a failure instead, except a program named in FLEETWATCH_DOC_TOOLS_ABSENT (space- or
+comma-separated), which a CI leg sets when it could not install that program.
 """
 import json
 import os
@@ -32,6 +33,10 @@ TOOLS = (("pandoc", "builds the docx, odt, rtf and epub fixtures"),
 
 def missing_tools():
     return [(name, why) for name, why in TOOLS if not shutil.which(name)]
+
+
+def excused_tools():
+    return set(os.environ.get("FLEETWATCH_DOC_TOOLS_ABSENT", "").replace(",", " ").split())
 
 
 def check(name, cond, detail=""):
@@ -131,8 +136,9 @@ def main():
     if gone:
         for name, why in gone:
             print("skip: %s is not on PATH (%s)" % (name, why))
-        if os.environ.get("FLEETWATCH_REQUIRE_DOC_TOOLS"):
-            print("FAIL  FLEETWATCH_REQUIRE_DOC_TOOLS is set, so every program above is required")
+        required = [name for name, _ in gone if name not in excused_tools()]
+        if os.environ.get("FLEETWATCH_REQUIRE_DOC_TOOLS") and required:
+            print("FAIL  FLEETWATCH_REQUIRE_DOC_TOOLS is set, so %s must be on PATH" % ", ".join(required))
             return 1
         print("doc-format check skipped; install the programs above to run it")
         return SKIP_EXIT
