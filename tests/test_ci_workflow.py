@@ -1,7 +1,9 @@
-"""CI workflow checks: macOS LibreOffice cask install retries once on a checksum mismatch."""
+"""CI workflow checks: the macOS LibreOffice cask install retries once on a checksum mismatch,
+then runs the leg without LibreOffice; the PATH check and the doc-format check honor that."""
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -14,6 +16,9 @@ import yaml
 
 CI_WORKFLOW = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "ci.yml"
 MACOS_CONVERTERS_STEP = "Install the document converters (macOS)"
+BASH = shutil.which("bash")
+PATH_CHECK_STEP = "Check the document converters are on PATH"
+CHECKSUM_MSG = "Error: Cask libreoffice (26.8.3) reports different checksum"
 FORBIDDEN_FLAGS = (
     "--no-quarantine",
     "--no-verify",
@@ -26,11 +31,15 @@ FORBIDDEN_FLAGS = (
 )
 
 
-def load_macos_converters_step():
+def load_step(name):
     doc = yaml.safe_load(CI_WORKFLOW.read_text(encoding="utf-8"))
     steps = doc["jobs"]["test"]["steps"]
-    (step,) = [s for s in steps if s.get("name") == MACOS_CONVERTERS_STEP]
+    (step,) = [s for s in steps if s.get("name") == name]
     return step
+
+
+def load_macos_converters_step():
+    return load_step(MACOS_CONVERTERS_STEP)
 
 
 class MacosCaskRetryTests(unittest.TestCase):
@@ -45,13 +54,28 @@ class MacosCaskRetryTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
         bin_dir = root / "bin"
-        cache_dir = root / "cache"
+        cache_root = root / "cache"
+        cache_dir = cache_root / "downloads"
+        github_env = root / "github_env"
         bin_dir.mkdir()
-        cache_dir.mkdir()
+        cache_dir.mkdir(parents=True)
+        github_env.touch()
         cached_dmg = cache_dir / "deadbeef--LibreOffice_26.8.3_MacOS_aarch64.dmg"
+        stale_dmg = cache_dir / "cafef00d--LibreOffice_26.8.2_MacOS_aarch64.dmg"
         other_dmg = cache_dir / "other--unrelated.dmg"
-        cached_dmg.write_bytes(b"corrupt download")
-        other_dmg.write_bytes(b"keep me")
+        decoy_dir = cache_dir / "dir--LibreOffice_decoy"
+        outside_dmg = cache_root / "outside--LibreOffice_26.8.1.dmg"
+        decoy_dir.mkdir()
+        empty_decoy_dir = cache_dir / "empty--LibreOffice_decoy"
+        empty_decoy_dir.mkdir()
+        inner = decoy_dir / "inner.txt"
+        for f, data in ((cached_dmg, b"corrupt download"), (stale_dmg, b"stale download"),
+                        (other_dmg, b"keep me"), (inner, b"keep me too"),
+                        (outside_dmg, b"outside the downloads folder")):
+            f.write_bytes(data)
+        self.survivors = [other_dmg, decoy_dir, empty_decoy_dir, inner, outside_dmg]
+        self.stale_dmg = stale_dmg
+        self.github_env = github_env
         calls_file = root / "calls.jsonl"
         state_file = root / "outcomes.json"
         state_file.write_text(json.dumps(list(cask_outcomes)), encoding="utf-8")
@@ -66,9 +90,13 @@ class MacosCaskRetryTests(unittest.TestCase):
             calls_file = Path({str(calls_file)!r})
             state_file = Path({str(state_file)!r})
             cached_dmg = {str(cached_dmg)!r}
+            cache_root = {str(cache_root)!r}
             with calls_file.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(args) + "\\n")
 
+            if args == ["--cache"]:
+                print(cache_root)
+                sys.exit(0)
             if args == ["--cache", "--cask", "libreoffice"]:
                 print(cached_dmg)
                 sys.exit(0)
@@ -91,6 +119,7 @@ class MacosCaskRetryTests(unittest.TestCase):
 
         env = dict(os.environ)
         env.update({k: str(v) for k, v in (step.get("env") or {}).items()})
+        env["GITHUB_ENV"] = str(github_env)
         env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
         proc = subprocess.run(
             ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
@@ -117,7 +146,7 @@ class MacosCaskRetryTests(unittest.TestCase):
 
     def test_checksum_mismatch_deletes_only_cached_file_and_retries_once(self):
         proc, calls, cached_dmg, other_dmg = self._run_step([
-            (1, "Error: Cask libreoffice (26.8.3) reports different checksum"),
+            (1, CHECKSUM_MSG),
             (0, ""),
         ])
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -145,17 +174,52 @@ class MacosCaskRetryTests(unittest.TestCase):
         ])
         self.assertIn(["--cache", "--cask", "libreoffice"], calls)
 
-    def test_second_checksum_failure_fails_the_step_and_runs_at_most_once(self):
+    def test_checksum_retry_clears_every_libreoffice_download_in_the_cache(self):
+        proc, calls, cached_dmg, other_dmg = self._run_step([(1, CHECKSUM_MSG), (0, "")])
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertFalse(cached_dmg.exists())
+        self.assertFalse(self.stale_dmg.exists())
+        for survivor in self.survivors:
+            self.assertTrue(survivor.exists(), survivor)
+        self.assertIn(["--cache"], calls)
+
+    def test_second_checksum_failure_skips_libreoffice_and_passes_with_a_warning(self):
+        proc, calls, cached_dmg, other_dmg = self._run_step([(1, CHECKSUM_MSG), (1, CHECKSUM_MSG), (0, "")])
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("::warning::", proc.stdout)
+        warning = [ln for ln in proc.stdout.splitlines() if ln.startswith("::warning::")]
+        self.assertEqual(len(warning), 1, proc.stdout)
+        self.assertIn("checksum twice", warning[0])
+        self.assertIn("without LibreOffice", warning[0])
+        self.assertEqual(self.github_env.read_text(encoding="utf-8").splitlines(),
+                         ["FLEETWATCH_DOC_TOOLS_ABSENT=soffice"])
+        self.assertFalse(cached_dmg.exists())
+        self.assertFalse(self.stale_dmg.exists())
+        for survivor in self.survivors:
+            self.assertTrue(survivor.exists(), survivor)
+        cask_calls = [c for c in calls if c[:1] == ["install"] and "--cask" in c]
+        self.assertEqual(cask_calls, [
+            ["install", "--cask", "libreoffice"],
+            ["install", "--cask", "libreoffice"],
+        ])
+
+    def test_second_failure_that_is_not_a_checksum_failure_fails_the_step(self):
         proc, calls, cached_dmg, other_dmg = self._run_step([
-            (1, "Error: Cask libreoffice (26.8.3) reports different checksum"),
-            (1, "Error: Cask libreoffice (26.8.3) reports different checksum"),
+            (1, CHECKSUM_MSG),
+            (1, "Error: Failed to download resource 'libreoffice'"),
             (0, ""),
         ])
         self.assertNotEqual(proc.returncode, 0)
-        self.assertFalse(cached_dmg.exists())
-        self.assertTrue(other_dmg.exists())
+        self.assertNotIn("::warning::", proc.stdout)
+        self.assertEqual(self.github_env.read_text(encoding="utf-8"), "")
         cask_calls = [c for c in calls if c[:1] == ["install"] and "--cask" in c]
         self.assertEqual(len(cask_calls), 2)
+
+    def test_success_and_other_failures_never_mark_libreoffice_absent(self):
+        for outcomes in ([(0, "")], [(1, CHECKSUM_MSG), (0, "")], [(1, "Error: boom")]):
+            with self.subTest(outcomes=outcomes):
+                self._run_step(outcomes)
+                self.assertEqual(self.github_env.read_text(encoding="utf-8"), "")
 
     def test_non_checksum_failure_fails_without_deleting_cache_or_retrying(self):
         proc, calls, cached_dmg, other_dmg = self._run_step([
@@ -176,6 +240,70 @@ class MacosCaskRetryTests(unittest.TestCase):
         self.assertTrue(other_dmg.exists())
         cask_calls = [c for c in calls if c[:1] == ["install"] and "--cask" in c]
         self.assertEqual(len(cask_calls), 1)
+
+
+class PathCheckTests(unittest.TestCase):
+    PROGRAMS = ("pandoc", "soffice", "tesseract", "pdftotext", "pdftoppm")
+
+    def _run(self, present, absent_var=None):
+        step = load_step(PATH_CHECK_STEP)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        bin_dir = Path(tmp.name)
+        for tool in present:
+            exe = bin_dir / tool
+            exe.write_text("#!/bin/sh\n", encoding="utf-8")
+            exe.chmod(0o755)
+        env = {"PATH": str(bin_dir)}
+        if absent_var is not None:
+            env["FLEETWATCH_DOC_TOOLS_ABSENT"] = absent_var
+        return subprocess.run(
+            [BASH, "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
+            env=env, capture_output=True, text=True,
+        )
+
+    def _all_but(self, *names):
+        return [t for t in self.PROGRAMS if t not in names]
+
+    def test_every_program_present_passes(self):
+        proc = self._run(self.PROGRAMS)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertNotIn("skipped", proc.stdout)
+
+    def test_a_missing_program_fails_when_nothing_is_marked_absent(self):
+        proc = self._run(self._all_but("soffice"))
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("missing: soffice", proc.stdout)
+
+    def test_a_program_named_absent_is_skipped_and_reported(self):
+        proc = self._run(self._all_but("soffice"), absent_var="soffice")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("skipped: soffice", proc.stdout)
+
+    def test_absent_list_accepts_spaces_and_commas(self):
+        proc = self._run(self._all_but("soffice", "pandoc"), absent_var="soffice, pandoc")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        proc = self._run(self._all_but("soffice", "pandoc"), absent_var="soffice,pandoc")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_only_the_named_programs_are_skipped(self):
+        proc = self._run(self._all_but("soffice", "tesseract"), absent_var="soffice")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("missing: tesseract", proc.stdout)
+        self.assertNotIn("missing: soffice", proc.stdout)
+
+    def test_a_name_that_only_contains_a_program_name_does_not_excuse_it(self):
+        proc = self._run(self._all_but("pdftotext"), absent_var="pdftotext2")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("missing: pdftotext", proc.stdout)
+
+
+class DocToolsCommentTests(unittest.TestCase):
+    def test_comment_above_the_install_steps_names_the_absent_exception(self):
+        text = CI_WORKFLOW.read_text(encoding="utf-8")
+        comment = text.split("Install the document converters (Linux)")[0]
+        self.assertIn("FLEETWATCH_REQUIRE_DOC_TOOLS", comment)
+        self.assertIn("FLEETWATCH_DOC_TOOLS_ABSENT", comment)
 
 
 if __name__ == "__main__":
