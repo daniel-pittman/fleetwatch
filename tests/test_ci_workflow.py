@@ -174,6 +174,18 @@ class MacosCaskRetryTests(unittest.TestCase):
         ])
         self.assertIn(["--cache", "--cask", "libreoffice"], calls)
 
+    def test_hyphenated_sha_256_mismatch_wording_retries_once(self):
+        # Homebrew 4.x prints "SHA-256 mismatch" for a cached download that fails verification.
+        proc, calls, cached_dmg, other_dmg = self._run_step([
+            (1, "Error: libreoffice: SHA-256 mismatch\nExpected: deadbeef\n  Actual: cafebabe"),
+            (0, ""),
+        ])
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertFalse(cached_dmg.exists())
+        self.assertTrue(other_dmg.exists())
+        cask_calls = [c for c in calls if c[:1] == ["install"] and "--cask" in c]
+        self.assertEqual(len(cask_calls), 2)
+
     def test_checksum_retry_clears_every_libreoffice_download_in_the_cache(self):
         proc, calls, cached_dmg, other_dmg = self._run_step([(1, CHECKSUM_MSG), (0, "")])
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
