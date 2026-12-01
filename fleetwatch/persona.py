@@ -2,6 +2,7 @@
 
     fleetwatch persona check [--config FILE] [--watcher-pid N]    run the reads; print the changes
     fleetwatch persona check commit [--config FILE]               accept the last run as the baseline
+    fleetwatch persona check resync [--config FILE]               record a fresh baseline, skipping the gap
 
 The reads, all in parallel: each watched Slack channel (a scan, never an ack), the DM scan command, the
 watcher process, the open PRs (head, review decision, latest review per reviewer, comment count), CI runs
@@ -17,7 +18,10 @@ Safety rules a firing relies on:
   handling the messages.
 - CI runs are listed from `run_window_hours` before the baseline, because a run that started before one
   check can finish after it; `runs_seen` (id:status:conclusion) keeps an unchanged run from repeating.
-  A PR or run list that fills its limit may be cut short, so it is a failed read.
+  Runs are read page by page up to RUN_CAP and open PRs up to PR_CAP; only a read past its cap, or a board
+  listing zh marks incomplete, is a failed read, since the rest would never be reported.
+- After a long gap the run window can pass RUN_CAP on every check, and `commit` refuses each one. `resync`
+  is the way out, run on purpose: it records a fresh baseline from now and says which gap went unreported.
 - Skipped runs started by comments, issues and review events are dropped: the review workflow's own
   triggers produce them on every comment.
 - It writes only `pending.json` and `baseline.json` in its state folder: reads are held in memory, so
@@ -33,6 +37,7 @@ import shlex
 import subprocess
 import sys
 import tomllib
+from urllib.parse import quote
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
@@ -45,10 +50,13 @@ NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 NOISE_EVENTS = ("issues", "issue_comment", "pull_request_review", "pull_request_review_comment")
 PR_FIELDS = "number,headRefOid,author,isDraft,reviewDecision,latestReviews,comments"
-RUN_FIELDS = "databaseId,workflowName,headBranch,event,status,conclusion"
 BOARD_ISSUE = re.compile(r"^\s+#\s*(\d+)\s", re.M)
-# A PR or run list that comes back this long may have been cut short, so it counts as a failed read.
-LIST_LIMIT = 200
+# GitHub lists at most 1,000 workflow runs for a query filtered by `created`, so more than that in the
+# window cannot be read at all; RUN_PAGE is the REST maximum per page.
+RUN_CAP, RUN_PAGE = 1000, 100
+# gh pr list pages through GraphQL up to --limit; a list that reaches it may have been cut short.
+PR_CAP = 1000
+BOARD_INCOMPLETE = "listing incomplete"   # zh's own words when it could not page through a pipeline
 
 STRINGS = ("name", "repo", "slack_scan", "slack_workspace", "slack_state_dir", "dm_scan", "watcher_pid_file",
            "watcher_hint", "zh", "board_dir", "gh", "state_dir")
@@ -182,21 +190,46 @@ class CommandReads:
         return shlex.split(self.cfg["gh"]) + ["-R", self.cfg["repo"]] + list(args)
 
     def prs(self):
-        d = self._json(self._gh("pr", "list", "--state", "open", "--limit", str(LIST_LIMIT), "--json", PR_FIELDS))
+        d = self._json(self._gh("pr", "list", "--state", "open", "--limit", str(PR_CAP), "--json", PR_FIELDS))
         if not isinstance(d, list):
             raise ReadFailed("the PR list is not a list")
         return d
 
     def runs(self, created_from):
-        d = self._json(self._gh("run", "list", "--created", ">=" + created_from, "--limit", str(LIST_LIMIT),
-                                "--json", RUN_FIELDS))
-        if not isinstance(d, list):
-            raise ReadFailed("the run list is not a list")
-        return d
+        """Every run created since created_from, page by page through the REST listing, as gh run list's
+        field names. More than RUN_CAP runs is a failed read: GitHub will not list the rest."""
+        query = "created=%s&per_page=%d" % (quote(">=" + created_from, safe=""), RUN_PAGE)
+        out, seen, total, page = [], set(), None, 1
+        while True:
+            d = self._json(shlex.split(self.cfg["gh"]) + [
+                "api", "--method", "GET", "repos/%s/actions/runs?%s&page=%d" % (self.cfg["repo"], query, page)])
+            if not isinstance(d, dict) or not isinstance(d.get("workflow_runs"), list) \
+                    or not isinstance(d.get("total_count"), int):
+                raise ReadFailed("the run listing has an unexpected shape")
+            if total is None:
+                total = d["total_count"]
+                if total > RUN_CAP:
+                    raise ReadFailed("%d runs since %s, more than the %d GitHub lists; after a long gap run "
+                                     "`fleetwatch persona check resync`, else lower run_window_hours"
+                                     % (total, created_from, RUN_CAP))
+            batch = d["workflow_runs"]
+            for r in batch:
+                # A run that starts mid-listing pushes the others down a page, so ids can repeat.
+                if not isinstance(r, dict) or r.get("id") in seen:
+                    continue
+                seen.add(r.get("id"))
+                out.append({"databaseId": r.get("id"), "workflowName": r.get("name"),
+                            "headBranch": r.get("head_branch"), "event": r.get("event"),
+                            "status": r.get("status"), "conclusion": r.get("conclusion")})
+            if not batch or len(out) >= total or page * RUN_PAGE >= RUN_CAP:
+                return out
+            page += 1
 
     def board(self, pipeline):
         text = self._run(shlex.split(self.cfg["zh"]) + ["pipeline", pipeline, "--no-urls"],
                          cwd=self.cfg["board_dir"])
+        if BOARD_INCOMPLETE in text:
+            raise ReadFailed("zh says the listing is incomplete")
         return sorted({int(n) for n in BOARD_ISSUE.findall(text)})
 
 
@@ -257,8 +290,8 @@ def check(cfg, reads, base, now, watcher_pid=None):
     for key, fut in jobs.items():
         try:
             got[key] = fut.result()
-            if key in (("prs",), ("runs",)) and len(got[key]) >= LIST_LIMIT:
-                raise ReadFailed("returned its full limit of %d, so some may be missing" % LIST_LIMIT)
+            if key == ("prs",) and len(got[key]) >= PR_CAP:
+                raise ReadFailed("reached the cap of %d open PRs, so some may be missing" % PR_CAP)
         except ReadFailed as exc:
             got[key] = exc
         except Exception as exc:   # a read that broke in an unexpected way is still a failed read
@@ -403,6 +436,34 @@ def cmd_check(cfg, watcher_pid, out, reads=None, now=None):
     return res.code
 
 
+def cmd_resync(cfg, watcher_pid, out, reads=None, now=None):
+    """Record a fresh baseline from now, on purpose, and say which gap went unreported. Refused when any
+    read fails, so it never records a partial picture."""
+    base_p = os.path.join(cfg["state_dir"], "baseline.json")
+    pend_p = os.path.join(cfg["state_dir"], "pending.json")
+    try:
+        old = _load(base_p).get("checked_at") if os.path.exists(base_p) else None
+    except (OSError, ValueError):
+        old = None
+    res = check(cfg, reads or CommandReads(cfg), {}, now or datetime.now(timezone.utc), watcher_pid)
+    if not res.pending["ok"]:
+        for line in res.lines:
+            if line.startswith("FAIL "):
+                print(line, file=out)
+        print("resync refused: a read failed, so the baseline is unchanged", file=out)
+        return FAILED
+    atomic_write(base_p, json.dumps(res.pending, indent=1) + "\n")
+    if os.path.exists(pend_p):
+        os.unlink(pend_p)
+    p = res.pending
+    print("RESYNC baseline %s; skipped the gap since %s: PR, CI run and board changes in it were not reported"
+          % (p["checked_at"], old or "no baseline"), file=out)
+    print("RESYNC recorded %s, %s and %s; Slack and DM news is untouched and shows on the next check"
+          % (data.plural(len(p["pr_heads"]), "open PR", "open PRs"), data.plural(len(p["runs_seen"]), "run", "runs"),
+             data.plural(sum(len(v) for v in p["board"].values()), "board issue", "board issues")), file=out)
+    return 0
+
+
 def cmd_commit(cfg, out, err):
     base_p = os.path.join(cfg["state_dir"], "baseline.json")
     pend_p = os.path.join(cfg["state_dir"], "pending.json")
@@ -430,7 +491,9 @@ def build_parser():
         description="Every read a persona firing makes, run at once, printing only what changed since the "
                     "committed baseline. Exit 0 quiet, 10 changes, 2 a failed read. `commit` accepts the "
                     "last run once the firing has handled it. It never moves a Slack read mark.")
-    p.add_argument("action", nargs="?", choices=["commit"], help="accept the last run as the baseline")
+    p.add_argument("action", nargs="?", choices=["commit", "resync"],
+                   help="commit: accept the last run as the baseline; resync: record a fresh baseline from "
+                        "now, skipping the gap (for a check stuck failing after a long gap)")
     p.add_argument("--config", help="the persona's TOML config (default %s)" % default_config())
     p.add_argument("--watcher-pid", type=int, help="the watcher's pid (overrides watcher_pid_file)")
     return p
@@ -439,7 +502,7 @@ def build_parser():
 def main(argv, out=None, err=None):
     out, err = out or sys.stdout, err or sys.stderr
     if argv[:1] != ["check"]:
-        print("usage: fleetwatch persona check [commit] [--config FILE] [--watcher-pid N]", file=err)
+        print("usage: fleetwatch persona check [commit | resync] [--config FILE] [--watcher-pid N]", file=err)
         return FAILED
     args = build_parser().parse_args(argv[1:])
     try:
@@ -450,6 +513,8 @@ def main(argv, out=None, err=None):
     try:
         if args.action == "commit":
             return cmd_commit(cfg, out, err)
+        if args.action == "resync":
+            return cmd_resync(cfg, args.watcher_pid, out)
         return cmd_check(cfg, args.watcher_pid, out)
     except OSError as exc:
         print("fleetwatch persona check: %s" % data.clean(exc)[:120], file=err)

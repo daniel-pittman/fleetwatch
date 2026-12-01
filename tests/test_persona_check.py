@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -170,18 +170,14 @@ class Engine(unittest.TestCase):
         self.assertEqual(res.pending["runs_seen"], base["runs_seen"])
         self.assertEqual(res.pending["board"], base["board"])
 
-    def test_a_list_that_fills_its_limit_is_a_failed_read(self):
+    def test_a_pr_list_that_reaches_its_cap_is_a_failed_read(self):
         base = {"checked_at": "2031-05-02T12:00:00Z"}
-        full = [run(i) for i in range(persona.LIST_LIMIT)]
-        res = persona.check(cfg(), FakeReads(runs=full), base, T1)
-        self.assertEqual(res.code, 2)
-        self.assertIn("FAIL run list (returned its full limit of %d, so some may be missing)"
-                      % persona.LIST_LIMIT, res.lines)
-        prs = [pr(i, "%08d" % i) for i in range(1, persona.LIST_LIMIT + 1)]
+        prs = [pr(i, "%08d" % i) for i in range(1, persona.PR_CAP + 1)]
         res = persona.check(cfg(), FakeReads(prs=prs), base, T1)
         self.assertEqual(res.code, 2)
-        self.assertTrue(any(x.startswith("FAIL open PR list (returned its full limit") for x in res.lines))
-        ok = persona.check(cfg(), FakeReads(runs=full[:-1]), base, T1)
+        self.assertTrue(any(x.startswith("FAIL open PR list (reached the cap of %d" % persona.PR_CAP)
+                            for x in res.lines), res.lines)
+        ok = persona.check(cfg(), FakeReads(prs=prs[:-1]), base, T1)
         self.assertNotEqual(ok.code, 2)
 
     def test_dead_watcher_pid_is_a_change(self):
@@ -329,9 +325,8 @@ class EntryPoint(unittest.TestCase):
         self.assertIn(str(self.root / "slack-state" / "tester-C1.json"), slack[0])
         # The CI run listing starts three hours before the committed baseline.
         base = json.loads((self.state / "baseline.json").read_text())["checked_at"]
-        lists = [c for c in self.calls() if c[0] == "gh" and "run" in c]
         want = (datetime.strptime(base, "%Y-%m-%dT%H:%M:%SZ").timestamp() - 3 * 3600)
-        got = lists[-1][lists[-1].index("--created") + 1]
+        got = self.run_listings()[-1]["created"]
         self.assertEqual(datetime.strptime(got, ">=%Y-%m-%dT%H:%M:%SZ").timestamp(), want)
         self.assert_writes_inside_tmp()
 
@@ -391,17 +386,72 @@ class EntryPoint(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("FAIL dm scan", out)
 
-    def test_a_run_list_at_its_limit_exits_2_and_keeps_the_baseline(self):
+    def run_listings(self):
+        """The query of each run-listing page gh was asked for."""
+        from urllib.parse import parse_qs, urlsplit
+        out = []
+        for c in self.calls():
+            path = next((a for a in c if "/actions/runs" in a), None)
+            if c[0] == "gh" and path:
+                out.append({k: v[0] for k, v in parse_qs(urlsplit(path).query).items()})
+        return out
+
+    def test_250_runs_in_the_window_are_read_page_by_page_and_reported(self):
+        self.base_run()
+        start = len(self.run_listings())
+        self.fx(dict(self.ordinary, runs=[run(1)] + [run(i) for i in range(1000, 1249)]))
+        code, out, err = self.cli()
+        self.assertEqual(code, 10, out + err)
+        self.assertNotIn("FAIL", out)
+        self.assertEqual(len([x for x in out.splitlines() if x.startswith("RUN ")]), 249)
+        pages = self.run_listings()[start:]
+        self.assertEqual([p["page"] for p in pages], ["1", "2", "3"])
+        self.assertEqual({p["per_page"] for p in pages}, {"100"})
+        self.assertEqual(self.cli("commit")[0], 0)
+        self.assertEqual(self.cli()[0], 0)
+
+    def test_more_runs_than_the_cap_fails_until_a_resync_then_the_next_check_is_quiet(self):
+        self.base_run()
+        now = datetime.now(timezone.utc)
+        stale = (now - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        b = json.loads((self.state / "baseline.json").read_text())
+        b["checked_at"] = stale
+        (self.state / "baseline.json").write_text(json.dumps(b))
+        when = lambda secs: (now - timedelta(seconds=secs)).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
+        busy = [dict(run(10000 + i), created_at=when(4 * 3600 + i * 60)) for i in range(persona.RUN_CAP + 50)]
+        recent = [dict(run(i), created_at=when(600 + i)) for i in range(1, 6)]
+        self.fx(dict(self.ordinary, runs=recent + busy))
+        code, out, _ = self.cli()
+        self.assertEqual(code, 2, out)
+        self.assertIn("FAIL run list (%d runs since" % (persona.RUN_CAP + 55), out)
+        self.assertIn("persona check resync", out)
+        self.assertEqual(self.cli("commit")[0], 2)
+        self.assertEqual(self.cli()[0], 2)        # it latches until someone acts
+        code, out, err = self.cli("resync")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("RESYNC", out)
+        self.assertIn("skipped the gap since %s" % stale, out)
+        self.assertFalse((self.state / "pending.json").exists())
+        code, out, err = self.cli()
+        self.assertEqual(code, 0, out + err)
+        self.assertTrue(out.startswith("QUIET since "), out)
+
+    def test_resync_with_a_failed_read_changes_nothing(self):
         self.base_run()
         before = (self.state / "baseline.json").read_bytes()
-        self.fx(dict(self.ordinary, runs=[run(i) for i in range(1000, 1000 + persona.LIST_LIMIT)]))
+        self.fx({"gh_fail": True})
+        code, out, err = self.cli("resync")
+        self.assertEqual(code, 2)
+        self.assertIn("FAIL open PR list", out)
+        self.assertEqual((self.state / "baseline.json").read_bytes(), before)
+
+    def test_a_board_listing_zh_marks_incomplete_is_a_failed_read(self):
+        self.base_run()
+        self.fx(dict(self.ordinary, board={"TO DO": "Pipeline: TO DO (100 issues \u2014 showing 100 of 140, "
+                                                    "listing incomplete)\n  #12 Fix the thing\n"}))
         code, out, _ = self.cli()
         self.assertEqual(code, 2)
-        self.assertIn("FAIL run list (returned its full limit of %d" % persona.LIST_LIMIT, out)
-        self.assertEqual(self.cli("commit")[0], 2)
-        self.assertEqual((self.state / "baseline.json").read_bytes(), before)
-        limits = [c[c.index("--limit") + 1] for c in self.calls() if c[0] == "gh" and "--limit" in c]
-        self.assertEqual(set(limits), {str(persona.LIST_LIMIT)})
+        self.assertIn("FAIL board TO DO (zh says the listing is incomplete)", out)
 
     def test_a_config_with_an_unknown_key_is_refused(self):
         self.write_config('colour = "blue"\n')

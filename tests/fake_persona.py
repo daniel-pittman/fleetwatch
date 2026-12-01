@@ -10,6 +10,21 @@ Nothing here opens a connection.
 import json
 import os
 import sys
+from urllib.parse import parse_qs, urlsplit
+
+
+def runs_page(fx, path):
+    """One page of GitHub's REST run listing: runs with created_at at or after the created filter (a run
+    with no created_at always matches), newest first as listed, in the REST field names."""
+    q = {k: v[0] for k, v in parse_qs(urlsplit(path).query).items()}
+    since = q.get("created", ">=")[2:]
+    runs = [r for r in fx.get("runs", []) if r.get("created_at", since) >= since]
+    per, page = int(q.get("per_page", "30")), int(q.get("page", "1"))
+    chunk = runs[(page - 1) * per:page * per]
+    print(json.dumps({"total_count": len(runs), "workflow_runs": [
+        {"id": r["databaseId"], "name": r["workflowName"], "head_branch": r["headBranch"], "event": r["event"],
+         "status": r["status"], "conclusion": r["conclusion"]} for r in chunk]}))
+    return 0
 
 
 def main(argv):
@@ -22,6 +37,8 @@ def main(argv):
         if fx.get("gh_fail"):
             print("gh: could not reach the API (HTTP 502)", file=sys.stderr)
             return 1
+        if args[:1] == ["api"]:
+            return runs_page(fx, next(a for a in args if "/actions/runs" in a))
         if args[2:4] == ["pr", "list"]:
             print(json.dumps(fx.get("prs", [])))
             return 0
