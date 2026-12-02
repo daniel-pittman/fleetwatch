@@ -226,14 +226,14 @@ def parse(path, offset, line_no, next_n, opts=None, rules=DEFAULT_RULES, counts=
                 if role == "user":
                     body = user_text(p.get("content"))
                     if body:
-                        if ts is not None and not valid_stamp(ts):
-                            skip()
-                            continue
                         if cur is not None:
                             cur["end_line"] = prev_end
                             records.append(cur)
-                        cur = start(owner, rules.owner_kind, rules.owner_name, body,
-                                    ts or "1970-01-01T00:00:00Z", at, line_no)
+                        if not valid_stamp(ts):
+                            cur = None
+                            skip()
+                            continue
+                        cur = start(owner, rules.owner_kind, rules.owner_name, body, ts, at, line_no)
                 elif role == "assistant" and cur is not None:
                     cur["assistant"] += [t.strip() for t in text_blocks(p.get("content"),
                                                                         "output_text")]

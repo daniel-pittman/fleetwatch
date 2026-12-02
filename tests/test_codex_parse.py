@@ -210,6 +210,24 @@ class Codex(unittest.TestCase):
         self.assertEqual(recs[0]["assistant"][-1], "The counter resets on reload.")
         self.assertEqual(st["files_failed"], [])
 
+    def test_an_invalid_user_stamp_cannot_attach_its_answer_to_the_previous_exchange(self):
+        ts = "2026-03-01T10:00:01Z"
+        for invalid in ("invalid", None):
+            with self.subTest(timestamp=invalid):
+                p = self.write([meta(), msg("user", "First question", ts),
+                                msg("assistant", "First answer", ts),
+                                msg("user", "Question without a valid time", invalid),
+                                call("search", ts), msg("assistant", "Answer without a prompt", ts),
+                                msg("user", "Next question", ts),
+                                msg("assistant", "Next answer", ts)])
+                counts = {}
+                records, _ = codex_parse.parse(p, 0, 0, 1, counts=counts)
+                self.assertEqual([(r["user_text"], r["assistant"]) for r in records],
+                                 [("First question", ["First answer"]),
+                                  ("Next question", ["Next answer"])])
+                self.assertEqual((records[0]["end_line"], records[0]["tools"]), (3, {}))
+                self.assertEqual(counts["lines_skipped"], 1)
+
     def test_a_growing_plain_file_is_read_incrementally(self):
         p = self.write(session_lines()[:12])
         scanner = FakeScanner()
