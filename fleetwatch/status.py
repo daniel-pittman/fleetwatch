@@ -57,7 +57,8 @@ def _match(entries, query, field):
         return choices[0][0]
     candidates = choices if choices else [
         (i, x.get("id", ""), x.get(field, "")) for i, x in enumerate(entries) if isinstance(x, dict)]
-    listing = "; ".join("%s %s" % (ident, label) for _, ident, label in candidates) or "(none)"
+    listing = "; ".join("%s %s" % (write_status.shown(ident), write_status.shown(label, None))
+                        for _, ident, label in candidates) or "(none)"
     raise write_status.StatusError("%s match %r; candidates: %s" % (
         "ambiguous" if choices else "no", query, listing), 2)
 
@@ -72,7 +73,8 @@ def _show(doc, out, as_json):
     if as_json:
         print(json.dumps(doc, indent=1, ensure_ascii=False), file=out)
         return
-    print("%s: %s" % (doc["session"], doc.get("working_on") or "(no working-on)"), file=out)
+    show = write_status.shown
+    print("%s: %s" % (show(doc["session"], None), show(doc.get("working_on") or "(no working-on)", None)), file=out)
     if "scope" in doc:
         _show_scope(doc, out)
     for field, label in (("upcoming", "To-dos"), ("questions", "Questions")):
@@ -84,7 +86,7 @@ def _show(doc, out, as_json):
                 ident = item.get("id", "")
             else:
                 text, due, ident = str(item), "", ""
-            print("  %s %s%s" % (ident, text, due), file=out)
+            print("  %s %s%s" % (show(ident), show(text, None), show(due, None)), file=out)
 
 
 def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
@@ -136,7 +138,8 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
                     index = _match(entries, args.match, "what")
                     item = entries.pop(index)
                     message = "%s todo %s: %s" % ("completed" if args.action == "done" else "removed",
-                                                  item.get("id", ""), item["what"])
+                                                  write_status.shown(item.get("id", "")),
+                                                  write_status.shown(item["what"], None))
             elif args.command == "question":
                 entries = doc.setdefault("questions", [])
                 if args.action == "add":
@@ -148,7 +151,8 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
                 else:
                     index = _match(entries, args.match, "q")
                     item = entries.pop(index)
-                    message = "answered question %s: %s" % (item.get("id", ""), item["q"])
+                    message = "answered question %s: %s" % (write_status.shown(item.get("id", "")),
+                                                             write_status.shown(item["q"], None))
             elif args.command == "working-on":
                 doc["working_on"] = write_status.validate({"working_on": args.text})["working_on"]
                 message = "working on: %s" % doc["working_on"]
@@ -175,10 +179,15 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
             parked = write_status.set_aside(paths["status"], aside)
             write_status.write_document(paths["status"], doc)
         print(message, file=out)
-        for old_sid, path in parked:
-            print("moved the stopped session %s's status file aside to %s" % (old_sid, path), file=out)
+        for old_sid, path, items in parked:
+            print("moved the stopped session %s's status file aside to %s"
+                  % (write_status.shown(old_sid), write_status.shown(path, 500)), file=out)
+            note = write_status.carried_note(old_sid, items)
+            if note:
+                print(note, file=out)
         if taken:
-            print("took over status file from session %s (no longer running)" % taken[0], file=out)
+            print("took over status file from session %s (no longer running)" % write_status.shown(taken[0]),
+                  file=out)
         return 0
     except (write_status.StatusError, OSError, ValueError) as exc:
         print("fleetwatch status: %s" % data.clean(str(exc))[:500], file=err)

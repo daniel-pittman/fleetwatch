@@ -352,6 +352,14 @@ def _caller_reader(paths=None, ppids=None, start_pid=None):
     status_name = doc.get("session") if isinstance(doc, dict) else None
     cleaned = data.clean(status_name).strip() if isinstance(status_name, str) else ""
     name = cleaned or reg_name
+    if doc is None:
+        # No file holds this session ID yet (a /clear keeps the name but starts a new ID): the
+        # scope is the one the session's first status write would start from, a stopped
+        # session's file under the name. Another live session's file there gives no scope.
+        try:
+            doc = write_status.current(paths["status"], reg_name, rec["sessionId"], paths["sessions"])
+        except write_status.StatusError:
+            doc = None
     raw_scope = doc.get("scope") if isinstance(doc, dict) else None
     off = {_key(k) for k, v in raw_scope.items() if isinstance(k, str) and v is False} if isinstance(raw_scope, dict) else set()
     return name, off
