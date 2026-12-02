@@ -48,8 +48,9 @@ def emit(out, verb, module, *fields):
     print(" ".join([verb, clean(module)] + [clean(x) for x in fields])[:500].rstrip(), file=out)
 
 
-def fail(out, kind, message):
-    emit(out, "FAIL", kind, "(" + clean(message)[:120] + ")")
+def fail(out, kind, message, limit=None):
+    reason = clean(message)
+    emit(out, "FAIL", kind, "(" + (reason[:limit] if limit is not None else reason) + ")")
     return 2
 
 
@@ -97,6 +98,16 @@ def _strings(value, what, limit, size):
     return value
 
 
+def _expand_home(path):
+    if path == "~" or path.startswith("~/"):
+        try:
+            home = pwd.getpwuid(os.getuid()).pw_dir
+        except KeyError:
+            raise PersonaError("user has no password database entry") from None
+        return home + path[1:]
+    return path
+
+
 def load_config(name):
     if not NAME.fullmatch(name):
         raise PersonaError("invalid persona name")
@@ -112,13 +123,13 @@ def load_config(name):
         if len(content) > 65536:
             raise PersonaError("config file exceeds 64 KiB")
         raw = tomllib.loads(content.decode("utf-8"))
-    except (OSError, ValueError, UnicodeError, tomllib.TOMLDecodeError) as exc:
+    except (OSError, ValueError, UnicodeError, RecursionError, tomllib.TOMLDecodeError) as exc:
         raise PersonaError(str(exc)) from None
     if set(raw) - {"timeout_s", "path", "module"}:
         raise PersonaError("unknown top-level key: " + ", ".join(sorted(set(raw) - {"timeout_s", "path", "module"})))
     timeout = _timeout(raw.get("timeout_s", 60), "timeout_s")
-    paths = _strings(raw.get("path", DEFAULT_PATH), "path", 256, 4096)
-    if any(not x or not os.path.isabs(x) or "~" in x or "$" in x for x in paths):
+    paths = [_expand_home(x) for x in _strings(raw.get("path", DEFAULT_PATH), "path", 256, 4096)]
+    if any(not x or not os.path.isabs(x) or os.pathsep in x or "~" in x or "$" in x for x in paths):
         raise PersonaError("path entries must be absolute literal directories")
     modules = raw.get("module")
     if not isinstance(modules, list) or not 1 <= len(modules) <= 32:
@@ -129,10 +140,12 @@ def load_config(name):
         if not isinstance(mod, dict) or set(mod) - {"id", "path", "args", "timeout_s", "report_gone", "env_pass"}:
             raise PersonaError("unknown module key or invalid module")
         ident = mod.get("id")
-        if not isinstance(ident, str) or not NAME.fullmatch(ident) or ident in seen:
+        if not isinstance(ident, str) or not NAME.fullmatch(ident) or ident.casefold() in seen:
             raise PersonaError("invalid or duplicate module id")
-        seen.add(ident)
+        seen.add(ident.casefold())
         target = mod.get("path")
+        if isinstance(target, str):
+            target = _expand_home(target)
         if not isinstance(target, str) or "\0" in target or not os.path.isabs(target) or "~" in target or "$" in target:
             raise PersonaError(f"{ident}: path must be absolute and literal")
         args = _strings(mod.get("args", []), "args", 32, 1024)
@@ -333,6 +346,8 @@ def parse_output(data):
             raise PersonaError(f"line {number}: not an object")
         if set(value) == {"mark"}:
             token = value["mark"]
+            if isinstance(token, str) and any(0xd800 <= ord(c) <= 0xdfff for c in token):
+                raise PersonaError(f"line {number}: invalid text")
             if mark is not None or not isinstance(token, str) or not 1 <= len(token) <= 512 or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in token):
                 raise PersonaError(f"line {number}: invalid or second mark")
             mark = token
@@ -344,6 +359,8 @@ def parse_output(data):
             raise PersonaError(f"line {number}: invalid or duplicate id")
         if not isinstance(item_key, str) or len(item_key) > 200 or not isinstance(summary, str):
             raise PersonaError(f"line {number}: invalid key or summary")
+        if any(0xd800 <= ord(c) <= 0xdfff for c in summary):
+            raise PersonaError(f"line {number}: invalid text")
         seen.add(ident)
         try:
             digest = _digest(item_key)
@@ -377,7 +394,6 @@ def cmd_check(cfg, out):
     with _locked(folder):
         baselines = {}
         failures = []
-        read_failures = set()
         for mod in cfg["modules"]:
             path = _state_path(folder, mod, "baseline")
             try:
@@ -401,12 +417,10 @@ def cmd_check(cfg, out):
                         results[ident] = futures[ident].result()
                     except (PersonaError, OSError) as exc:
                         failures.append((ident, str(exc)))
-                        read_failures.add(ident)
         for ident, reason in failures:
-            if ident in read_failures:
-                path = _state_path(folder, {"id": ident}, "pending")
-                if os.path.exists(path):
-                    os.unlink(path)
+            path = _state_path(folder, {"id": ident}, "pending")
+            if os.path.exists(path):
+                os.unlink(path)
         changes = []
         for mod in cfg["modules"]:
             ident = mod["id"]

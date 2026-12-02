@@ -5,10 +5,12 @@ import json
 import os
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from fleetwatch import persona
@@ -80,7 +82,7 @@ class PersonaTests(unittest.TestCase):
             ("surprise = true", "", None), ("", "surprise = true", None),
             ("", "id = \"other\"", None), ("", "env_pass = [\"PATH\"]", None),
             ("", "env_pass = [\"LD_PRELOAD\"]", None), ("", "env_pass = [\"PYTHONPATH\"]", None),
-            ("", "", "relative.py"), ("", "", "~/module.py"), ("", "", "$HOME/module.py")]:
+            ("", "", "relative.py"), ("", "", "$HOME/module.py")]:
             self.write_config(top=top, module_extra=extra, path=path)
             code, output, _ = self.call("check", "daily")
             self.assertEqual(2, code)
@@ -113,6 +115,27 @@ class PersonaTests(unittest.TestCase):
             self.assertEqual(2, self.call("check", "daily")[0], name)
         self.write_config(module_extra='args = ["' + 'x' * 1025 + '"]')
         self.assertEqual(2, self.call("check", "daily")[0])
+
+    def test_deep_toml_is_config_failure_for_each_action(self):
+        self.write_config(top='path = ' + '[' * 1500 + '0' + ']' * 1500)
+        for action in ("check", "commit", "show"):
+            with self.subTest(action=action):
+                code, output, _ = self.call(action, "daily")
+                self.assertEqual(2, code)
+                self.assertIn("FAIL config", output)
+
+    def test_path_entry_cannot_add_directories(self):
+        self.write_config(top='path = ["/usr/bin:."]')
+        code, output, _ = self.call("check", "daily")
+        self.assertEqual(2, code)
+        self.assertIn("FAIL config", output)
+
+    def test_module_ids_casefold_for_duplicates(self):
+        config = self.write_config()
+        config.write_text(config.read_text() + f'\n[[module]]\nid = "ONE"\npath = "{self.module}"\n')
+        code, output, _ = self.call("check", "daily")
+        self.assertEqual(2, code)
+        self.assertIn("FAIL config", output)
 
     def test_link_and_file_trust(self):
         second = self.root / "second.py"
@@ -211,6 +234,30 @@ class PersonaTests(unittest.TestCase):
         self.set_case(signal=True)
         self.assertIn("signal", self.call("check", "daily")[1])
 
+    def test_escaped_surrogates_fail_without_pending(self):
+        pending = self.state / "fleetwatch" / "persona" / "daily" / "one.pending.json"
+        for line in ({"id": "item", "summary": "bad \ud800 text"}, {"mark": "bad\udfff"}):
+            with self.subTest(line=line):
+                self.set_case(lines=[line])
+                code, output, _ = self.call("check", "daily")
+                self.assertEqual(2, code)
+                self.assertIn("FAIL one (line 1: invalid text)", output)
+                self.assertFalse(pending.exists())
+
+    def test_ascii_entry_point_keeps_engine_lines(self):
+        self.set_case(lines=[{"id": "item", "summary": "caf\u00e9"}])
+        env = dict(os.environ, FLEETWATCH_NO_MIGRATE="1", PYTHONPATH=str(Path(__file__).parent.parent),
+                   FLEETWATCH_CONFIG_DIR=str(self.config), XDG_STATE_HOME=str(self.state),
+                   XDG_DATA_HOME=str(self.root / "data"), FLEETWATCH_STATUS_DIR=str(self.root / "status"),
+                   FLEETWATCH_SESSIONS_DIR=str(self.root / "sessions"), HOME=str(self.root / "home"),
+                   LC_ALL="en_US.US-ASCII", PYTHONIOENCODING="ascii")
+        run = subprocess.run([sys.executable, "-m", "fleetwatch", "persona", "check", "daily"],
+                             env=env, capture_output=True, text=True, encoding="ascii")
+        self.assertEqual(10, run.returncode, run.stderr)
+        self.assertTrue(run.stdout.splitlines())
+        self.assertTrue(all(line.startswith(("NEW ", "CHANGED ", "GONE ", "FAIL ", "QUIET "))
+                            for line in run.stdout.splitlines()))
+
     def test_mark_ack_retry_and_private_state(self):
         log = self.root / "actions"
         self.set_case(lines=[{"id": "a", "summary": "summary-canary"}, {"mark": "opaque"}], log=str(log), ack_fail=True)
@@ -295,6 +342,17 @@ class PersonaTests(unittest.TestCase):
         self.assertEqual(2, self.call("check", "daily")[0])
         self.assertFalse(log.exists())
 
+    def test_trust_reason_keeps_resolved_path(self):
+        long_parent = self.root / ("a" * 110)
+        long_parent.mkdir(mode=0o700)
+        alias = long_parent / "config"
+        alias.symlink_to(self.config, target_is_directory=True)
+        with patch.dict(os.environ, {"FLEETWATCH_CONFIG_DIR": str(alias)}):
+            code, output, _ = self.call("check", "daily")
+        self.assertEqual(2, code)
+        self.assertIn("FAIL trust config (", output)
+        self.assertIn("; use " + str(self.config / "persona" / "daily.toml"), output)
+
     def test_file_owner_and_directory_modes(self):
         second = self.root / "second.py"
         shutil.copyfile(self.module, second)
@@ -343,6 +401,26 @@ class PersonaTests(unittest.TestCase):
         self.assertEqual(2, code)
         self.assertIn("baseline unreadable", output)
         self.assertEqual("broken", base.read_text())
+
+    def test_unreadable_baseline_deletes_stale_pending(self):
+        self.assertEqual(10, self.call("check", "daily")[0])
+        self.assertEqual(0, self.call("commit", "daily")[0])
+        self.set_case(lines=[{"id": "item", "key": "b", "summary": "changed"}])
+        self.assertEqual(10, self.call("check", "daily")[0])
+        folder = self.state / "fleetwatch" / "persona" / "daily"
+        pending = folder / "one.pending.json"
+        baseline = folder / "one.baseline.json"
+        self.assertTrue(pending.exists())
+        baseline.write_bytes(b"broken")
+        code, output, _ = self.call("check", "daily")
+        self.assertEqual(2, code)
+        self.assertIn("FAIL one (baseline unreadable", output)
+        self.assertFalse(pending.exists())
+        code, output, _ = self.call("commit", "daily")
+        self.assertEqual(2, code)
+        self.assertIn("KEPT one", output)
+        self.assertIn("FAIL commit (nothing pending)", output)
+        self.assertEqual(b"broken", baseline.read_bytes())
 
     def test_lock_and_modes(self):
         self.call("check", "daily")
@@ -398,6 +476,38 @@ class PersonaTests(unittest.TestCase):
         decoy.mkdir()
         self.assertEqual(10, self.call("check", "daily")[0])
         self.assertEqual([], list(decoy.iterdir()))
+
+    def test_tilde_path_uses_password_home_once(self):
+        actual_home = self.root / "account-home"
+        actual_home.mkdir(mode=0o700)
+        module = actual_home / "x.py"
+        shutil.copyfile(self.module, module)
+        module.chmod(0o700)
+        (actual_home / "bin").mkdir(mode=0o700)
+        self.write_config(top='path = ["~/bin"]', path="~/x.py")
+        record = SimpleNamespace(pw_dir=str(actual_home), pw_name="test-user")
+        with patch("fleetwatch.persona.pwd.getpwuid", return_value=record):
+            cfg = persona.load_config("daily")
+            self.assertEqual([str(actual_home / "bin")], cfg["path"])
+            self.assertEqual(str(module), cfg["modules"][0]["path"])
+            code, output, _ = self.call("show", "daily")
+            self.assertEqual(0, code)
+            self.assertIn(str(module), output)
+            code, output, _ = self.call("check", "daily")
+            self.assertEqual(10, code, output)
+            self.write_config(top='path = ["~"]', path="~")
+            cfg = persona.load_config("daily")
+            self.assertEqual([str(actual_home)], cfg["path"])
+            self.assertEqual(str(actual_home), cfg["modules"][0]["path"])
+        self.assertNotIn(str(self.root / "home"), output)
+
+    def test_other_path_expansions_stay_refused(self):
+        for path in ("$HOME/x.py", "~other/x.py", "x.py"):
+            with self.subTest(path=path):
+                self.write_config(path=path)
+                code, output, _ = self.call("check", "daily")
+                self.assertEqual(2, code)
+                self.assertIn("FAIL config", output)
 
 
 if __name__ == "__main__":
