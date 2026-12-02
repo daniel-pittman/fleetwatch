@@ -184,15 +184,15 @@ class EnterTests(AppWorld):
             self.drive_needs(body)
         self.assertEqual(len(calls), 1)
 
-    def test_session_without_a_custom_name_gives_a_reason_and_no_dialog(self):
+    def test_session_not_on_resume_list_gives_a_reason_and_no_dialog(self):
         self.gone(sessionId=sid())
         calls = []
 
         async def body(app, pilot):
             await pilot.press("enter")
-            await settle(pilot, lambda: "has no custom name" in (app.status_text or ""), "the reason")
+            await settle(pilot, lambda: "can't reopen it" in (app.status_text or ""), "the reason")
             self.assertNotEqual(type(app.screen).__name__, "ReopenScreen")
-            self.assertIn("Gone Session has no custom name, so fleetwatch can't reopen it; prune it with P",
+            self.assertIn("Gone Session is not on the Resume list, so fleetwatch can't reopen it; prune it with P",
                           app.status_text)
         with mock.patch.object(iterm, "osascript", lambda script, args=(): calls.append(args) or (True, "9\n")):
             self.drive_needs(body)
