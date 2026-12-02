@@ -41,6 +41,80 @@ class StatusIntent(Tree):
         with open(self.target, "rb") as fh:
             return fh.read()
 
+    def test_scope_commands_round_trip(self):
+        self.command("working-on", "Keep this")
+        self.assertEqual(self.command("scope"), (0, "Scope: all areas on\n", ""))
+        self.assertEqual(self.command("scope", "  Release\t  Notes ", "off")[0], 0)
+        self.assertEqual(self.command("scope", "Billing", "off")[0], 0)
+        self.assertEqual(self.doc()["scope"], {"release notes": False, "billing": False})
+        self.assertEqual(self.doc()["working_on"], "Keep this")
+        self.assertEqual(self.command("scope"), (0, "Scope off: billing, release notes\n", ""))
+        self.assertIn("Scope off: billing, release notes\n", self.command("show")[1])
+        self.assertEqual(self.command("scope", "RELEASE NOTES", "on")[0], 0)
+        self.assertEqual(self.doc()["scope"], {"billing": False})
+        self.assertEqual(self.command("scope", "billing", "on")[0], 0)
+        self.assertNotIn("scope", self.doc())
+        self.assertNotIn("Scope", self.command("show")[1])
+
+    def test_scope_refuses_everyone(self):
+        self.command("working-on", "Keep this")
+        before = self.raw()
+        code, _, err = self.command("scope", " Everyone ", "off")
+        self.assertNotEqual(code, 0)
+        self.assertIn("everyone", err)
+        self.assertEqual(self.raw(), before)
+        code, _, err = self.write_status({"scope": {"EVERYONE": False}})
+        self.assertNotEqual(code, 0)
+        self.assertIn("everyone", err)
+        self.assertEqual(self.raw(), before)
+
+    def test_scope_refuses_a_twenty_first_entry(self):
+        for i in range(20):
+            code, _, err = self.command("scope", "area %d" % i, "off")
+            self.assertEqual(code, 0, err)
+        before = self.raw()
+        code, _, err = self.command("scope", "overflow", "off")
+        self.assertNotEqual(code, 0)
+        self.assertIn("20", err)
+        self.assertEqual(self.raw(), before)
+        excessive = {**self.doc()["scope"], "overflow": False}
+        code, _, err = self.write_status({"scope": excessive})
+        self.assertNotEqual(code, 0)
+        self.assertIn("20", err)
+        self.assertEqual(self.raw(), before)
+
+    def test_scope_payload_validates_and_normalizes_keys(self):
+        for bad, message in (([], "object"), ({"billing": 0}, "boolean"), ({" ": False}, "1 to 40"),
+                             ({"x" * 41: False}, "1 to 40"), ({"x\x7fy": False}, "control")):
+            with self.subTest(scope=bad):
+                code, _, err = self.write_status({"scope": bad})
+                self.assertNotEqual(code, 0)
+                self.assertIn(message, err)
+                self.assertFalse(os.path.exists(self.target))
+        code, _, err = self.write_status({"scope": {" Straße\t  Notes ": False, "Shipping": True}})
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.doc()["scope"], {"strasse notes": False})
+
+    def test_full_write_drops_omitted_scope_and_reports_it(self):
+        code, _, err = self.write_status({"scope": {"release": False}})
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.doc()["scope"], {"release": False})
+        code, _, err = self.write_status({"working_on": "Reviewing docs"})
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("scope", self.doc())
+        self.assertIn('this write drops the scope the last status declared; send "scope" on every write', err)
+
+    def test_takeover_full_write_keeps_omitted_scope(self):
+        code, _, err = self.write_status({"scope": {"release": False}})
+        self.assertEqual(code, 0, err)
+        self.reg("My Session", "sid-next", pid=300)
+        code, out, err = self.write_status({"working_on": "Reviewing docs"})
+        self.assertEqual(code, 0, err)
+        self.assertIn("took over status file from session sid-9", out)
+        self.assertEqual(self.doc()["sessionId"], "sid-next")
+        self.assertEqual(self.doc()["scope"], {"release": False})
+        self.assertNotIn("drops the scope", err)
+
     def test_commands_and_legacy_readers(self):
         due = (datetime.now().astimezone().date() + timedelta(days=3)).isoformat()
         self.assertEqual(self.command("todo", "add", "Send form", "--due", due)[0], 0)

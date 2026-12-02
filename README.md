@@ -462,6 +462,9 @@ Run these commands from the named session that owns the file. They preserve its 
 ```
 fleetwatch status show
 fleetwatch status show --json
+fleetwatch status scope
+fleetwatch status scope "Release notes" off
+fleetwatch status scope "Release notes" on
 fleetwatch status working-on "adding retry to the invoice job"
 fleetwatch status todo add "Send form" --due 2026-12-10
 fleetwatch status todo add "Attend launch" --due 2026-12-10 --theirs
@@ -475,6 +478,8 @@ fleetwatch status clear --questions
 
 `--not-yours` is an alias for `--theirs`. `done`, `remove` and `answer` accept an item ID prefix of at least four characters or a unique part of its text. An empty or ambiguous match is refused, with candidates listed. `todo remove` and `clear` are intentional removals; use `show` first to review the current file.
 
+Every fleet lesson area reaches the session by default. Use `status scope` to list areas turned off, and `status scope AREA off` or `on` to change one. Area keys use collapsed whitespace and case folding, take 1 to 40 characters, and exclude control characters. You can turn off up to 20 areas. The `everyone` area reaches every session.
+
 ### `fleetwatch write-status` in detail
 
 Use `fleetwatch status` for one change. For a complete replacement, send JSON to `write-status`:
@@ -483,7 +488,8 @@ Use `fleetwatch status` for one change. For a complete replacement, send JSON to
 echo '{"working_on": "adding retry to the invoice job", "questions": ["Should refunds over the limit need a second approver?"]}' | fleetwatch write-status
 ```
 
-- stdin takes JSON with any of `persona`, `cadence_min`, `working_on`, `questions`, `upcoming`, `remind`, `watches` (see Watches). Absent fields are not written (no merge with the old file). Strings go through `clean()`; a malformed payload exits 1 with a message.
+- stdin takes JSON with any of `persona`, `cadence_min`, `working_on`, `questions`, `upcoming`, `remind`, `watches` (see Watches), or `scope`. Absent fields are not written (no merge with the old file). Strings go through `clean()`; a malformed payload exits 1 with a message.
+- Set `"scope": {"release notes": false}` to turn an area off. The file stores only entries set to `false`. A full write that leaves out a stored scope drops it and prints a note. A takeover carries the scope forward.
 - It finds the calling session by walking its process ancestry to the first pid with a `~/.claude/sessions/<pid>.json`, and stamps `session`, `sessionId` and `updated` (local offset). With no session above it, it exits 2 and writes nothing. A helper subagent that calls it resolves to its parent session, which is the right owner.
 - It writes `~/.claude/state/fleetwatch/<slug-of-current-name>.json` atomically, then deletes any other file in that folder with the same `sessionId` (the file under the old name after a rename). Other files with a different or missing `sessionId` are left alone.
 - A stopped session's status file under the same name is taken over by the new session, preserving its fields and item IDs on the first write. If both sessions are live, the command refuses the write and asks you to `/rename` one of them.

@@ -14,7 +14,7 @@ import uuid
 from . import data, prune, watches
 from .config import atomic_write
 
-FIELDS = ("persona", "cadence_min", "working_on", "questions", "upcoming", "remind", "watches")
+FIELDS = ("persona", "cadence_min", "working_on", "questions", "upcoming", "remind", "watches", "scope")
 STAMPED = ("session", "sessionId", "updated")
 MAX_INPUT = 256 * 1024
 HELPER_ENTRYPOINT = "sdk-"   # Claude Code records this for -p and SDK runs (resume.HELPER_ENTRYPOINT)
@@ -81,6 +81,32 @@ def _when(value, field):
     if data.to_epoch(value) is None or not isinstance(value, str):
         raise StatusError("%s must be an ISO 8601 time" % field)
     return value
+
+
+def scope_key(name):
+    key = " ".join(name.split()).casefold()
+    if not 1 <= len(key) <= 40:
+        raise StatusError("a scope area key must be 1 to 40 characters")
+    if data.clean(key) != key:
+        raise StatusError("a scope area key cannot contain control characters")
+    if key == "everyone":
+        raise StatusError("the everyone area reaches every session and cannot be turned off")
+    return key
+
+
+def validate_scope(value):
+    if not isinstance(value, dict):
+        raise StatusError("scope must be an object")
+    scope = {}
+    for name, enabled in value.items():
+        key = scope_key(name)
+        if not isinstance(enabled, bool):
+            raise StatusError("a scope value must be a boolean")
+        if not enabled:
+            scope[key] = False
+    if len(scope) > 20:
+        raise StatusError("scope can turn off at most 20 areas")
+    return scope
 
 
 UPCOMING_KEYS = ("what", "due", "kind", "yours", "id", "done")
@@ -176,6 +202,8 @@ def validate(payload):
                 out[key] = watches.validate(val)
             except watches.WatchError as exc:
                 raise StatusError(str(exc)) from None
+        elif key == "scope":
+            out[key] = validate_scope(val)
     return out
 
 
@@ -426,7 +454,7 @@ def build_parser():
     p = argparse.ArgumentParser(
         prog="fleetwatch write-status",
         description="Write this session's status file from JSON on stdin (persona, cadence_min, "
-                    "working_on, questions, upcoming, remind, watches). Absent fields are not written. "
+                    "working_on, questions, upcoming, remind, watches, scope). Absent fields are not written. "
                     "For single changes use fleetwatch status.")
     p.add_argument("--print-path", action="store_true", help="print the file it would write and exit")
     p.add_argument("--dry-run", action="store_true", help="print the JSON it would write and exit")
@@ -481,6 +509,9 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
             doc["upcoming"] = [x for x in doc.get("upcoming", []) if not x.get("done")] if "upcoming" in doc else doc.get("upcoming", [])
             if "upcoming" not in payload and not taken:
                 doc.pop("upcoming", None)
+            dropped_scope = "scope" not in doc and isinstance(old, dict) and bool(old.get("scope"))
+            if not doc.get("scope"):
+                doc.pop("scope", None)
             if args.dry_run:
                 print(json.dumps(doc, indent=1, ensure_ascii=False), file=out)
                 return 0
@@ -502,6 +533,9 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
         if dropped:
             print("fleetwatch write-status: note: this write drops the %s the last status declared; send "
                   "\"watches\" on every write to keep them" % data.plural(dropped, "watch", "watches"), file=err)
+        if dropped_scope:
+            print('fleetwatch write-status: note: this write drops the scope the last status declared; send '
+                  '"scope" on every write to keep it', file=err)
         return 0
     except StatusError as exc:
         print("fleetwatch write-status: %s" % exc, file=err)
