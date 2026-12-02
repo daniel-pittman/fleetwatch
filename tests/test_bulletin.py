@@ -132,12 +132,22 @@ class AddKeepsTheFormat(Base):
             self.assertEqual(code, 2, area)
         self.assertEqual(self.text(), SAMPLE)
 
-    def test_a_missing_bulletin_is_refused_not_created(self):
+    def test_add_creates_a_missing_bulletin_and_its_folder(self):
+        missing = self.root / "nested" / "bulletin.md"
+        out, err = io.StringIO(), io.StringIO()
+        code = bulletin.run(["--file", str(missing), "add", "--area", "Everyone", "Rho.", "--by", "S"],
+                            out, err, today=TODAY, state_dir=str(self.state))
+        self.assertEqual(code, 0, err.getvalue())
+        self.assertEqual(missing.read_text(encoding="utf-8"),
+                         "# Lessons bulletin\n\n## 2031-05-02\n\n**Everyone**\n- Rho. (S)\n")
+
+    def test_pending_and_sent_on_a_missing_file_print_message_and_exit_quiet(self):
         self.file.unlink()
-        code, _, err = self.run_cmd("add", "--area", "Everyone", "Rho.", "--by", "S")
-        self.assertEqual(code, 2)
-        self.assertIn("no bulletin", err)
-        self.assertFalse(self.file.exists())
+        for verb in ("pending", "sent"):
+            code, out, err = self.run_cmd(verb)
+            self.assertEqual(code, 0, (verb, err))
+            self.assertIn("no bulletin yet at %s" % self.file, out)
+        self.assertFalse(self.state.exists())
 
     def test_keeps_the_files_mode(self):
         os.chmod(self.file, 0o600)
@@ -473,6 +483,19 @@ class FilePrecedence(unittest.TestCase):
         with mock.patch.dict(os.environ, self.env, clear=False):
             os.environ.pop("FLEETWATCH_BULLETIN", None)
             self._same(bulletin.default_file(), self.xdg_data / "fleetwatch" / "bulletin.md")
+
+    def test_add_with_no_file_anywhere_creates_default_bulletin_in_data_dir(self):
+        with mock.patch.dict(os.environ, self.env, clear=False):
+            os.environ.pop("FLEETWATCH_BULLETIN", None)
+            out, err = io.StringIO(), io.StringIO()
+            code = bulletin.run(["add", "--area", "Chat", "First lesson.", "--by", "S"],
+                                out, err, today=TODAY, state_dir=str(self.cfg))
+            self.assertEqual(code, 0, err.getvalue())
+        expected = self.xdg_data / "fleetwatch" / "bulletin.md"
+        self.assertTrue(expected.is_file())
+        self.assertEqual(expected.read_text(encoding="utf-8"),
+                         "# Lessons bulletin\n\n## 2031-05-02\n\n**Chat**\n- First lesson. (S)\n")
+        self.assertEqual(list(self.home.rglob("*")), [])
 
 
 if __name__ == "__main__":

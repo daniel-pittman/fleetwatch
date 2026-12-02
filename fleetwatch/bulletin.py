@@ -29,6 +29,7 @@ DATE_HEADER = re.compile(r"^## (\d{4}-\d{2}-\d{2})\s*$")
 ANY_HEADER = re.compile(r"^#{1,2} ")
 AREA_HEADER = re.compile(r"^\*\*([^*]+)\*\*\s*$")
 EVERYONE = "everyone"
+TITLE = "# Lessons bulletin\n"
 QUIET, PENDING, FAILED = 0, 10, 2
 # Every C0 and C1 control, DEL and the Unicode line and paragraph separators. str.splitlines() breaks on
 # several of these, so a lesson holding one would be written as one line and read back as two.
@@ -211,12 +212,23 @@ def _load_state(path):
     return d if isinstance(d, dict) else {}
 
 
-def _read(path):
+def _read_or_none(path):
     try:
         with open(path, encoding="utf-8") as fh:
             return fh.read()
     except FileNotFoundError:
-        raise BulletinError("no bulletin at %s (pass --file or set FLEETWATCH_BULLETIN)" % path) from None
+        return None
+
+
+def _report_missing(path, out, err=None, as_json=False):
+    msg = "no bulletin yet at %s" % _show(path)
+    if as_json:
+        print("[]", file=out)
+        if err is not None:
+            print(msg, file=err)
+    else:
+        print(msg, file=out)
+    return QUIET
 
 
 # ------------------------------------------------------------------ commands
@@ -245,7 +257,9 @@ def cmd_add(args, path, state_dir, today, session_name, out):
     bullet = _bullet(args.lesson, by.strip())
     _, lock = _state_paths(state_dir, path)
     with _locked(lock):
-        text = _read(path)
+        text = _read_or_none(path)
+        if text is None:
+            text = TITLE
         new, day, area = add_line(text, area, bullet, today)
         if new is None:
             print("already in the bulletin under %s, %s: %s" % (day, _show(area), _show(bullet)), file=out)
@@ -257,9 +271,14 @@ def cmd_add(args, path, state_dir, today, session_name, out):
 
 
 def cmd_pending(args, path, state_dir, now, out, err):
+    if not os.path.exists(path):
+        return _report_missing(path, out, err, as_json=args.json)
     state_path, lock = _state_paths(state_dir, path)
     with _locked(lock):
-        items = entries(_read(path))
+        text = _read_or_none(path)
+        if text is None:
+            return _report_missing(path, out, err, as_json=args.json)
+        items = entries(text)
         state = _load_state(state_path)
         if "sent" in state:
             sent = set(state["sent"])
@@ -286,6 +305,8 @@ def cmd_pending(args, path, state_dir, now, out, err):
 
 
 def cmd_sent(path, state_dir, now, out):
+    if not os.path.exists(path):
+        return _report_missing(path, out)
     state_path, lock = _state_paths(state_dir, path)
     with _locked(lock):
         state = _load_state(state_path)
