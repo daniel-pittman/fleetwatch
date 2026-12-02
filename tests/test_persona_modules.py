@@ -254,6 +254,13 @@ class PersonaTests(unittest.TestCase):
         self.assertEqual(2, code)
         self.assertIn("FAIL one", output)
 
+    def test_readme_has_module_examples(self):
+        readme = (Path(__file__).parent.parent / "README.md").read_text()
+        section = readme.split("## Persona modules\n", 1)[1].split("## Session memory and search", 1)[0]
+        for filename in ("gh_prs.py", "gh_ci_runs.py", "gh_outside_issues.py"):
+            self.assertIn(f"| `{filename}` |", section)
+        self.assertIn("```python", section)
+
     def test_bad_module_prevents_second_module_running(self):
         second = self.root / "second.py"
         shutil.copyfile(self.module, second)

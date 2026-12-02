@@ -608,7 +608,24 @@ Unknown keys are refused. Only you register a module, by editing this file. On e
 
 A module runs as its full path plus literal `args`, without a shell, with `/dev/null` stdin and its own state folder as cwd. Its environment starts empty: fleetwatch sets `PATH`, password-database `HOME`, `USER`, `LOGNAME`, selected locale variables, named `env_pass` variables, and `FLEETWATCH_ACTION`, `FLEETWATCH_PERSONA`, `FLEETWATCH_MODULE`, `FLEETWATCH_STATE_DIR`, and `FLEETWATCH_SINCE`. On a read it prints UTF-8 JSON objects, one per line: `{"id":"pr-17","key":"approved","summary":"PR #17 approved"}` for an item, optionally `{"mark":"opaque-cursor"}` once. The `id` is required; `key` defaults to empty; `summary` defaults to the id. A successful read prints every current item and exits 0. Partial reads must exit nonzero. Limits are 500 items, 1 MiB stdout, 8 KiB captured stderr, and the configured timeout. If a read carried a mark, commit reruns that module with `FLEETWATCH_ACTION=ack` and `FLEETWATCH_MARK`; ack must be safe to retry.
 
-The smallest module can be a script that prints `{"id":"one"}` and exits 0. Example modules in `examples/persona-modules/` cover open pull requests, recent CI runs, and outside issues using the public `gh` CLI. Copy one to your own trusted module folder, make it executable, and register its full path; fleetwatch never imports it automatically.
+The smallest module can be a script that prints one complete item and exits 0:
+
+```python
+#!/usr/bin/env python3
+import json
+
+print(json.dumps({"id": "one", "key": "ready", "summary": "One item is ready"}))
+```
+
+The examples in `examples/persona-modules/` use the public `gh` CLI:
+
+| Module | Reads | Item | Key | Config note |
+|---|---|---|---|---|
+| `gh_prs.py` | Open pull requests, reviews, and comment counts | `pr-<n>` | Head SHA, derived review decision, latest review states, comment count | `timeout_s = 120` |
+| `gh_ci_runs.py` | Recent workflow runs | `run-<id>` | Status and conclusion | `report_gone = false` |
+| `gh_outside_issues.py` | Open issues from outside authors | `issue-<n>` | Comment count | None |
+
+Copy one to your own trusted module folder, make it executable, and register its full path; fleetwatch never imports it automatically.
 
 State lives under `<state dir>/persona/<NAME>/`, with one baseline and pending file per module, and `<state dir>/persona/<NAME>/modules/<id>/` for private module caches. Engine state holds item ids, key digests, times, and optional marks. It never holds summaries or stderr. A first run reports every item. Give a module a new id when you change what its arguments read. This is not a sandbox: modules run as you, and these checks cannot protect against a program already running as you. Persona modules support macOS and Linux.
 
