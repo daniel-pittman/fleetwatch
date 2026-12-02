@@ -79,13 +79,13 @@ def text_blocks(content, kind):
             and b["text"].strip()]
 
 
-def valid_stamp(ts):
+def valid_stamp(ts, tz=None):
     """True when `ts` is a timestamp the renderer can read."""
     if not isinstance(ts, str):
         return False
     try:
-        iso_pair(ts)
-    except ValueError:
+        iso_pair(ts, tz)
+    except (ValueError, OverflowError):
         return False
     return True
 
@@ -229,7 +229,7 @@ def parse(path, offset, line_no, next_n, opts=None, rules=DEFAULT_RULES, counts=
                         if cur is not None:
                             cur["end_line"] = prev_end
                             records.append(cur)
-                        if not valid_stamp(ts):
+                        if not valid_stamp(ts, rules.tz):
                             cur = None
                             skip()
                             continue
@@ -240,7 +240,7 @@ def parse(path, offset, line_no, next_n, opts=None, rules=DEFAULT_RULES, counts=
             elif typ == "response_item" and ptype == "agent_message":
                 body = "\n\n".join(t.strip() for t in text_blocks(p.get("content"), "input_text"))
                 if body:
-                    if ts is not None and not valid_stamp(ts):
+                    if ts is not None and not valid_stamp(ts, rules.tz):
                         skip()
                         continue
                     if cur is not None:

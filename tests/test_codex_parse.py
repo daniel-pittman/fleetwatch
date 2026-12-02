@@ -11,7 +11,9 @@ import subprocess
 import tempfile
 import time
 import unittest
+from datetime import timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 from fleetwatch import index_cli
 from fleetwatch.memory import codex_parse, refresh, render, session_parse as sp
@@ -227,6 +229,26 @@ class Codex(unittest.TestCase):
                                   ("Next question", ["Next answer"])])
                 self.assertEqual((records[0]["end_line"], records[0]["tools"]), (3, {}))
                 self.assertEqual(counts["lines_skipped"], 1)
+
+    def test_a_timestamp_overflow_skips_only_its_exchange(self):
+        ts = "2026-03-01T10:00:01Z"
+        p = self.write([meta(), msg("user", "First question", ts),
+                        msg("assistant", "First answer", ts),
+                        msg("user", "Outside both time zones", "0001-01-01T00:00:00+14:00"),
+                        msg("assistant", "Answer outside both time zones", ts),
+                        msg("user", "Outside the configured time zone", "0001-01-01T00:00:00Z"),
+                        msg("assistant", "Answer outside the configured time zone", ts),
+                        msg("user", "Last question", ts), msg("assistant", "Last answer", ts)])
+        source = codex_parse.CodexSource()
+        rules = sp.TranscriptRules(tz=timezone(timedelta(hours=-8)))
+        with mock.patch.object(sp.DEFAULT_RULES, "tz", timezone.utc):
+            records, cursor, _ = source.parse(p, None, [], {}, rules)
+        self.assertEqual([(r["user_text"], r["assistant"]) for r in records],
+                         [("First question", ["First answer"]),
+                          ("Last question", ["Last answer"])])
+        self.assertEqual(cursor["size"], p.stat().st_size)
+        self.assertEqual(source.stats()["lines_skipped"], 2)
+        self.assertEqual(source.stats()["files_failed"], [])
 
     def test_a_growing_plain_file_is_read_incrementally(self):
         p = self.write(session_lines()[:12])
