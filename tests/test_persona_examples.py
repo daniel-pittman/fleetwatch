@@ -84,8 +84,7 @@ class GhPrs(Base):
     def routes(self, reviews=None, comments=3):
         return {
             "repos/%s/pulls" % REPO: [pr(17)],
-            "repos/%s/issues" % REPO: [{"number": 17, "comments": comments, "pull_request": {}},
-                                       {"number": 5, "comments": 9}],
+            "repos/%s/pulls/17" % REPO: dict(pr(17), comments=comments),
             "repos/%s/pulls/17/reviews" % REPO: reviews or [],
         }
 
@@ -120,6 +119,7 @@ class GhPrs(Base):
         routes["repos/%s/pulls" % REPO] = [pr(n) for n in range(1, 101)]
         routes["repos/%s/pulls page=2" % REPO] = [pr(n) for n in range(101, 106)]
         for n in range(1, 106):
+            routes["repos/%s/pulls/%d" % (REPO, n)] = dict(pr(n), comments=0)
             routes["repos/%s/pulls/%d/reviews" % (REPO, n)] = []
         got = self.items(self.run_module("gh_prs.py", [REPO], routes))
         self.assertEqual(len(got), 105)
@@ -128,6 +128,35 @@ class GhPrs(Base):
         routes = self.routes()
         routes["repos/%s/pulls/17/reviews" % REPO] = {"__fail__": 1}
         self.assertFailed(self.run_module("gh_prs.py", [REPO], routes))
+
+    def test_comment_count_comes_from_the_pull_request_not_the_issue_listing(self):
+        routes = self.routes(comments=7)
+        routes["repos/%s/issues" % REPO] = [{"number": i, "comments": 1} for i in range(1, 101)]
+        for page in range(2, 12):
+            routes["repos/%s/issues page=%d" % (REPO, page)] = [
+                {"number": i, "comments": 1} for i in range((page - 1) * 100 + 1, page * 100 + 1)]
+        it = self.items(self.run_module("gh_prs.py", [REPO], routes))["pr-17"]
+        self.assertIn(", 7 comments: ", it["summary"])
+        self.assertFalse([c for c in self.calls() if "/issues" in c], self.calls())
+
+    def test_missing_or_non_integer_comment_count_is_a_failed_read(self):
+        for bad in (None, "3", 2.5, True, [3]):
+            routes = self.routes()
+            body = dict(pr(17))
+            if bad is not None:
+                body["comments"] = bad
+            routes["repos/%s/pulls/17" % REPO] = body
+            self.assertFailed(self.run_module("gh_prs.py", [REPO], routes))
+
+    def test_failed_pull_request_call_is_a_failed_read(self):
+        routes = self.routes()
+        routes["repos/%s/pulls/17" % REPO] = {"__fail__": 1}
+        self.assertFailed(self.run_module("gh_prs.py", [REPO], routes))
+
+    def test_unknown_review_state_is_no_decision(self):
+        it = self.one([review("sam", "APPROVED"), review("sam", "SOMETHING_NEW"), review("kim", "PENDING")])
+        self.assertIn("APPROVED (sam:APPROVED), ", it["summary"])
+        self.assertIn("REVIEW_REQUIRED, ", self.one([review("kim", "SOMETHING_NEW")])["summary"])
 
     def test_301_pull_requests_is_a_failed_read(self):
         routes = self.routes()

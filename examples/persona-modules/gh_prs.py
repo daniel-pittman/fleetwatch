@@ -2,6 +2,7 @@
 """Open pull requests of OWNER/REPO as persona-module items, read through `gh api` (REST) only.
 
 Item `pr-<n>`; key: head sha, derived review decision, each reviewer's latest state, comment count.
+The comment count is the `comments` field of `pulls/<n>` (the pull request's conversation comments).
 Exits 2 with one stderr line when any call fails or the listing cannot be shown complete.
 """
 import hashlib
@@ -12,7 +13,6 @@ import sys
 
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
 MAX_PRS = 300
-MAX_ISSUE_ENTRIES = 1000
 PER_PAGE = 100
 
 
@@ -61,7 +61,8 @@ def login(user):
 
 
 def decide(reviews):
-    """Each reviewer's latest APPROVED, CHANGES_REQUESTED or DISMISSED review decides; comments do not."""
+    """Each reviewer's latest APPROVED, CHANGES_REQUESTED or DISMISSED review decides; any other state
+    (COMMENTED, PENDING, or one GitHub adds later, since it documents no fixed list) is no decision."""
     latest = {}
     for r in reviews:
         if isinstance(r, dict) and r.get("state") in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
@@ -80,17 +81,16 @@ def main(argv):
         return 2
     repo = argv[0]
     prs = listing("repos/%s/pulls?state=open" % repo, MAX_PRS)
-    comments = {}
-    for e in listing("repos/%s/issues?state=open" % repo, MAX_ISSUE_ENTRIES):
-        if isinstance(e, dict) and "pull_request" in e:
-            comments[e.get("number")] = e.get("comments", 0)
     for pr in prs:
         if not isinstance(pr, dict) or not isinstance(pr.get("number"), int):
             die("malformed pull request entry")
         n = pr["number"]
         sha = str((pr.get("head") or {}).get("sha", ""))[:8]
+        detail = gh_get("repos/%s/pulls/%d" % (repo, n))
+        count = detail.get("comments") if isinstance(detail, dict) else None
+        if not isinstance(count, int) or isinstance(count, bool):
+            die("no comment count: repos/%s/pulls/%d" % (repo, n))
         decision, who = decide(listing("repos/%s/pulls/%d/reviews" % (repo, n), 1000))
-        count = comments.get(n, 0)
         reviewers = ", ".join("%s:%s" % w for w in who)
         key = "%s:%s:%s:%d" % (sha, decision, ",".join("%s=%s" % w for w in who), count)
         if len(key) > 200:
