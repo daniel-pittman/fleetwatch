@@ -2,7 +2,9 @@
 """Fail when tracked files (or commit messages) carry personal or secret material.
 
 Categories: home-directory paths, email addresses, cloud-drive path fragments,
-private-key and token shapes, and an optional private term list.
+private-key and token shapes, coupling to one person's setup (a private folder under the
+home .claude/, a program fleetwatch runs without declaring it), and an optional private
+term list.
 
 The private list is a text file named by FLEETWATCH_LEAK_TERMS: one term per line,
 matched case-insensitively as a substring, `#` starts a comment. It lives outside
@@ -63,6 +65,39 @@ SECRET_SHAPES = {
 }
 
 
+# Coupling: shapes that tie the code to one person's setup, found without a private list.
+# Rule a: a path under the home folder's .claude/ other than the folders and files Claude Code
+# writes there and fleetwatch reads. The path must start at the home folder (~, $HOME, a name
+# holding "home", or /Users/<name>), so a project's own .claude/ folder is not matched.
+CLAUDE_OWN = {"projects", "sessions", "jobs", "plugins", "state", "settings.json", "history.jsonl", "CLAUDE.md"}
+HOME_CLAUDE = re.compile(
+    r"(?:~|\$\{?HOME\}?|[\"']~[\"']|\b\w*home\w*(?:\(\))?|/(?:Users|home)/[\w.-]+)"
+    r"\s*[/,]\s*[\"']?\.claude(?:/|[\"']\s*[,/]\s*[\"'])([A-Za-z0-9._-]+)", re.IGNORECASE)
+# Rule b: a program run by name from fleetwatch/ that fleetwatch/dependencies.py does not declare
+# as a Tool, so `fleetwatch doctor` cannot report it missing. These basics need no declaration:
+OS_BASICS = {
+    "ps": "POSIX; every macOS and Linux install has it",
+    "launchctl": "macOS's own service manager, run only on macOS",
+    "systemctl": "systemd's service manager, run only on Linux; the scheduler reports its absence",
+    "textutil": "ships with macOS and is run only there",
+    "fleetwatch": "fleetwatch itself",
+}
+# The forms the code names a program in: which(), an argument list given to a run call or held
+# in an argv variable, an environment override's default, and a default argument.
+_PROGRAM = r"[\"']([A-Za-z][\w.+-]*)"
+PROGRAM_FORMS = [re.compile(rx) for rx in (
+    r"\bwhich\(\s*" + _PROGRAM + r"[\"']",
+    r"\b(?:run|run_cmd|Popen|check_output|check_call|call|CompletedProcess|exec\w*)\(\s*\[\s*" + _PROGRAM + r"[\"']",
+    r"\b(?:cmd|argv|default|command)\s*=\s*\[\s*" + _PROGRAM + r"[\"']",
+    r"(?:shlex\.split\(\s*os\.environ\.get\(\s*[\"']\w+|environ\.get\(\s*[\"']\w+_CMD)[\"']\s*,\s*" + _PROGRAM
+    + r"(?=[\s\"'])",
+    r"\bshlex\.split\(.*\bor\s+" + _PROGRAM + r"[\"']\s*\)",
+    r"\bexe\s*=\s*" + _PROGRAM + r"[\"']",
+    r"\breturn\s*\[\s*" + _PROGRAM + r"[\"']\s*\]",
+)]
+TOOL_DECL = re.compile(r"^\s*Tool\(\s*\"([^\"]+)\"", re.MULTILINE)
+
+
 # Findings that are the point of the file: detectors name what they detect, and their
 # tests plant fictional examples of it. Each entry is (path, category, excerpt); an
 # excerpt of None allows the whole category in that file. Keep this list short.
@@ -97,10 +132,33 @@ def load_terms(path=None):
     return [ln.lower() for ln in lines if ln]
 
 
-def scan_text(text, terms=()):
-    """Return (category, line number, excerpt) for every hit in `text`."""
+def declared_tools(root):
+    """The program names fleetwatch/dependencies.py declares as Tools, or None when it has none
+    (another repository): rule b then does not run."""
+    try:
+        with open(os.path.join(root, "fleetwatch", "dependencies.py"), encoding="utf-8") as fh:
+            names = set(TOOL_DECL.findall(fh.read()))
+    except OSError:
+        return None
+    return names or None
+
+
+def coupling_hits(line, path=None, tools=None):
+    """Rule a on any text; rule b on a line of a fleetwatch/ Python file, given the declared Tools."""
+    found = ["~/.claude/" + m.group(1) for m in HOME_CLAUDE.finditer(line) if m.group(1) not in CLAUDE_OWN]
+    if tools is not None and path and path.startswith("fleetwatch/") and path.endswith(".py"):
+        for rx in PROGRAM_FORMS:
+            found += ["undeclared program %s" % m.group(1) for m in rx.finditer(line)
+                      if m.group(1) not in tools and m.group(1) not in OS_BASICS]
+    return list(dict.fromkeys(found))
+
+
+def scan_text(text, terms=(), path=None, tools=None):
+    """Return (category, line number, excerpt) for every hit in `text`. `path` and `tools` turn on
+    the undeclared-program rule for a fleetwatch/ source file."""
     hits = []
     for n, line in enumerate(text.splitlines(), 1):
+        hits += [("coupling", n, e) for e in coupling_hits(line, path, tools)]
         for rx in (HOME_PATH, HOME_SLUG):
             for m in rx.finditer(line):
                 if m.group(1).lower() not in FICTIONAL_USERS:
@@ -133,6 +191,7 @@ def tracked_files(root):
 def scan_tree(root, terms=()):
     """Return {path: [(category, line, excerpt), ...]} for every tracked text file."""
     found = {}
+    tools = declared_tools(root)
     for rel in tracked_files(root):
         if rel == SELF:
             continue
@@ -144,7 +203,7 @@ def scan_tree(root, terms=()):
                 text = fh.read()
         except UnicodeDecodeError:
             continue  # binary asset
-        hits = [h for h in scan_text(text, terms) if not allowed(rel, h[0], h[2])]
+        hits = [h for h in scan_text(text, terms, rel, tools) if not allowed(rel, h[0], h[2])]
         # A path can carry a personal term too.
         hits += [(c, 0, e) for c, _, e in scan_text(rel, terms)]
         if hits:
@@ -185,6 +244,7 @@ def scan_history(root, rev_range, terms=()):
                           "--unified=0", "--no-ext-diff", "--format=%x00%H%n%ae%n%ce", rev_range],
                          capture_output=True, check=True).stdout.decode("utf-8", "replace")
     found = {}
+    tools = declared_tools(root)
     for entry in out.split("\0"):
         if not entry.strip():
             continue
@@ -211,7 +271,7 @@ def scan_history(root, rev_range, terms=()):
                 n = int(m.group(1)) if m else 0
                 continue
             if line.startswith("+") and path and path != SELF:
-                hits = [(c, n, e) for c, _, e in scan_text(line[1:], terms) if not allowed(path, c, e)]
+                hits = [(c, n, e) for c, _, e in scan_text(line[1:], terms, path, tools) if not allowed(path, c, e)]
                 if hits:
                     found.setdefault("commit %s %s" % (sha, path), []).extend(hits)
                 n += 1

@@ -22,12 +22,32 @@ def _in_git_checkout():
     return probe.returncode == 0
 
 
+# Coupling the coupling rules find in the tree whose fixes belong to other changes. Each entry
+# is (path, excerpt); the tree test tolerates these and nothing else, and stays green when one
+# is fixed. Delete an entry once its fix lands.
+PENDING_COUPLING = {
+    ("fleetwatch/bulletin.py", "~/" + ".claude/" + "methodology"),
+    ("README.md", "~/" + ".claude/" + "methodology"),
+    ("fleetwatch/memory/routing.py", "undeclared program git"),
+    ("fleetwatch/memory/doc_corpus.py", "undeclared program pdftoppm"),
+    ("fleetwatch/memory/codex_parse.py", "undeclared program zstd"),
+}
+
+
 class TreeIsClean(unittest.TestCase):
     @unittest.skipUnless(_in_git_checkout(), "needs a git checkout")
     def test_tracked_files_hold_no_personal_or_secret_material(self):
         found = leak_check.scan_tree(ROOT, leak_check.load_terms())
-        lines = ["%s:%s %s" % (path, n, cat) for path, hits in sorted(found.items()) for cat, n, _ in hits]
+        lines = ["%s:%s %s" % (path, n, cat + (" (%s)" % e if cat == "coupling" else ""))
+                 for path, hits in sorted(found.items()) for cat, n, e in hits
+                 if not (cat == "coupling" and (path, e) in PENDING_COUPLING)]
         self.assertEqual(lines, [], "leak check hits:\n" + "\n".join(lines))
+
+    @unittest.skipUnless(_in_git_checkout(), "needs a git checkout")
+    def test_the_coupling_rules_find_only_the_pending_entries(self):
+        found = leak_check.scan_tree(ROOT)
+        coupling = {(path, e) for path, hits in found.items() for cat, _, e in hits if cat == "coupling"}
+        self.assertLessEqual(coupling, PENDING_COUPLING)
 
 
 class DetectorCatchesEachCategory(unittest.TestCase):
@@ -73,11 +93,94 @@ class DetectorCatchesEachCategory(unittest.TestCase):
         self.assertIn("private term", self.cats("the secretNAME was here", terms))
         self.assertEqual(self.cats("nothing to see", terms), set())
 
+    def test_a_private_claude_folder_is_coupling(self):
+        # Fictional folder names; each is a way the code names a path under the home .claude folder.
+        for text in ("~/" + ".claude/notebook/x.md", "$HOME/" + ".claude/notebook", "${HOME}/" + ".claude/notebook",
+                     'os.path.join("~", ' + '".claude", "notebook", "x.md")',
+                     'Path.home() / ' + '".claude" / "notebook"',
+                     'os.path.join(HOME, ' + '".claude/notebook")',
+                     "/" + "Users/" + "alex/" + ".claude/notebook"):
+            with self.subTest(text=text):
+                self.assertEqual(self.cats(text), {"coupling"})
+
+    def test_claude_codes_own_folders_and_project_folders_are_not_coupling(self):
+        for text in ("~/" + ".claude/projects/x", "~/" + ".claude/settings.json", "~/" + ".claude/CLAUDE.md",
+                     'Path.home() / ' + '".claude" / "plugins" / "cache"',
+                     'os.path.join(HOME, ' + '".claude/sessions")', "~/" + ".claude/history.jsonl",
+                     "/repo/.claude/worktrees/lane", '(".git", ".claude/sub")', "deep/.claude/hooks/run.sh",
+                     "~/" + ".claude/"):
+            with self.subTest(text=text):
+                self.assertEqual(self.cats(text), set())
+
     def test_allowlist_is_scoped_to_path_and_excerpt(self):
         self.assertTrue(leak_check.allowed("fleetwatch/resume.py", "cloud drive path", "One" + "Drive"))
         self.assertFalse(leak_check.allowed("fleetwatch/app.py", "cloud drive path", "One" + "Drive"))
         self.assertFalse(leak_check.allowed("fleetwatch/memory/privacy_scan.py", "email", "other" + "@" + "x.org"))
 
+
+
+@unittest.skipUnless(shutil.which("git"), "needs git")
+class CouplingInSourceFiles(unittest.TestCase):
+    """Rule a and rule b, on a temp copy of real source files with one planted line each."""
+
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.repo = t.name
+        os.makedirs(os.path.join(self.repo, "fleetwatch"))
+        os.makedirs(os.path.join(self.repo, "tests"))
+        for rel in ("fleetwatch/dependencies.py", "fleetwatch/archive.py", "fleetwatch/plugins.py"):
+            shutil.copy(os.path.join(ROOT, rel), os.path.join(self.repo, rel))
+        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        subprocess.run(["git", "-C", self.repo, "init", "-q"], check=True, env=env)
+        self.env = env
+
+    def plant(self, rel, line):
+        path = os.path.join(self.repo, rel)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+        subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True, env=self.env)
+        with open(path, encoding="utf-8") as fh:
+            return sum(1 for _ in fh)
+
+    def coupling(self):
+        return [(path, n, e) for path, hits in leak_check.scan_tree(self.repo).items()
+                for c, n, e in hits if c == "coupling"]
+
+    def test_the_copied_files_are_clean(self):
+        self.plant("fleetwatch/archive.py", "")
+        self.assertEqual(self.coupling(), [])
+
+    def test_rule_a_catches_a_planted_private_folder(self):
+        n = self.plant("fleetwatch/plugins.py", 'NOTES = Path.home() / ".cla' + 'ude" / "notebook"')
+        self.assertEqual(self.coupling(), [("fleetwatch/plugins.py", n, "~/" + ".claude/notebook")])
+
+    def test_rule_b_catches_each_form_of_an_undeclared_program(self):
+        forms = ('subprocess.run(["mytracker", "list"], capture_output=True)',
+                 'found = shutil.which("mytracker")',
+                 'cmd = ["mytracker", "--json"]',
+                 'argv = shlex.split(os.environ.get("FLEETWATCH_TRACKER_CMD", "mytracker sync"))',
+                 'argv = shlex.split(override or "mytracker")',
+                 'def __init__(self, exe="mytracker"):',
+                 'return ["mytracker"]')
+        for line in forms:
+            with self.subTest(line=line):
+                n = self.plant("fleetwatch/archive.py", "    " + line)
+                self.assertIn(("fleetwatch/archive.py", n, "undeclared program mytracker"), self.coupling())
+
+    def test_rule_b_passes_declared_tools_and_basics_and_skips_files_outside_the_package(self):
+        self.plant("fleetwatch/archive.py", '    subprocess.run(["gh", "api"]); subprocess.run(["ps", "-ax"])')
+        self.plant("tests/test_x.py", 'subprocess.run(["mytracker", "list"])')
+        self.assertEqual(self.coupling(), [])
+
+    def test_rule_b_is_inert_without_a_dependencies_module(self):
+        os.remove(os.path.join(self.repo, "fleetwatch", "dependencies.py"))
+        self.plant("fleetwatch/archive.py", '    subprocess.run(["mytracker", "list"])')
+        self.assertEqual(self.coupling(), [])
+
+    def test_the_text_mode_reports_a_private_folder(self):
+        hits = leak_check.scan_text("fine\nsee ~/" + ".claude/notebook/plan.md\n")
+        self.assertEqual([(c, n) for c, n, _ in hits], [("coupling", 2)])
 
 
 @unittest.skipUnless(shutil.which("git"), "needs git")
