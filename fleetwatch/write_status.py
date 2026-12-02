@@ -461,7 +461,9 @@ def build_parser():
     p = argparse.ArgumentParser(
         prog="fleetwatch write-status",
         description="Write this session's status file from JSON on stdin (persona, cadence_min, "
-                    "working_on, questions, upcoming, remind, watches, scope). Absent fields are not written. "
+                    "working_on, questions, upcoming, remind, watches, scope). "
+                    "A takeover carries the old file forward. A write that omits upcoming is refused "
+                    "while a protected item is stored unless you explicitly drop it. "
                     "For single changes use fleetwatch status.")
     p.add_argument("--print-path", action="store_true", help="print the file it would write and exit")
     p.add_argument("--dry-run", action="store_true", help="print the JSON it would write and exit")

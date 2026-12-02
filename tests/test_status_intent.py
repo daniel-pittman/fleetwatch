@@ -5,7 +5,9 @@ import os
 import sys
 import threading
 import time
+import unittest
 from datetime import datetime, timedelta
+from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(__file__))
@@ -556,3 +558,25 @@ class StatusIntent(Tree):
         code, _, err = self.command("todo", "add", "Team event", "--due", "2026-12-10", "--theirs")
         self.assertEqual(code, 0, err)
         self.assertFalse(self.doc()["upcoming"][0]["yours"])
+
+
+class StatusDocs(unittest.TestCase):
+    readme = Path(__file__).resolve().parents[1] / "README.md"
+
+    def test_setup_leads_with_status_and_uses_full_writes_for_loops(self):
+        instructions = self.readme.read_text().split("```markdown\n   ## fleetwatch: report your status", 1)[1]
+        instructions = instructions.split("   ```", 1)[0]
+        self.assertIn("fleetwatch status", instructions)
+        self.assertLess(instructions.index("fleetwatch status"), instructions.index("fleetwatch write-status"))
+        self.assertRegex(" ".join(instructions.split()), r"loop or schedule.*fleetwatch write-status")
+
+    def test_help_and_readme_describe_takeover_and_protected_omission(self):
+        notes = self.readme.read_text().split("### `fleetwatch write-status` in detail", 1)[1]
+        notes = notes.split("\n## ", 1)[0]
+        help_text = write_status.build_parser().format_help()
+        for source, text in (("README", notes), ("help", help_text)):
+            prose = " ".join(text.replace("`", "").split())
+            with self.subTest(source=source):
+                self.assertNotIn("Absent fields are not written", prose)
+                self.assertIn("A takeover carries the old file forward", prose)
+                self.assertIn("A write that omits upcoming is refused while a protected item is stored", prose)

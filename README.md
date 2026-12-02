@@ -102,20 +102,20 @@ fleetwatch runs five background jobs, as launchd agents on macOS (in `~/Library/
    ```markdown
    ## fleetwatch: report your status (every session)
 
-   Every session reports its status by piping JSON to `fleetwatch write-status`:
-   - `working_on`: one line on what you are doing now.
-   - `questions`: the decisions waiting on me, a few words each. Remove a question
+   Use `fleetwatch status` to report what you are doing and what you need from me.
+   - Use `fleetwatch status working-on "Reviewing invoices"` at the end of a turn
+     that leaves work running.
+   - Use `fleetwatch status question add "Approve the refund?"` for decisions
+     waiting on me. Remove a question with `fleetwatch status question answer ID`
      in the same turn it is answered.
-   - `upcoming`: only the dated things I must do myself, each with `what`, `due`
-     (YYYY-MM-DD), `kind` (deadline, deploy, meeting, milestone, todo or checkin)
-     and `"yours": true`. When the real date is unknown, use `"kind": "checkin"`
-     with the day to look again.
+   - Use `fleetwatch status todo add "Send the form" --due YYYY-MM-DD` for dated
+     things I must do myself. When the real date is unknown, add `--kind checkin`
+     and use the day I should look again.
 
-   Write it whenever your questions change, and at the end of any turn that leaves
-   work running. A session on a loop or schedule writes its status on every
-   firing, not only when something changes. Only named sessions report: subagents, worktree lanes and
-   headless `claude -p` runs do not write it (their session does), and an
-   unnamed session names itself first with `/rename`.
+   If you run on a loop or schedule, send a full JSON update to
+   `fleetwatch write-status` on every firing. Carry forward open questions and
+   upcoming items, and include a current `working_on` line.
+   A session reports on behalf of its subagents, worktree lanes and headless runs.
 
    Recommended, if you look after GitHub repos: declare `watches` (see Watches
    in the fleetwatch README) for the repos you own, and run
@@ -434,7 +434,7 @@ poll_seconds = 20
 
 ## How sessions report
 
-The board reads four inputs and never changes any of them except the status folder, which `write-status` and `prune` write. The board itself keeps only its own `state.json` and `groups.toml` in the config folder.
+The board reads four inputs. The `status`, `write-status` and `prune` commands write to the status folder. The board itself keeps only its own `state.json` and `groups.toml` in the config folder.
 
 1. `claude agents --json` (override with `--command` or `FLEETWATCH_AGENTS_CMD`). Interactive entries carry `status`, background entries carry `state`; both are read. On failure or an unexpected shape, one warning prints and the registry carries on alone.
 2. `~/.claude/sessions/*.json` (`--sessions-dir`, `FLEETWATCH_SESSIONS_DIR`). Only `.json` files are opened, never `.key`. Registry status `waiting` and `blocked` both mean a prompt is waiting.
@@ -488,7 +488,7 @@ Use `fleetwatch status` for one change. For a complete replacement, send JSON to
 echo '{"working_on": "adding retry to the invoice job", "questions": ["Should refunds over the limit need a second approver?"]}' | fleetwatch write-status
 ```
 
-- stdin takes JSON with any of `persona`, `cadence_min`, `working_on`, `questions`, `upcoming`, `remind`, `watches` (see Watches), or `scope`. Absent fields are not written (no merge with the old file). Strings go through `clean()`; a malformed payload exits 1 with a message.
+- stdin takes JSON with any of `persona`, `cadence_min`, `working_on`, `questions`, `upcoming`, `remind`, `watches` (see Watches), or `scope`. A takeover carries the old file forward. A write that omits `upcoming` is refused while a protected item is stored unless you explicitly drop it. Strings go through `clean()`. A malformed payload exits 1 with a message.
 - Set `"scope": {"release notes": false}` to turn an area off. The file stores only entries set to `false`. A full write that leaves out a stored scope drops it and prints a note. A takeover carries the scope forward.
 - It finds the calling session by walking its process ancestry to the first pid with a `~/.claude/sessions/<pid>.json`, and stamps `session`, `sessionId` and `updated` (local offset). With no session above it, it exits 2 and writes nothing. A helper subagent that calls it resolves to its parent session, which is the right owner.
 - It writes `~/.claude/state/fleetwatch/<slug-of-current-name>.json` atomically, then deletes any other file in that folder with the same `sessionId` (the file under the old name after a rename). Other files with a different or missing `sessionId` are left alone.
