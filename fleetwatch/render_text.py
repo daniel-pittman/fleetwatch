@@ -175,7 +175,7 @@ def for_you_lines(x, now, width, utf8):
             rsegs.append((dot, "2"))
         rsegs.append((t, c))
     name = x["name"] + (" (%s)" % x["persona"] if x["persona"] else "")
-    lead, tag = "", ""
+    lead, tag = "", " (unnamed: /rename it)" if x.get("unnamed") else ""
     rlen = seg_len(rsegs)
     name = trunc(name, max(width - rlen - 3 - len(lead) - len(tag), 10), utf8)
     gap = max(width - 1 - len(lead) - len(name) - len(tag) - rlen, 2)
@@ -207,7 +207,7 @@ def nothing_lines(view, stale, width, utf8, show_all):
     narrow = width < 80
 
     def labelled(label, code, x, extra, extra_code=None, namew=None):
-        lead, tag = "", ""
+        lead, tag = "", " (unnamed: /rename it)" if x.get("unnamed") else ""
         if x.get("renamed_from"):
             extra = (extra + " " if extra else "") + "(renamed from %s)" % x["renamed_from"]
         name = x["name"]
@@ -215,7 +215,7 @@ def nothing_lines(view, stale, width, utf8, show_all):
         if narrow or not extra:
             cell = trunc(name, max(room - len(tag), 1), utf8)
             return [(" %-9s " % label, code), (lead, "1;36"), (cell, None), (tag, "2")]
-        namew = min(namew or len(name) + len(tag), 34, room)
+        namew = min((namew or len(name)) + len(tag), 34, room)
         cell = trunc(name, max(namew - len(tag), 1), utf8)
         pad = max(namew - len(cell) - len(tag), 0)
         out = [(" %-9s " % label, code), (lead, "1;36"), (cell, None), (tag, "2"), (" " * pad, None)]
@@ -237,15 +237,15 @@ def nothing_lines(view, stale, width, utf8, show_all):
     if view["idle"]:
         words = []
         for i, x in enumerate(view["idle"]):
-            lead, tag = "", ""
+            lead = ""
             nm = x["name"] + ("" if x["r"]["live"] else " (exited)")
             if x.get("renamed_from"):
                 nm += " (renamed from %s)" % x["renamed_from"]
             parts = [(w, None) for w in nm.split(" ")]
             if lead.strip():
                 parts.insert(0, (lead.strip(), "1;36"))
-            if tag:
-                parts += [(w, "2") for w in tag.split()]
+            if x.get("unnamed"):
+                parts.append(("(unnamed: /rename it)", "2"))
             if i < len(view["idle"]) - 1:
                 parts[-1] = (parts[-1][0] + ",", parts[-1][1])
             words += parts

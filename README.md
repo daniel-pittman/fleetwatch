@@ -457,7 +457,7 @@ The join order is the file's `sessionId` against the live session with that ID, 
 
 ### `fleetwatch status` for single changes
 
-Run these commands from the named session that owns the file. They preserve its other fields and item IDs:
+Run these commands from the session that owns the file. They preserve its other fields and item IDs:
 
 ```
 fleetwatch status show
@@ -495,7 +495,8 @@ echo '{"working_on": "adding retry to the invoice job", "questions": ["Should re
 - A stopped session's status file under the same name is taken over by the new session, preserving its fields and item IDs on the first write. If both sessions are live, the command refuses the write and asks you to `/rename` one of them.
 - Protected upcoming items (your items and items past due or due within seven days) cannot be silently dropped, completed by omission, moved to a later date, or stripped of their due date. Pass `--drop ID-OR-TEXT` for an intentional removal, or `--change ID-OR-TEXT` for an intentional change. Rewriting your item's text, kind, or ownership under the same ID also needs `--change`. The command reports removed questions and upcoming items.
 - An `upcoming` item is refused, and nothing is written, when it has a key other than `what`, `due`, `kind` and `yours` (a date under `when`, `date`, `by` or `deadline` gets "did you mean due?"), a `kind` that is not one fleetwatch knows, or `"yours": true` with no `due`. Every item of yours has a date; when the real one is unknown the error suggests a `"kind": "checkin"` item with the day to look again. The error goes back to the session that wrote it, so it learns the format on the spot. Files already in the folder are read as before.
-- It refuses, exit 3 with nothing written, when the calling session looks like a helper: a registry name that matches a worktree or run id (`wt-`, `run-`, `t<N>-`, a bare id), a headless `-p` or SDK run (entrypoint `sdk-...`), or a session whose name Claude Code derived itself instead of someone choosing it. The message says what to do ("helper sessions don't write status; the session that started you does", or "name this session with /rename to report status"). `--force` writes anyway, for the rare legitimate case. This keeps orphan questions from helpers off the board.
+- It refuses, exit 3 with nothing written, when the calling session looks like a helper. That includes a registry name that matches a worktree or run ID (`wt-`, `run-`, `t<N>-`, a bare ID) or an entrypoint starting with `sdk-`. The session that started the helper reports for it. `--force` writes anyway.
+- An interactive session with a generated name reports under its folder name and the first eight characters of its session ID, such as `billing abcd1234`. The board marks it `unnamed: /rename it`. After `/rename`, the next write moves the file to the chosen name.
 - `--print-path` prints the target path. `--dry-run` prints the JSON it would write; the helper refusal applies to it too, so use `--force` to preview as a helper. `--sessions-dir` and `--status-dir` override the folders.
 
 ## Watches

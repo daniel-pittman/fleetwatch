@@ -101,7 +101,8 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
         reason = None if args.force else write_status.helper_reason(rec)
         if reason:
             raise write_status.StatusError("%s (--force writes anyway)" % reason, 3)
-        name, sid = data.clean(rec["name"]).strip(), rec["sessionId"]
+        name, unnamed = write_status.status_name(rec)
+        sid = rec["sessionId"]
         with write_status.locked(paths["status"]):
             taken, aside = [], []
             doc = write_status.current(paths["status"], name, sid, paths["sessions"], taken, aside)
@@ -109,6 +110,10 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
                 raise write_status.StatusError("status file is not an object", 2)
             doc = dict(doc)
             doc["session"], doc["sessionId"] = name, sid
+            if unnamed:
+                doc["unnamed"] = True
+            else:
+                doc.pop("unnamed", None)
             doc.setdefault("updated", (now or datetime.now().astimezone()).isoformat(timespec="seconds"))
             if args.command == "show":
                 _show(doc, out, args.json)

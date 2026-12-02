@@ -15,7 +15,7 @@ from . import data, prune, watches
 from .config import atomic_write
 
 FIELDS = ("persona", "cadence_min", "working_on", "questions", "upcoming", "remind", "watches", "scope")
-STAMPED = ("session", "sessionId", "updated")
+STAMPED = ("session", "sessionId", "updated", "unnamed")
 MAX_INPUT = 256 * 1024
 HELPER_ENTRYPOINT = "sdk-"   # Claude Code records this for -p and SDK runs (resume.HELPER_ENTRYPOINT)
 
@@ -60,15 +60,22 @@ def find_record(sessions_dir, ppids, start_pid):
 def helper_reason(rec):
     """Why this registry record is a helper session (a message naming the fix), or None.
 
-    Helpers are worktree lanes and run ids (data.HELPER_NAME), headless `-p` and SDK runs, and a session
-    whose name Claude Code derived itself. The session that started a helper reports for it."""
+    Helpers are worktree lanes and run ids (data.HELPER_NAME), headless `-p` and SDK runs.
+    The session that started a helper reports for it."""
     name = data.clean(rec["name"]).strip()
     if data.HELPER_NAME.search(name) or str(rec.get("entrypoint") or "").startswith(HELPER_ENTRYPOINT):
         return "helper sessions don't write status; the session that started you does"
+    return None
+
+
+def status_name(rec):
+    """The status name and whether it was assigned to an unnamed session."""
     source = rec.get("nameSource")
     if isinstance(source, str) and source and source != "user":
-        return "name this session with /rename to report status (only named sessions write status)"
-    return None
+        cwd = rec.get("cwd")
+        folder = data.clean(os.path.basename(os.path.normpath(cwd))).strip() if isinstance(cwd, str) and cwd else ""
+        return "%s %s" % (folder or "session", rec["sessionId"][:8]), True
+    return data.clean(rec["name"]).strip(), False
 
 
 def _text(value, field):
@@ -459,7 +466,7 @@ def build_parser():
     p.add_argument("--print-path", action="store_true", help="print the file it would write and exit")
     p.add_argument("--dry-run", action="store_true", help="print the JSON it would write and exit")
     p.add_argument("--force", action="store_true",
-                   help="write even when this session looks like a helper (worktree lane, headless run, unnamed)")
+                   help="write even when this session looks like a helper (worktree lane or headless run)")
     p.add_argument("--drop", action="append", default=[], metavar="ID-OR-TEXT",
                    help="allow removal of this protected upcoming item")
     p.add_argument("--change", action="append", default=[], metavar="ID-OR-TEXT",
@@ -479,7 +486,8 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
         if ppids is None:
             ppids = data.Ancestry(paths.get("ps"))
         rec = find_record(paths["sessions"], ppids, os.getpid() if start_pid is None else start_pid)
-        name, sid = data.clean(rec["name"]).strip(), rec["sessionId"]
+        name, unnamed = status_name(rec)
+        sid = rec["sessionId"]
         target = os.path.join(paths["status"], slug(name) + ".json")
         if args.print_path:
             print(target, file=out)
@@ -503,6 +511,10 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
             old = current(paths["status"], name, sid, paths["sessions"], taken, aside)
             if taken:
                 doc = {**old, **doc}
+            if unnamed:
+                doc["unnamed"] = True
+            else:
+                doc.pop("unnamed", None)
             carry_ids(old, doc)
             removed_q = removed_questions(old, doc)
             removed = guard_changes(old, doc, args.drop, args.change, now)

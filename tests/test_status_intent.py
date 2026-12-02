@@ -115,6 +115,81 @@ class StatusIntent(Tree):
         self.assertEqual(self.doc()["scope"], {"release": False})
         self.assertNotIn("drops the scope", err)
 
+    def test_unnamed_write_uses_clean_folder_and_id(self):
+        self.reg("Quick Fox", "abcdef01-2345", pid=300,
+                 extra={"nameSource": "derived", "cwd": "/Users/alex/My\x1b Project/"})
+        target = os.path.join(self.paths["status"], "my-project-abcdef01.json")
+        self.assertEqual(self.write_status({}, "--print-path"), (0, target + "\n", ""))
+        code, _, err = self.write_status({"working_on": "Reviewing docs"})
+        self.assertEqual(code, 0, err)
+        self.assertEqual(os.listdir(self.paths["status"]), [os.path.basename(target)])
+        with open(target) as fh:
+            doc = json.load(fh)
+        self.assertEqual(doc["session"], "My Project abcdef01")
+        self.assertEqual(doc["sessionId"], "abcdef01-2345")
+        self.assertIs(doc["unnamed"], True)
+        code, out, err = self.command("show", "--json")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out), doc)
+
+    def test_unnamed_status_uses_session_when_no_folder(self):
+        self.reg("Quick Fox", "abcdef01-2345", pid=300, extra={"nameSource": "derived", "cwd": None})
+        code, _, err = self.command("working-on", "Reviewing docs")
+        self.assertEqual(code, 0, err)
+        with open(os.path.join(self.paths["status"], "session-abcdef01.json")) as fh:
+            doc = json.load(fh)
+        self.assertEqual(doc["session"], "session abcdef01")
+        self.assertIs(doc["unnamed"], True)
+
+    def test_unnamed_helpers_keep_existing_refusal(self):
+        for name, entrypoint in (("wt-docs", "cli"), ("Quick Fox", "sdk-cli")):
+            with self.subTest(name=name, entrypoint=entrypoint):
+                self.reg(name, "abcdef01-2345", pid=300,
+                         extra={"nameSource": "derived", "entrypoint": entrypoint})
+                for code, _, err in (self.command("working-on", "Reviewing docs"),
+                                     self.write_status({"working_on": "Reviewing docs"})):
+                    self.assertEqual(code, 3, err)
+                    self.assertIn("helper sessions don't write status; the session that started you does", err)
+                self.assertEqual(os.listdir(self.paths["status"]), [])
+
+    def test_unnamed_rename_keeps_items_and_ids(self):
+        sid = "abcdef01-2345"
+        extra = {"nameSource": "derived", "cwd": "/Users/alex/docs"}
+        automatic = os.path.join(self.paths["status"], "docs-abcdef01.json")
+        renamed = os.path.join(self.paths["status"], "release-docs.json")
+        for writer in ("status", "write-status"):
+            with self.subTest(writer=writer):
+                self.reg("Quick Fox", sid, pid=300, extra=extra)
+                code, _, err = self.command("question", "add", "Which form?")
+                self.assertEqual(code, 0, err)
+                self.assertEqual(self.command("todo", "add", "Send form", "--due", "2026-12-10")[0], 0)
+                with open(automatic) as fh:
+                    before = json.load(fh)
+                self.assertIs(before["unnamed"], True)
+                self.reg("Release Docs", sid, pid=300, extra={**extra, "nameSource": "user"})
+                if writer == "status":
+                    code, _, err = self.command("working-on", "Reviewing docs")
+                else:
+                    code, _, err = self.write_status({"working_on": "Reviewing docs", "questions": ["Which form?"],
+                        "upcoming": [{"what": "Send form", "due": "2026-12-10", "kind": "todo", "yours": True}]})
+                self.assertEqual(code, 0, err)
+                self.assertFalse(os.path.exists(automatic))
+                with open(renamed) as fh:
+                    after = json.load(fh)
+                self.assertEqual(after["session"], "Release Docs")
+                self.assertEqual(after["sessionId"], sid)
+                self.assertNotIn("unnamed", after)
+                self.assertEqual(after["questions"], before["questions"])
+                self.assertEqual(after["upcoming"], before["upcoming"])
+                os.unlink(renamed)
+
+    def test_unnamed_sessions_in_one_folder_have_distinct_files(self):
+        for sid in ("abcdef01-2345", "fedcba98-7654"):
+            self.reg("Quick Fox", sid, pid=300, extra={"nameSource": "derived", "cwd": "/Users/alex/docs"})
+            code, _, err = self.write_status({"working_on": "Reviewing docs"})
+            self.assertEqual(code, 0, err)
+        self.assertEqual(sorted(os.listdir(self.paths["status"])), ["docs-abcdef01.json", "docs-fedcba98.json"])
+
     def test_commands_and_legacy_readers(self):
         due = (datetime.now().astimezone().date() + timedelta(days=3)).isoformat()
         self.assertEqual(self.command("todo", "add", "Send form", "--due", due)[0], 0)

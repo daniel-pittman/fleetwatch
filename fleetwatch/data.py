@@ -391,7 +391,7 @@ def build_records(paths, now, warnings, ppids=None, failed=None):
         for r in matches:
             r["status"] = sf
             r["activity"].append(to_epoch(sf.get("updated")))
-            if r["name"] != name and r.get("name_since"):
+            if sf.get("unnamed") is not True and r["name"] != name and r.get("name_since"):
                 r["renamed_from"] = (name, r["name_since"])
 
     records = []
@@ -571,6 +571,7 @@ def make_row(r, now):
         "busy_helpers": len(busy_kids), "quiet": quiet,
         "updated": upd if upd is not None else r["last"],
         "renamed_from": renamed_from(r, now),
+        "unnamed": sf.get("unnamed") is True,
         "working_on": clean(sf["working_on"]) if sf.get("working_on") else "",
         "tasks": [],
         "for_you": bool(stuck is not None or helper_stuck or qs),
@@ -656,6 +657,7 @@ def gone_row(r, name, now):
         "name": name, "persona": clean(sf["persona"]) if sf.get("persona") else None,
         "stuck": None, "helper_stuck": [], "qs": [], "q_helpers": [], "working": False, "busy_helpers": 0,
         "quiet": None, "updated": upd if upd is not None else r.get("last"), "renamed_from": None,
+        "unnamed": sf.get("unnamed") is True,
         "working_on": "", "tasks": [], "for_you": False, "gone": True,
     }
 
