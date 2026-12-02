@@ -536,16 +536,23 @@ A lookup GitHub refused is its own row (`watch error: lookup failed (HTTP 403)`)
 
 ## The lessons bulletin
 
-Sessions that learn something the whole fleet should know write it to one shared Markdown file, the bulletin, and one session sends a single pointer per batch instead of every session relaying every lesson. The file has dated sections, newest first, grouped by area:
+Sessions that learn something the whole fleet should know write it to one shared Markdown file, the bulletin, and one session sends a single pointer per batch instead of every session relaying every lesson.
+
+**Format.** Title and intro lines above the first dated section are left untouched. Dated sections run newest first (`## YYYY-MM-DD`), each holding area headings (`**Area**` on its own line) and one lesson per line (`- lesson (credit)`):
 
 ```markdown
+# Lessons bulletin
+
 ## 2026-11-30
 
 **Everyone**
 - **Build every status write from the current file.** A write replaces the whole file. (Docs Site)
 
-**Slack**
+**Chat**
 - **Post a short headline, detail in its thread.** (Support Bot)
+
+**Reviews**
+- **Check the diff against the base branch.** (Release Helper)
 ```
 
 ```sh
@@ -554,9 +561,11 @@ fleetwatch bulletin pending      # the lines no pointer has covered yet; exit 10
 fleetwatch bulletin sent         # after sending the pointer: records what `pending` listed
 ```
 
-`add` appends one line under today's date and the area, creating either when missing, and changes no other byte. It reuses the file's own spelling of an area (`--area slack` writes under `**Slack**`), puts a new Everyone area first, never writes the same line twice, and credits the calling session unless `--by` names another. Writers take a lock, so sessions adding at once never drop a line. `pending` lists every line no pointer has covered, including lines added by hand, grouped as in the file (`--json` for scripts), and exits 0 when there is nothing new. `sent` records only what that listing showed, so a line added between the two stays pending. With no pointer recorded yet, `pending` shows the newest dated section.
+`add` appends one line under today's date and the area, creating either when missing, and changes no other byte. It reuses the file's own spelling of an area (`--area chat` writes under `**Chat**`), puts a new Everyone area first, never writes the same line twice, and credits the calling session unless `--by` names another. Writers take a lock, so sessions adding at once never drop a line. `pending` lists every line no pointer has covered, including lines added by hand, grouped as in the file (`--json` for scripts), and exits 0 when there is nothing new. `sent` records only what that listing saw, so a line added between the two stays pending.
 
-The file is `--file`, else `FLEETWATCH_BULLETIN`, else `~/.claude/methodology/fleet_lessons.md`. The pointer record is one small file per bulletin in fleetwatch's config folder.
+**First-listing rule.** With no pointer recorded yet, `pending` shows only the newest dated section (so older history is not re-announced), and `sent` then records every line in the file.
+
+**Where the file is.** In order: `--file`, `FLEETWATCH_BULLETIN`, `[bulletin] file` in `settings.toml` (a relative path is relative to the config folder; `~` expands), else `<data dir>/bulletin.md` (`[paths] data_dir` when set, else `$XDG_DATA_HOME/fleetwatch` or `~/.local/share/fleetwatch`). A broken `settings.toml` falls through to the default. The pointer record (`bulletin-<tag>.json`) and lock (`bulletin-<tag>.lock`) live in fleetwatch's config folder, keyed on the bulletin's real path.
 
 ## Session memory and search
 

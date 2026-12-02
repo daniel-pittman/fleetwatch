@@ -395,5 +395,85 @@ class EntryPoint(unittest.TestCase):
                 self.assertEqual(list(untouched.rglob("*")), [])
 
 
+class FilePrecedence(unittest.TestCase):
+    """Four-step file resolution: --file > FLEETWATCH_BULLETIN > [bulletin] file > <data dir>/bulletin.md."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.home = self.root / "home"
+        self.cfg = self.root / "cfg"
+        self.xdg_data = self.root / "xdg-data"
+        for d in (self.home, self.cfg, self.xdg_data):
+            d.mkdir()
+        self.env = {
+            "HOME": str(self.home),
+            "FLEETWATCH_CONFIG_DIR": str(self.cfg),
+            "XDG_DATA_HOME": str(self.xdg_data),
+        }
+
+    def _write_settings(self, text):
+        (self.cfg / "settings.toml").write_text(text, encoding="utf-8")
+
+    def _same(self, a, b):
+        self.assertEqual(os.path.realpath(a), os.path.realpath(b))
+
+    def test_default_file_constant_and_old_path_are_gone(self):
+        self.assertFalse(hasattr(bulletin, "DEFAULT_FILE"))
+        help_text = bulletin.build_parser().format_help()
+        self.assertNotIn("fleet_lessons.md", help_text)
+        self.assertNotIn("methodology", help_text)
+
+    def test_step4_default_uses_settings_data_dir(self):
+        with mock.patch.dict(os.environ, self.env, clear=False):
+            os.environ.pop("FLEETWATCH_BULLETIN", None)
+            self._same(bulletin.default_file(), self.xdg_data / "fleetwatch" / "bulletin.md")
+
+    def test_step4_paths_data_dir_overrides_xdg_data_home(self):
+        self._write_settings('[paths]\ndata_dir = "~/custom-data"\n')
+        with mock.patch.dict(os.environ, self.env, clear=False):
+            os.environ.pop("FLEETWATCH_BULLETIN", None)
+            self._same(bulletin.default_file(), self.home / "custom-data" / "bulletin.md")
+
+    def test_step3_bulletin_file_beats_paths_data_dir_and_expands_tilde(self):
+        self._write_settings('[paths]\ndata_dir = "~/custom-data"\n[bulletin]\nfile = "~/notes/team.md"\n')
+        with mock.patch.dict(os.environ, self.env, clear=False):
+            os.environ.pop("FLEETWATCH_BULLETIN", None)
+            self._same(bulletin.default_file(), self.home / "notes" / "team.md")
+
+    def test_step3_relative_bulletin_file_is_relative_to_config_folder(self):
+        self._write_settings('[bulletin]\nfile = "sub/team-bulletin.md"\n')
+        with mock.patch.dict(os.environ, self.env, clear=False):
+            os.environ.pop("FLEETWATCH_BULLETIN", None)
+            self._same(bulletin.default_file(), self.cfg / "sub" / "team-bulletin.md")
+
+    def test_step2_env_beats_settings_bulletin_file(self):
+        self._write_settings('[bulletin]\nfile = "from-settings.md"\n')
+        env_path = self.root / "from-env.md"
+        with mock.patch.dict(os.environ, dict(self.env, FLEETWATCH_BULLETIN=str(env_path)), clear=False):
+            self._same(bulletin.default_file(), env_path)
+
+    def test_step1_flag_beats_env_and_settings(self):
+        self._write_settings('[bulletin]\nfile = "from-settings.md"\n')
+        env_file = self.root / "from-env.md"
+        flag_file = self.root / "from-flag.md"
+        env_file.write_text(SAMPLE, encoding="utf-8")
+        flag_file.write_text(SAMPLE, encoding="utf-8")
+        with mock.patch.dict(os.environ, dict(self.env, FLEETWATCH_BULLETIN=str(env_file)), clear=False):
+            out, err = io.StringIO(), io.StringIO()
+            code = bulletin.run(["--file", str(flag_file), "add", "--area", "Chat", "Flag wins.", "--by", "S"],
+                                out, err, today=TODAY, state_dir=str(self.cfg))
+            self.assertEqual(code, 0, err.getvalue())
+        self.assertIn("- Flag wins. (S)", flag_file.read_text(encoding="utf-8"))
+        self.assertNotIn("Flag wins.", env_file.read_text(encoding="utf-8"))
+
+    def test_broken_settings_file_falls_through_to_default(self):
+        self._write_settings("[bulletin\nfile = 'broken\n")
+        with mock.patch.dict(os.environ, self.env, clear=False):
+            os.environ.pop("FLEETWATCH_BULLETIN", None)
+            self._same(bulletin.default_file(), self.xdg_data / "fleetwatch" / "bulletin.md")
+
+
 if __name__ == "__main__":
     unittest.main()

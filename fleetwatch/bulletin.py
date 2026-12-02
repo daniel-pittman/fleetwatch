@@ -25,7 +25,6 @@ from datetime import datetime
 from . import data, settings
 from .config import atomic_write
 
-DEFAULT_FILE = os.path.join("~", ".claude", "methodology", "fleet_lessons.md")
 DATE_HEADER = re.compile(r"^## (\d{4}-\d{2}-\d{2})\s*$")
 ANY_HEADER = re.compile(r"^#{1,2} ")
 AREA_HEADER = re.compile(r"^\*\*([^*]+)\*\*\s*$")
@@ -41,7 +40,23 @@ class BulletinError(Exception):
 
 
 def default_file():
-    return _resolve(os.environ.get("FLEETWATCH_BULLETIN") or DEFAULT_FILE)
+    """Bulletin path when --file is omitted: FLEETWATCH_BULLETIN, else [bulletin] file in
+    settings.toml (relative to the config folder, ~ expands), else <data dir>/bulletin.md."""
+    env = os.environ.get("FLEETWATCH_BULLETIN")
+    if env:
+        return _resolve(env)
+    raw = settings.load()
+    table = raw.get("bulletin")
+    configured = table.get("file") if isinstance(table, dict) else None
+    if isinstance(configured, str) and configured.strip():
+        path = os.path.expanduser(configured.strip())
+        if not os.path.isabs(path):
+            path = os.path.join(settings.config_dir(), path)
+        return _resolve(path)
+    paths = raw.get("paths")
+    ddir = paths.get("data_dir") if isinstance(paths, dict) else None
+    base = os.path.expanduser(ddir.strip()) if isinstance(ddir, str) and ddir.strip() else settings.data_dir()
+    return _resolve(os.path.join(base, "bulletin.md"))
 
 
 def _resolve(path):
@@ -102,7 +117,7 @@ def _bullet(lesson, by):
 
 def _check_area(area):
     if not isinstance(area, str) or not area.strip() or "*" in area or UNSAFE.search(area):
-        raise BulletinError("an area is one line of plain words, such as Everyone or Slack")
+        raise BulletinError("an area is one line of plain words, such as Everyone, Chat or Reviews")
     return " ".join(area.split())
 
 
@@ -301,17 +316,24 @@ def build_parser():
     p = argparse.ArgumentParser(
         prog="fleetwatch bulletin",
         description="The fleet lessons bulletin: add a lesson under today's date, list what no pointer has "
-                    "covered yet, and record that a pointer went out. The file is --file, else "
-                    "FLEETWATCH_BULLETIN, else %s." % DEFAULT_FILE)
+                    "covered yet, and record that a pointer went out. File order: --file, "
+                    "FLEETWATCH_BULLETIN, [bulletin] file in settings.toml (relative to the config folder), "
+                    "else <data dir>/bulletin.md.")
     p.add_argument("--file", help="the bulletin to read and write")
     sub = p.add_subparsers(dest="verb", required=True)
     a = sub.add_parser("add", help="append one lesson under today's date and an area")
-    a.add_argument("--area", required=True, help="the area heading, such as Everyone, Slack or Personas")
+    a.add_argument("--area", required=True, help="the area heading, such as Everyone, Chat or Reviews")
     a.add_argument("--by", help="the session credited (default: the calling session's name)")
     a.add_argument("lesson", help="the lesson, one line")
-    pe = sub.add_parser("pending", help="list lessons no pointer has covered; exit 10 when there are some")
+    pe = sub.add_parser(
+        "pending",
+        help="list lessons no pointer has covered (exit 10 when any); with no pointer yet, shows only the "
+             "newest dated section and `sent` then records every line")
     pe.add_argument("--json", action="store_true")
-    sub.add_parser("sent", help="record that the pointer for the last `pending` listing went out")
+    sub.add_parser(
+        "sent",
+        help="record that the pointer for the last `pending` listing went out (records every line in the "
+             "file after the first `pending`)")
     return p
 
 
