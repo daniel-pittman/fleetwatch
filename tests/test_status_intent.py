@@ -512,6 +512,56 @@ class StatusIntent(Tree):
         with open(alpha, "rb") as fh:
             self.assertEqual(fh.read(), stopped)
 
+    def test_carried_ids_and_session_id_print_clean(self):
+        """The stopped file was written by another session: its ids reach the screen only cleaned."""
+        hostile = "cc\x1b[2J\u2028\u202e" + "x" * 80
+        for via in ("status", "write-status"):
+            with self.subTest(via=via):
+                self.setUp()
+                alpha, _ = self.rename_beta_onto_stopped_alpha()
+                with open(alpha) as fh:
+                    doc = json.load(fh)
+                doc["sessionId"] = "sid-\x1b]0;evil\x07\u2029" + "y" * 80
+                doc["upcoming"][0]["id"] = hostile
+                doc["questions"][0]["id"] = hostile + "q"
+                doc["watches"][0]["repo"] = "example-org/\x1b[31mwidget\u2028"
+                with open(alpha, "w") as fh:
+                    json.dump(doc, fh)
+                if via == "status":
+                    code, out, err = self.command("working-on", "renamed")
+                else:
+                    code, out, err = self.write_status({
+                        "working_on": "renamed", "questions": [{"q": "Mine?", "id": "aaaa0002"}],
+                        "upcoming": [{"id": "aaaa0001", "what": "My task", "due": "2026-12-10", "kind": "todo",
+                                      "yours": True}]})
+                self.assertEqual(code, 0, err)
+                for bad in ("\x1b", "\x07", "\u2028", "\u2029", "\u202e"):
+                    self.assertNotIn(bad, out)
+                lines = out.splitlines()
+                self.assertEqual(len(lines), len(out.split("\n")) - 1, repr(out))
+                moved = [ln for ln in lines if ln.startswith("moved the stopped session ")]
+                carried = [ln for ln in lines if ln.startswith("carried from session ")]
+                self.assertEqual((len(moved), len(carried)), (1, 1), lines)
+                self.assertIn("1 upcoming item (cc[2J", carried[0])
+                self.assertIn("1 question (cc[2J", carried[0])
+                self.assertIn("1 watch (pr_stale example-org/[31mwidget)", carried[0])
+                self.assertNotIn("x" * 41, out)
+                self.assertNotIn("y" * 41, out)
+                with open(alpha) as fh:
+                    self.assertIn(hostile, [x["id"] for x in json.load(fh)["upcoming"]])
+                if via == "status":
+                    # The carried items now live in the caller's file; later output about them is clean too.
+                    code, _, err = self.command("todo", "done", "nothing like it")
+                    self.assertEqual(code, 2)
+                    for bad in ("\x1b", "\u2028", "\u202e"):
+                        self.assertNotIn(bad, err)
+                    for argv in (("show",), ("todo", "done", "Overdue form"), ("question", "answer", "Which form")):
+                        code, out, err = self.command(*argv)
+                        self.assertEqual(code, 0, (argv, err))
+                        self.assertIn("cc[2J", out, argv)
+                        for bad in ("\x1b", "\u2028", "\u202e"):
+                            self.assertNotIn(bad, out, argv)
+
     def test_rename_carry_dry_run_moves_nothing(self):
         alpha, stopped = self.rename_beta_onto_stopped_alpha()
         mine = self.doc()

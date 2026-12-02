@@ -8,6 +8,7 @@ import os
 import re
 import sys
 import time
+import unicodedata
 from datetime import datetime, timedelta
 import uuid
 
@@ -332,6 +333,15 @@ def carry(stopped, doc):
     return carried
 
 
+def shown(value, limit=40):
+    """A value from a status file, which another session may have written, safe on one terminal line:
+    data.clean() drops C0 and C1 controls (escape sequences included), and this also drops line and
+    paragraph separators and format characters (bidirectional overrides), then caps the length
+    (None keeps it whole, for item text)."""
+    text = "".join(c for c in data.clean(value) if unicodedata.category(c) not in ("Zl", "Zp", "Cf"))
+    return text if limit is None else text[:limit]
+
+
 def carried_note(old_sid, carried):
     """One line naming what carry() moved from a stopped session, or None when it moved nothing."""
     parts = []
@@ -341,11 +351,11 @@ def carried_note(old_sid, carried):
         if not entries:
             continue
         if field == "watches":
-            names = ["%s %s" % (data.clean(str(w.get("kind"))), data.clean(str(w.get("repo")))) for w in entries]
+            names = ["%s %s" % (shown(w.get("kind")), shown(w.get("repo"), 140)) for w in entries]
         else:
-            names = [str(x.get("id")) if isinstance(x, dict) and x.get("id") else "(no id)" for x in entries]
+            names = [shown(x.get("id")) if isinstance(x, dict) and x.get("id") else "(no id)" for x in entries]
         parts.append("%s (%s)" % (data.plural(len(entries), one, many), ", ".join(names)))
-    return "carried from session %s: %s" % (old_sid, ", ".join(parts)) if parts else None
+    return "carried from session %s: %s" % (shown(old_sid), ", ".join(parts)) if parts else None
 
 
 def set_aside(folder, aside):
@@ -622,18 +632,19 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
             target, _ = write_document(paths["status"], doc)
         print("wrote %s" % target, file=out)
         for old_sid, path, items in parked:
-            print("moved the stopped session %s's status file aside to %s" % (old_sid, path), file=out)
+            print("moved the stopped session %s's status file aside to %s" % (shown(old_sid), shown(path, 500)),
+                  file=out)
             note = carried_note(old_sid, items)
             if note:
                 print(note, file=out)
         if taken:
-            print("took over status file from session %s (no longer running)" % taken[0], file=out)
+            print("took over status file from session %s (no longer running)" % shown(taken[0]), file=out)
         for item in removed:
-            print("fleetwatch write-status: removed %s: %s" % (item.get("id", "(no id)"),
-                                                              item_label(item)), file=err)
+            print("fleetwatch write-status: removed %s: %s" % (shown(item.get("id", "(no id)")),
+                                                              shown(item_label(item), None)), file=err)
         for ident, question in removed_q:
             print("fleetwatch write-status: removed question %s: %s" %
-                  (ident, data.clean(question)), file=err)
+                  (shown(ident), shown(question, None)), file=err)
         print("fleetwatch write-status: note: use fleetwatch status for single changes", file=err)
         if dropped:
             print("fleetwatch write-status: note: this write drops the %s the last status declared; send "
