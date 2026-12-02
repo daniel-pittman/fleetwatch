@@ -369,6 +369,26 @@ class PersonaTests(unittest.TestCase):
         self.assertIn("baseline unreadable", output)
         self.assertEqual("broken", base.read_text())
 
+    def test_unreadable_baseline_deletes_stale_pending(self):
+        self.assertEqual(10, self.call("check", "daily")[0])
+        self.assertEqual(0, self.call("commit", "daily")[0])
+        self.set_case(lines=[{"id": "item", "key": "b", "summary": "changed"}])
+        self.assertEqual(10, self.call("check", "daily")[0])
+        folder = self.state / "fleetwatch" / "persona" / "daily"
+        pending = folder / "one.pending.json"
+        baseline = folder / "one.baseline.json"
+        self.assertTrue(pending.exists())
+        baseline.write_bytes(b"broken")
+        code, output, _ = self.call("check", "daily")
+        self.assertEqual(2, code)
+        self.assertIn("FAIL one (baseline unreadable", output)
+        self.assertFalse(pending.exists())
+        code, output, _ = self.call("commit", "daily")
+        self.assertEqual(2, code)
+        self.assertIn("KEPT one", output)
+        self.assertIn("FAIL commit (nothing pending)", output)
+        self.assertEqual(b"broken", baseline.read_bytes())
+
     def test_lock_and_modes(self):
         self.call("check", "daily")
         folder = self.state / "fleetwatch" / "persona" / "daily"

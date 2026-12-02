@@ -381,7 +381,6 @@ def cmd_check(cfg, out):
     with _locked(folder):
         baselines = {}
         failures = []
-        read_failures = set()
         for mod in cfg["modules"]:
             path = _state_path(folder, mod, "baseline")
             try:
@@ -405,12 +404,10 @@ def cmd_check(cfg, out):
                         results[ident] = futures[ident].result()
                     except (PersonaError, OSError) as exc:
                         failures.append((ident, str(exc)))
-                        read_failures.add(ident)
         for ident, reason in failures:
-            if ident in read_failures:
-                path = _state_path(folder, {"id": ident}, "pending")
-                if os.path.exists(path):
-                    os.unlink(path)
+            path = _state_path(folder, {"id": ident}, "pending")
+            if os.path.exists(path):
+                os.unlink(path)
         changes = []
         for mod in cfg["modules"]:
             ident = mod["id"]
