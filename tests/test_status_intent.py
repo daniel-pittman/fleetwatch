@@ -390,7 +390,7 @@ class StatusIntent(Tree):
             now = json.load(fh)
         self.assertEqual(now["sessionId"], "sid-9")
         self.assertEqual(now["session"], "Bar")
-        self.assertEqual(now["questions"], mine["questions"])
+        self.assertEqual(now["questions"], mine["questions"] + [{"q": "Theirs?", "id": "0badf00d"}])
         self.assertEqual(now["upcoming"], mine["upcoming"])
         self.assertFalse(os.path.exists(self.target))
         with open(parked, "rb") as fh:
@@ -429,8 +429,97 @@ class StatusIntent(Tree):
                                             "upcoming": [{"what": "Keep task", "due": "2026-12-10",
                                                           "kind": "todo", "yours": True}]}, "--dry-run")
         self.assertEqual(code, 0, err)
-        self.assertEqual(json.loads(out)["questions"], mine["questions"])
+        self.assertEqual(json.loads(out)["questions"], mine["questions"] + [{"q": "Theirs?", "id": "0badf00d"}])
         with open(bar, "rb") as fh:
+            self.assertEqual(fh.read(), stopped)
+        self.assertEqual(self.doc(), mine)
+        self.assertFalse(os.path.exists(os.path.join(self.paths["status"], prune.PRUNED)))
+
+    STOPPED_ALPHA = {
+        "session": "Alpha", "sessionId": "sid-2", "updated": "2026-11-01T09:00:00+00:00", "working_on": "alpha work",
+        "upcoming": [{"id": "cccc3333", "what": "Overdue form", "due": "2026-11-20", "kind": "deadline", "yours": True},
+                     {"id": "eeee5555", "what": "Finished", "due": "2026-11-21", "kind": "todo", "yours": True,
+                      "done": True},
+                     {"id": "aaaa0001", "what": "Same id as mine", "due": "2026-11-22", "kind": "todo",
+                      "yours": False}],
+        "questions": [{"id": "dddd4444", "q": "Which form?"}],
+        "watches": [{"kind": "pr_stale", "repo": "example-org/widget", "days": 2},
+                    {"kind": "pr_checks_failed", "repo": "example-org/mine"}]}
+
+    def rename_beta_onto_stopped_alpha(self):
+        """sid-9 owns beta.json, then is renamed Alpha; alpha.json is stopped sid-2's, with open items."""
+        self.reg("Beta", "sid-9", pid=300)
+        self.target = os.path.join(self.paths["status"], "beta.json")
+        code, _, err = self.write_status({
+            "working_on": "beta work", "questions": [{"q": "Mine?", "id": "aaaa0002"}],
+            "upcoming": [{"id": "aaaa0001", "what": "My task", "due": "2026-12-10", "kind": "todo", "yours": True}],
+            "watches": [{"kind": "pr_checks_failed", "repo": "Example-Org/Mine"}]})
+        self.assertEqual(code, 0, err)
+        alpha = os.path.join(self.paths["status"], "alpha.json")
+        with open(alpha, "w") as fh:
+            json.dump(self.STOPPED_ALPHA, fh)
+        with open(alpha, "rb") as fh:
+            stopped = fh.read()
+        self.reg("Alpha", "sid-9", pid=300)
+        return alpha, stopped
+
+    def assert_carried(self, alpha, stopped, out):
+        with open(alpha) as fh:
+            now = json.load(fh)
+        self.assertEqual((now["session"], now["sessionId"]), ("Alpha", "sid-9"))
+        self.assertEqual([x["id"] for x in now["upcoming"]], ["aaaa0001", "cccc3333"])
+        self.assertEqual(now["upcoming"][0]["what"], "My task")
+        self.assertEqual(now["upcoming"][1], self.STOPPED_ALPHA["upcoming"][0])
+        self.assertEqual(now["questions"], [{"q": "Mine?", "id": "aaaa0002"}, {"id": "dddd4444", "q": "Which form?"}])
+        self.assertEqual(now["watches"], [{"kind": "pr_checks_failed", "repo": "Example-Org/Mine"},
+                                          {"kind": "pr_stale", "repo": "example-org/widget", "days": 2}])
+        self.assertFalse(os.path.exists(self.target))
+        parked = os.path.join(self.paths["status"], prune.PRUNED, "alpha.json")
+        with open(parked, "rb") as fh:
+            self.assertEqual(fh.read(), stopped)
+        self.assertIn("moved the stopped session sid-2's status file aside to %s" % parked, out)
+        self.assertIn("carried from session sid-2: 1 upcoming item (cccc3333), 1 question (dddd4444), "
+                      "1 watch (pr_stale example-org/widget)", out)
+
+    def test_rename_onto_stopped_name_carries_open_items_via_status(self):
+        alpha, stopped = self.rename_beta_onto_stopped_alpha()
+        code, out, err = self.command("working-on", "renamed")
+        self.assertEqual(code, 0, err)
+        self.assert_carried(alpha, stopped, out)
+
+    def test_rename_onto_stopped_name_carries_open_items_via_write_status(self):
+        alpha, stopped = self.rename_beta_onto_stopped_alpha()
+        code, out, err = self.write_status({"working_on": "renamed", "questions": [{"q": "Mine?", "id": "aaaa0002"}],
+                                            "upcoming": [{"id": "aaaa0001", "what": "My task", "due": "2026-12-10",
+                                                          "kind": "todo", "yours": True}],
+                                            "watches": [{"kind": "pr_checks_failed", "repo": "Example-Org/Mine"}]})
+        self.assertEqual(code, 0, err)
+        self.assert_carried(alpha, stopped, out)
+        self.assertNotIn("removed", err)
+        self.assertNotIn("drops", err)
+
+    def test_carried_items_survive_and_the_parked_copy_restores(self):
+        alpha, stopped = self.rename_beta_onto_stopped_alpha()
+        self.assertEqual(self.command("working-on", "renamed")[0], 0)
+        self.reg("Gamma", "sid-9", pid=300)
+        code, _, err = self.command("working-on", "renamed again")
+        self.assertEqual(code, 0, err)
+        with open(os.path.join(self.paths["status"], "gamma.json")) as fh:
+            self.assertIn("cccc3333", [x["id"] for x in json.load(fh)["upcoming"]])
+        self.assertFalse(os.path.exists(alpha))
+        msg, ok = prune.restore_named(self.paths["status"], "Alpha")
+        self.assertTrue(ok, msg)
+        with open(alpha, "rb") as fh:
+            self.assertEqual(fh.read(), stopped)
+
+    def test_rename_carry_dry_run_moves_nothing(self):
+        alpha, stopped = self.rename_beta_onto_stopped_alpha()
+        mine = self.doc()
+        code, out, err = self.write_status({"working_on": "renamed", "upcoming": mine["upcoming"]}, "--dry-run")
+        self.assertEqual(code, 0, err)
+        self.assertEqual([x["id"] for x in json.loads(out)["upcoming"]], ["aaaa0001", "cccc3333"])
+        self.assertEqual([x["id"] for x in json.loads(out)["questions"]], ["dddd4444"])
+        with open(alpha, "rb") as fh:
             self.assertEqual(fh.read(), stopped)
         self.assertEqual(self.doc(), mine)
         self.assertFalse(os.path.exists(os.path.join(self.paths["status"], prune.PRUNED)))

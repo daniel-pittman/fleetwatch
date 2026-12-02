@@ -175,8 +175,11 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
             parked = write_status.set_aside(paths["status"], aside)
             write_status.write_document(paths["status"], doc)
         print(message, file=out)
-        for old_sid, path in parked:
+        for old_sid, path, items in parked:
             print("moved the stopped session %s's status file aside to %s" % (old_sid, path), file=out)
+            note = write_status.carried_note(old_sid, items)
+            if note:
+                print(note, file=out)
         if taken:
             print("took over status file from session %s (no longer running)" % taken[0], file=out)
         return 0

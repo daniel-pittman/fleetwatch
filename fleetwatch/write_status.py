@@ -255,9 +255,11 @@ def current(folder, name, sid, sessions_dir=None, taken=None, aside=None):
     """The caller's status document: the file at its name, else a file holding its sessionId.
 
     When the name's file belongs to a stopped session and the caller already has a file of its
-    own (a /rename onto that name), the caller's own document wins and the stopped file's path
-    goes on `aside`; the caller must move it with set_aside() before writing, or the write
-    overwrites it. Without a file of its own, the caller takes over the stopped file (`taken`).
+    own (a /rename onto that name), the caller's own document wins, with the stopped file's open
+    upcoming items, questions and watches carried into it (carry()), and (sessionId, path,
+    carried) goes on `aside`; the caller must move the file with set_aside() before writing, or
+    the write overwrites it. Without a file of its own, the caller takes over the stopped file
+    (`taken`).
     """
     target = os.path.join(folder, slug(name) + ".json")
     try:
@@ -268,7 +270,8 @@ def current(folder, name, sid, sessions_dir=None, taken=None, aside=None):
                 raise StatusError("status file belongs to another live session; /rename one of the two sessions", 2)
             own = _own_file(folder, sid)
             if own is not None and aside is not None:
-                aside.append((old_sid, target))
+                carried = carry(doc, own)
+                aside.append((old_sid, target, carried))
                 return own
             if taken is not None:
                 taken.append(old_sid)
@@ -282,9 +285,72 @@ def current(folder, name, sid, sessions_dir=None, taken=None, aside=None):
     return {} if own is None else own
 
 
+def _watch_ident(w):
+    return (w.get("kind"), w.get("repo").lower() if isinstance(w.get("repo"), str) else w.get("repo"))
+
+
+def carry(stopped, doc):
+    """Append the stopped document's open upcoming items, questions and watches to doc, in place.
+
+    Items keep their ids; one whose id (or, with no id, whose text) doc already holds is skipped, as
+    is a done item, a watch doc already declares, and any watch past watches.MAX_WATCHES. Returns
+    {field: [carried entries]} for the fields that gained any."""
+    carried = {}
+
+    def present(entries, entry, text_key):
+        if isinstance(entry, dict) and entry.get("id"):
+            return any(isinstance(x, dict) and x.get("id") == entry["id"] for x in entries)
+        text = entry.get(text_key) if isinstance(entry, dict) else entry
+        return any((x.get(text_key) if isinstance(x, dict) else x) == text for x in entries)
+
+    for field, text_key in (("upcoming", "what"), ("questions", "q")):
+        theirs = stopped.get(field)
+        if not isinstance(theirs, list):
+            continue
+        mine = doc.get(field) if isinstance(doc.get(field), list) else []
+        for entry in theirs:
+            if field == "upcoming" and (not isinstance(entry, dict) or entry.get("done")):
+                continue
+            if not isinstance(entry, (dict, str)) or present(mine, entry, text_key):
+                continue
+            mine.append(entry)
+            carried.setdefault(field, []).append(entry)
+        if field in carried:
+            doc[field] = mine
+    theirs = stopped.get("watches")
+    if isinstance(theirs, list):
+        mine = doc.get("watches") if isinstance(doc.get("watches"), list) else []
+        seen = {_watch_ident(w) for w in mine if isinstance(w, dict)}
+        for w in theirs:
+            if not isinstance(w, dict) or _watch_ident(w) in seen or len(mine) >= watches.MAX_WATCHES:
+                continue
+            seen.add(_watch_ident(w))
+            mine.append(w)
+            carried.setdefault("watches", []).append(w)
+        if "watches" in carried:
+            doc["watches"] = mine
+    return carried
+
+
+def carried_note(old_sid, carried):
+    """One line naming what carry() moved from a stopped session, or None when it moved nothing."""
+    parts = []
+    for field, one, many in (("upcoming", "upcoming item", "upcoming items"), ("questions", "question", "questions"),
+                             ("watches", "watch", "watches")):
+        entries = carried.get(field)
+        if not entries:
+            continue
+        if field == "watches":
+            names = ["%s %s" % (data.clean(str(w.get("kind"))), data.clean(str(w.get("repo")))) for w in entries]
+        else:
+            names = [str(x.get("id")) if isinstance(x, dict) and x.get("id") else "(no id)" for x in entries]
+        parts.append("%s (%s)" % (data.plural(len(entries), one, many), ", ".join(names)))
+    return "carried from session %s: %s" % (old_sid, ", ".join(parts)) if parts else None
+
+
 def set_aside(folder, aside):
-    """Park each stopped session's file from current() in .pruned/; returns (sessionId, new path) pairs."""
-    return [(old_sid, prune.park(folder, path, time.time())) for old_sid, path in aside]
+    """Park each stopped session's file from current() in .pruned/; returns (sessionId, new path, carried)."""
+    return [(old_sid, prune.park(folder, path, time.time()), carried) for old_sid, path, carried in aside]
 
 
 def ensure_ids(doc):
@@ -409,6 +475,15 @@ def carry_ids(old, doc):
     return doc
 
 
+def _holds(entries, entry):
+    """True when entries already hold this upcoming item, question or watch (by id, else by content)."""
+    if isinstance(entry, dict) and entry.get("id"):
+        return any(isinstance(x, dict) and x.get("id") == entry["id"] for x in entries)
+    if isinstance(entry, dict) and "kind" in entry and "repo" in entry and "what" not in entry:
+        return any(isinstance(x, dict) and _watch_ident(x) == _watch_ident(entry) for x in entries)
+    return entry in entries
+
+
 def removed_questions(old, doc):
     """Questions absent from a full replacement, including duplicate legacy questions."""
     before = old.get("questions", []) if isinstance(old, dict) else []
@@ -522,10 +597,20 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
             else:
                 doc.pop("unnamed", None)
             carry_ids(old, doc)
+            # A rename onto a stopped session's name carries that session's open items: they are
+            # already in `old` (current() merged them), and go into this write whatever its payload
+            # holds, since the caller has never seen them. A watch the payload omits is still noted.
+            carried = {}
+            for _sid, _path, items in aside:
+                for field, entries in items.items():
+                    carried.setdefault(field, []).extend(entries)
+            dropped = max(0, dropped_watches(old, doc) - len(carried.get("watches", [])))
+            for field, entries in carried.items():
+                doc[field] = list(doc.get(field, [])) + [x for x in entries if not _holds(doc.get(field, []), x)]
             removed_q = removed_questions(old, doc)
             removed = guard_changes(old, doc, args.drop, args.change, now)
             doc["upcoming"] = [x for x in doc.get("upcoming", []) if not x.get("done")] if "upcoming" in doc else doc.get("upcoming", [])
-            if "upcoming" not in payload and not taken:
+            if "upcoming" not in payload and not taken and not carried.get("upcoming"):
                 doc.pop("upcoming", None)
             dropped_scope = "scope" not in doc and isinstance(old, dict) and bool(old.get("scope"))
             if not doc.get("scope"):
@@ -533,12 +618,14 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
             if args.dry_run:
                 print(json.dumps(doc, indent=1, ensure_ascii=False), file=out)
                 return 0
-            dropped = dropped_watches(old, doc)
             parked = set_aside(paths["status"], aside)
             target, _ = write_document(paths["status"], doc)
         print("wrote %s" % target, file=out)
-        for old_sid, path in parked:
+        for old_sid, path, items in parked:
             print("moved the stopped session %s's status file aside to %s" % (old_sid, path), file=out)
+            note = carried_note(old_sid, items)
+            if note:
+                print(note, file=out)
         if taken:
             print("took over status file from session %s (no longer running)" % taken[0], file=out)
         for item in removed:
