@@ -1,0 +1,561 @@
+"""Run person-registered persona modules and compare their committed snapshots."""
+import argparse
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import pwd
+import re
+import selectors
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import tomllib
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+
+from . import settings
+
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
+ITEM = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/#@+=-]{0,119}\Z")
+ENV_NAME = re.compile(r"[A-Z_][A-Z0-9_]{0,63}\Z")
+DIGEST = re.compile(r"[0-9a-f]{16}\Z")
+STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\Z")
+DEFAULT_PATH = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+REFUSED = {"PATH", "HOME", "USER", "LOGNAME", "SHELL", "IFS", "ENV", "BASH_ENV", "CDPATH"}
+PROCESSES = set()
+PROCESS_LOCK = threading.Lock()
+
+
+class PersonaError(Exception):
+    pass
+
+
+def clean(value):
+    """Make an untrusted field safe on one physical terminal line."""
+    s = str(value)
+    s = "".join(" " if (ord(c) < 32 or 127 <= ord(c) <= 159 or c in "\u2028\u2029\u200e\u200f\ufeff"
+                      or 0x202a <= ord(c) <= 0x202e or 0x2066 <= ord(c) <= 0x2069) else c for c in s)
+    return " ".join(s.split())
+
+
+def emit(out, verb, module, *fields):
+    print(" ".join([verb, clean(module)] + [clean(x) for x in fields])[:500].rstrip(), file=out)
+
+
+def fail(out, kind, message):
+    emit(out, "FAIL", kind, "(" + clean(message)[:120] + ")")
+    return 2
+
+
+def trust_problem(path, is_module=False):
+    """Return the first path trust problem, or None."""
+    try:
+        resolved = os.path.realpath(path)
+        if resolved != path:
+            return f"{path}: symbolic link or noncanonical path; use {resolved}"
+        st = os.lstat(path)
+        if not stat.S_ISREG(st.st_mode):
+            return f"{path}: not a regular file; use a regular file"
+        if st.st_uid not in (os.geteuid(), 0):
+            return f"{path}: wrong owner; use your own or root-owned file"
+        if st.st_mode & 0o022:
+            return f"{path}: group or world writable; remove write permission"
+        if is_module and not st.st_mode & stat.S_IXUSR:
+            return f"{path}: not executable by owner; add owner execute permission"
+        parent = os.path.dirname(path)
+        while True:
+            st = os.lstat(parent)
+            if not stat.S_ISDIR(st.st_mode):
+                return f"{parent}: not a directory; use a directory"
+            if st.st_uid not in (os.geteuid(), 0):
+                return f"{parent}: wrong owner; use your own or root-owned directory"
+            if st.st_mode & 0o022 and not (st.st_mode & stat.S_ISVTX and st.st_mode & stat.S_IWOTH):
+                return f"{parent}: group or world writable; remove write permission"
+            if parent == "/":
+                break
+            parent = os.path.dirname(parent)
+    except OSError as exc:
+        return f"{path}: {exc.strerror}; check the path"
+    return None
+
+
+def _timeout(value, what):
+    if type(value) is not int or not 1 <= value <= 600:
+        raise PersonaError(f"{what} must be an integer from 1 to 600")
+    return value
+
+
+def _strings(value, what, limit, size):
+    if not isinstance(value, list) or len(value) > limit or any(not isinstance(x, str) or len(x) > size or "\0" in x for x in value):
+        raise PersonaError(f"{what} must be a list of at most {limit} strings of at most {size} characters")
+    return value
+
+
+def load_config(name):
+    if not NAME.fullmatch(name):
+        raise PersonaError("invalid persona name")
+    path = os.path.join(settings.config_dir(), "persona", name + ".toml")
+    if not os.path.lexists(path):
+        raise PersonaError(f"no persona config at {path}")
+    problem = trust_problem(path)
+    if problem:
+        raise PersonaError("trust " + problem)
+    try:
+        with open(path, "rb") as fh:
+            content = fh.read(65537)
+        if len(content) > 65536:
+            raise PersonaError("config file exceeds 64 KiB")
+        raw = tomllib.loads(content.decode("utf-8"))
+    except (OSError, ValueError, UnicodeError, tomllib.TOMLDecodeError) as exc:
+        raise PersonaError(str(exc)) from None
+    if set(raw) - {"timeout_s", "path", "module"}:
+        raise PersonaError("unknown top-level key: " + ", ".join(sorted(set(raw) - {"timeout_s", "path", "module"})))
+    timeout = _timeout(raw.get("timeout_s", 60), "timeout_s")
+    paths = _strings(raw.get("path", DEFAULT_PATH), "path", 256, 4096)
+    if any(not x or not os.path.isabs(x) or "~" in x or "$" in x for x in paths):
+        raise PersonaError("path entries must be absolute literal directories")
+    modules = raw.get("module")
+    if not isinstance(modules, list) or not 1 <= len(modules) <= 32:
+        raise PersonaError("module must have 1 to 32 entries")
+    seen = set()
+    normalized = []
+    for mod in modules:
+        if not isinstance(mod, dict) or set(mod) - {"id", "path", "args", "timeout_s", "report_gone", "env_pass"}:
+            raise PersonaError("unknown module key or invalid module")
+        ident = mod.get("id")
+        if not isinstance(ident, str) or not NAME.fullmatch(ident) or ident in seen:
+            raise PersonaError("invalid or duplicate module id")
+        seen.add(ident)
+        target = mod.get("path")
+        if not isinstance(target, str) or "\0" in target or not os.path.isabs(target) or "~" in target or "$" in target:
+            raise PersonaError(f"{ident}: path must be absolute and literal")
+        args = _strings(mod.get("args", []), "args", 32, 1024)
+        env_pass = _strings(mod.get("env_pass", []), "env_pass", 256, 64)
+        for key in env_pass:
+            if not ENV_NAME.fullmatch(key) or key in REFUSED or key.startswith(("LD_", "DYLD_", "PYTHON", "FLEETWATCH_")):
+                raise PersonaError(f"{ident}: refused env_pass name {key}")
+        gone = mod.get("report_gone", True)
+        if type(gone) is not bool:
+            raise PersonaError(f"{ident}: report_gone must be boolean")
+        normalized.append({"id": ident, "path": target, "args": args, "env_pass": env_pass,
+                           "timeout_s": _timeout(mod.get("timeout_s", timeout), "timeout_s"), "report_gone": gone})
+    return {"name": name, "config_path": path, "path": paths, "modules": normalized}
+
+
+def _trust_all(cfg):
+    if os.geteuid() == 0:
+        return "refusing to run modules as root"
+    for mod in cfg["modules"]:
+        problem = trust_problem(mod["path"], True)
+        if problem:
+            return mod["id"] + " (" + problem + ")"
+    return None
+
+
+def _state_dir(cfg):
+    return os.path.join(settings.state_dir(), "persona", cfg["name"])
+
+
+def _mkdir(path):
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    os.chmod(path, 0o700)
+
+
+def _state_path(folder, mod, kind):
+    return os.path.join(folder, mod["id"] + "." + kind + ".json")
+
+
+def _atomic(path, value):
+    fd, temp = tempfile.mkstemp(prefix=".persona-", dir=os.path.dirname(path))
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(value, fh, separators=(",", ":"))
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(temp, path)
+    finally:
+        if os.path.exists(temp):
+            os.unlink(temp)
+
+
+def _load(path, pending=False):
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            value = json.load(fh)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, UnicodeError, RecursionError) as exc:
+        raise PersonaError(f"unreadable; move {path} aside ({exc})") from None
+    keys = {"v", "checked_at", "items"} | ({"mark"} if pending else set())
+    if (not isinstance(value, dict) or set(value) - keys or set(value) < {"v", "checked_at", "items"}
+            or type(value["v"]) is not int or value["v"] != 1 or not isinstance(value["checked_at"], str)
+            or not STAMP.fullmatch(value["checked_at"]) or not isinstance(value["items"], dict)
+            or len(value["items"]) > 500 or any(not isinstance(k, str) or not ITEM.fullmatch(k)
+            or not isinstance(v, str) or not DIGEST.fullmatch(v) for k, v in value["items"].items())
+            or ("mark" in value and (not pending or not isinstance(value["mark"], str) or not 1 <= len(value["mark"]) <= 512
+                or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in value["mark"])))):
+        raise PersonaError(f"unreadable; move {path} aside")
+    return value
+
+
+def _digest(key):
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+
+
+def build_env(cfg, mod, action, folder, since="", mark=None):
+    pw = pwd.getpwuid(os.geteuid())
+    env = {"PATH": os.pathsep.join(cfg["path"]), "HOME": pw.pw_dir, "USER": pw.pw_name, "LOGNAME": pw.pw_name}
+    for key in ("LANG", "LC_ALL", "LC_CTYPE", "TZ"):
+        value = os.environ.get(key)
+        if value is not None and len(value) <= 64 and all(32 <= ord(c) <= 126 for c in value):
+            env[key] = value
+    for key in mod["env_pass"]:
+        if key in os.environ:
+            env[key] = os.environ[key]
+    env.update(FLEETWATCH_ACTION=action, FLEETWATCH_PERSONA=cfg["name"], FLEETWATCH_MODULE=mod["id"],
+               FLEETWATCH_STATE_DIR=folder, FLEETWATCH_SINCE=since)
+    if mark is not None:
+        env["FLEETWATCH_MARK"] = mark
+    return env
+
+
+def _stop_group(proc):
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    deadline = time.monotonic() + 2
+    try:
+        proc.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        pass
+    remaining = deadline - time.monotonic()
+    if remaining > 0:
+        time.sleep(remaining)
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def _interrupt(signum, frame):
+    with PROCESS_LOCK:
+        procs = list(PROCESSES)
+    for proc in procs:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    time.sleep(2)
+    for proc in procs:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    raise SystemExit(128 + signum)
+
+
+def run_module(cfg, mod, action, folder, since="", mark=None):
+    env = build_env(cfg, mod, action, folder, since, mark)
+    try:
+        proc = subprocess.Popen([mod["path"], *mod["args"]], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=folder,
+                                env=env, start_new_session=True, close_fds=True)
+    except (OSError, ValueError, UnicodeError) as exc:
+        raise PersonaError(str(exc)) from None
+    with PROCESS_LOCK:
+        PROCESSES.add(proc)
+    stdout, stderr = bytearray(), bytearray()
+    selector = selectors.DefaultSelector()
+    for pipe in (proc.stdout, proc.stderr):
+        os.set_blocking(pipe.fileno(), False)
+        selector.register(pipe, selectors.EVENT_READ)
+    deadline = time.monotonic() + mod["timeout_s"]
+    try:
+        while selector.get_map() or proc.poll() is None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                _stop_group(proc)
+                raise PersonaError(f"timed out after {mod['timeout_s']}s")
+            for key, _ in selector.select(min(remaining, 0.1)):
+                allowance = 1048577 - len(stdout) if key.fileobj is proc.stdout else 65536
+                data = os.read(key.fileobj.fileno(), min(65536, allowance))
+                if not data:
+                    selector.unregister(key.fileobj)
+                    key.fileobj.close()
+                elif key.fileobj is proc.stdout:
+                    if len(stdout) + len(data) > 1048576:
+                        _stop_group(proc)
+                        raise PersonaError("stdout exceeds 1 MiB")
+                    stdout.extend(data)
+                elif len(stderr) < 8192:
+                    stderr.extend(data[:8192 - len(stderr)])
+        code = proc.wait()
+        if code:
+            first = next((x for x in stderr.decode("utf-8", "replace").splitlines() if x.strip()), "")
+            raise PersonaError(f"{'signal ' + str(-code) if code < 0 else 'exit ' + str(code)}: {clean(first)[:120]}")
+        return bytes(stdout)
+    finally:
+        selector.close()
+        for pipe in (proc.stdout, proc.stderr):
+            if not pipe.closed:
+                pipe.close()
+        with PROCESS_LOCK:
+            PROCESSES.discard(proc)
+
+
+def parse_output(data):
+    try:
+        lines = data.decode("utf-8").split("\n")
+    except UnicodeDecodeError:
+        raise PersonaError("invalid UTF-8") from None
+    items, mark = [], None
+    seen = set()
+    for number, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
+        try:
+            value = json.loads(line)
+        except (ValueError, RecursionError):
+            raise PersonaError(f"line {number}: invalid JSON") from None
+        if not isinstance(value, dict):
+            raise PersonaError(f"line {number}: not an object")
+        if set(value) == {"mark"}:
+            token = value["mark"]
+            if mark is not None or not isinstance(token, str) or not 1 <= len(token) <= 512 or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in token):
+                raise PersonaError(f"line {number}: invalid or second mark")
+            mark = token
+            continue
+        if not {"id"} <= set(value) <= {"id", "key", "summary"}:
+            raise PersonaError(f"line {number}: unknown or missing field")
+        ident, item_key, summary = value["id"], value.get("key", ""), value.get("summary", value["id"])
+        if not isinstance(ident, str) or not ITEM.fullmatch(ident) or ident in seen:
+            raise PersonaError(f"line {number}: invalid or duplicate id")
+        if not isinstance(item_key, str) or len(item_key) > 200 or not isinstance(summary, str):
+            raise PersonaError(f"line {number}: invalid key or summary")
+        seen.add(ident)
+        try:
+            digest = _digest(item_key)
+        except UnicodeEncodeError:
+            raise PersonaError(f"line {number}: invalid key encoding") from None
+        items.append((ident, digest, clean(summary)[:300]))
+        if len(items) > 500:
+            raise PersonaError(f"line {number}: more than 500 items")
+    return items, mark
+
+
+@contextlib.contextmanager
+def _locked(folder):
+    _mkdir(folder)
+    path = os.path.join(folder, "lock")
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise PersonaError("lock (another persona command is running)") from None
+        yield
+    finally:
+        os.close(fd)
+
+
+def cmd_check(cfg, out):
+    folder = _state_dir(cfg)
+    with _locked(folder):
+        baselines = {}
+        failures = []
+        read_failures = set()
+        for mod in cfg["modules"]:
+            path = _state_path(folder, mod, "baseline")
+            try:
+                baselines[mod["id"]] = _load(path)
+            except PersonaError:
+                baselines[mod["id"]] = None
+                failures.append((mod["id"], f"baseline unreadable; move {path} aside"))
+        def read(mod):
+            base = baselines[mod["id"]]
+            own = os.path.join(folder, "modules", mod["id"])
+            _mkdir(own)
+            return parse_output(run_module(cfg, mod, "read", own, base["checked_at"] if base else ""))
+        with ThreadPoolExecutor(max_workers=min(8, len(cfg["modules"]))) as pool:
+            futures = {mod["id"]: pool.submit(read, mod) for mod in cfg["modules"] if mod["id"] not in {x[0] for x in failures}}
+            results = {}
+            for mod in cfg["modules"]:
+                ident = mod["id"]
+                if ident in futures:
+                    try:
+                        results[ident] = futures[ident].result()
+                    except (PersonaError, OSError) as exc:
+                        failures.append((ident, str(exc)))
+                        read_failures.add(ident)
+        for ident, reason in failures:
+            if ident in read_failures:
+                path = _state_path(folder, {"id": ident}, "pending")
+                if os.path.exists(path):
+                    os.unlink(path)
+        changes = []
+        for mod in cfg["modules"]:
+            ident = mod["id"]
+            if ident not in results:
+                continue
+            items, mark = results[ident]
+            base = baselines[ident]
+            old = base["items"] if base else {}
+            fresh = {item: digest for item, digest, _ in items}
+            for item, digest, summary in items:
+                if item not in old:
+                    changes.append(("NEW", ident, item, summary))
+                elif old[item] != digest:
+                    changes.append(("CHANGED", ident, item, summary))
+            if mod["report_gone"]:
+                for item in sorted(old.keys() - fresh.keys()):
+                    changes.append(("GONE", ident, item))
+            pending = {"v": 1, "checked_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "items": fresh}
+            if mark is not None:
+                pending["mark"] = mark
+            try:
+                _atomic(_state_path(folder, mod, "pending"), pending)
+            except OSError as exc:
+                failures.append((ident, "cannot write pending: " + str(exc)))
+                changes = [change for change in changes if change[1] != ident]
+        for ident, reason in failures:
+            emit(out, "FAIL", ident, "(" + clean(reason)[:120] + ")")
+        for change in changes:
+            emit(out, *change)
+        if failures:
+            return 2
+        if changes:
+            return 10
+        times = [x["checked_at"] for x in baselines.values() if x]
+        emit(out, "QUIET", cfg["name"], "since", min(times) if times else "first run")
+        return 0
+
+
+def cmd_commit(cfg, names, out):
+    known = {mod["id"] for mod in cfg["modules"]}
+    unknown = [name for name in names if name not in known]
+    if unknown:
+        return fail(out, "config", "unknown module " + unknown[0])
+    folder = _state_dir(cfg)
+    with _locked(folder):
+        had_pending = False
+        failed = False
+        for mod in cfg["modules"]:
+            if names and mod["id"] not in names:
+                continue
+            path = _state_path(folder, mod, "pending")
+            try:
+                pending = _load(path, pending=True)
+            except PersonaError as exc:
+                emit(out, "FAIL", mod["id"], "(pending " + clean(exc)[:120] + ")")
+                failed = True
+                continue
+            if pending is None:
+                emit(out, "KEPT", mod["id"], "(no clean read to commit)")
+                continue
+            had_pending = True
+            if "mark" in pending:
+                own = os.path.join(folder, "modules", mod["id"])
+                _mkdir(own)
+                try:
+                    base = _load(_state_path(folder, mod, "baseline"))
+                    run_module(cfg, mod, "ack", own, base["checked_at"] if base else "", pending["mark"])
+                except PersonaError as exc:
+                    emit(out, "FAIL", "ack", mod["id"], "(" + clean(exc)[:120] + ")")
+                    failed = True
+                    continue
+                pending = {key: value for key, value in pending.items() if key != "mark"}
+                _atomic(path, pending)
+            os.replace(path, _state_path(folder, mod, "baseline"))
+            emit(out, "COMMITTED", mod["id"], pending["checked_at"])
+        if not had_pending:
+            fail(out, "commit", "nothing pending")
+        return 2 if failed or not had_pending else 0
+
+
+def cmd_show(name, out):
+    if name is None:
+        folder = os.path.join(settings.config_dir(), "persona")
+        try:
+            names = sorted(x[:-5] for x in os.listdir(folder) if x.endswith(".toml") and NAME.fullmatch(x[:-5]))
+        except FileNotFoundError:
+            names = []
+        for item in names:
+            emit(out, "PERSONA", item)
+        return 0
+    try:
+        cfg = load_config(name)
+    except PersonaError as exc:
+        return fail(out, "trust" if str(exc).startswith("trust ") else "config", str(exc).removeprefix("trust "))
+    emit(out, "CONFIG", name, cfg["config_path"])
+    failed = False
+    for mod in cfg["modules"]:
+        problem = trust_problem(mod["path"], True)
+        path = _state_path(_state_dir(cfg), mod, "baseline")
+        try:
+            base = _load(path)
+            stamp = base["checked_at"] if base else "none"
+        except PersonaError:
+            stamp = "unreadable"
+            failed = True
+        emit(out, "MODULE", mod["id"], mod["path"], "args", len(mod["args"]), "timeout", mod["timeout_s"],
+             "report_gone", str(mod["report_gone"]).lower(), "env_pass", ",".join(mod["env_pass"]) or "none",
+             "baseline", stamp, "trust", "ok" if problem is None else problem)
+        failed |= problem is not None
+    if os.geteuid() == 0:
+        fail(out, "trust", "refusing to run modules as root")
+        failed = True
+    if failed and not any(line.startswith("FAIL ") for line in getattr(out, "getvalue", lambda: "")().splitlines()):
+        fail(out, "trust", "module or baseline failed trust checks")
+    return 2 if failed else 0
+
+
+def main(argv, out=None, err=None):
+    out = sys.stdout if out is None else out
+    err = sys.stderr if err is None else err
+    parser = argparse.ArgumentParser(prog="fleetwatch persona", add_help=False)
+    parser.add_argument("action", nargs="?")
+    parser.add_argument("name", nargs="?")
+    parser.add_argument("modules", nargs="*")
+    parser.add_argument("-h", "--help", action="store_true")
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit:
+        return fail(out, "usage", "invalid arguments")
+    if args.help:
+        print("usage: fleetwatch persona check NAME | commit NAME [MODULE..] | show [NAME]", file=out)
+        return 0
+    if args.action not in ("check", "commit", "show") or (args.action != "show" and not args.name) or (args.action != "commit" and args.modules):
+        print("usage: fleetwatch persona check NAME | commit NAME [MODULE..] | show [NAME]", file=err)
+        return fail(out, "usage", "invalid arguments")
+    if args.action == "show":
+        return cmd_show(args.name, out)
+    if os.geteuid() == 0:
+        return fail(out, "trust", "refusing to run modules as root")
+    try:
+        cfg = load_config(args.name)
+        problem = _trust_all(cfg)
+        if problem:
+            return fail(out, "trust", problem)
+        old_int = signal.signal(signal.SIGINT, _interrupt)
+        old_term = signal.signal(signal.SIGTERM, _interrupt)
+        try:
+            return cmd_check(cfg, out) if args.action == "check" else cmd_commit(cfg, args.modules, out)
+        finally:
+            signal.signal(signal.SIGINT, old_int)
+            signal.signal(signal.SIGTERM, old_term)
+    except PersonaError as exc:
+        message = str(exc)
+        return fail(out, "trust" if message.startswith("trust ") else "lock" if message.startswith("lock ") else "config",
+                    message.removeprefix("trust ").removeprefix("lock "))
+    except OSError as exc:
+        return fail(out, "state", str(exc))
