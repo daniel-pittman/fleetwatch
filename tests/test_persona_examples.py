@@ -269,6 +269,29 @@ class ModeAndSize(unittest.TestCase):
             self.assertLessEqual(len(lines), 120, name)
 
 
+class ReadmeSetup(unittest.TestCase):
+    """The README's setup steps must leave a config the engine accepts and state what the checks cannot see."""
+
+    def setUp(self):
+        with open(os.path.join(EXAMPLES, "README.md"), encoding="utf-8") as fh:
+            self.text = fh.read()
+
+    def test_setup_block_locks_down_the_config_folder_and_toml(self):
+        block = "\n".join(ln for ln in self.text.splitlines() if ln.startswith("    "))
+        self.assertRegex(block, r"chmod 700 [^\n]*~/\.config/fleetwatch(\s|$)")
+        self.assertRegex(block, r"chmod 600 [^\n]*persona/NAME\.toml")
+
+    def test_states_what_the_trust_checks_refuse_and_cannot_detect(self):
+        flat = " ".join(self.text.split())
+        self.assertNotIn("refuse a module that sits in a repository", flat)
+        self.assertIn("cannot tell whether a file is inside a repository", flat)
+        self.assertIn("outside every repository and worktree", flat)
+        for refused in ("symbolic link", "group or world writable", "owner"):
+            self.assertIn(refused, flat)
+        self.assertIn("`~/`", flat)
+        self.assertNotIn("with no `~`", flat)
+
+
 @unittest.skipUnless(have_engine(), "needs fleetwatch.persona")
 class EngineWithExample(Base):
     def test_check_commit_quiet_check(self):
