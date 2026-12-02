@@ -82,7 +82,9 @@ class PersonaTests(unittest.TestCase):
             ("", "env_pass = [\"LD_PRELOAD\"]", None), ("", "env_pass = [\"PYTHONPATH\"]", None),
             ("", "", "relative.py"), ("", "", "~/module.py"), ("", "", "$HOME/module.py")]:
             self.write_config(top=top, module_extra=extra, path=path)
-            self.assertEqual(2, self.call("check", "daily")[0])
+            code, output, _ = self.call("check", "daily")
+            self.assertEqual(2, code)
+            self.assertIn("FAIL config", output)
         for name in ("..", "../x", ".hidden", "a/b"):
             self.assertEqual(2, self.call("check", name)[0])
         for ident in ("..", ".hidden", "a/b"):
@@ -123,7 +125,7 @@ class PersonaTests(unittest.TestCase):
         target = self.root / "target.py"
         original.rename(target)
         original.symlink_to(target)
-        self.assertIn("FAIL trust", self.call("check", "daily")[1])
+        self.assertIn("symbolic link", self.call("check", "daily")[1])
         self.assertFalse(log.exists())
         original.unlink()
         target.rename(original)
