@@ -272,16 +272,30 @@ class ModeAndSize(unittest.TestCase):
 @unittest.skipUnless(have_engine(), "needs fleetwatch.persona")
 class EngineWithExample(Base):
     def test_check_commit_quiet_check(self):
+        self.check_commit_quiet_check()
+
+    def test_check_commit_quiet_check_under_umask_0002(self):
+        self.addCleanup(os.umask, os.umask(0o002))
+        self.check_commit_quiet_check()
+
+    def check_commit_quiet_check(self):
+        # The engine refuses group- or world-writable configs, modules and folders, so every mode is set
+        # explicitly rather than left to the umask.
         mods = os.path.join(self.tmp, "modules")
-        os.mkdir(mods, 0o700)
-        shutil.copy(os.path.join(EXAMPLES, "gh_outside_issues.py"), mods)
         cfg = os.path.join(self.tmp, "config")
-        os.makedirs(os.path.join(cfg, "persona"), mode=0o700)
-        with open(os.path.join(cfg, "persona", "demo.toml"), "w") as fh:
+        for folder in (mods, cfg, os.path.join(cfg, "persona")):
+            os.mkdir(folder)
+            os.chmod(folder, 0o700)
+        module = os.path.join(mods, "gh_outside_issues.py")
+        shutil.copy(os.path.join(EXAMPLES, "gh_outside_issues.py"), module)
+        os.chmod(module, 0o700)
+        toml = os.path.join(cfg, "persona", "demo.toml")
+        with open(os.open(toml, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as fh:
+            os.fchmod(fh.fileno(), 0o600)
             fh.write('path = ["%s", "%s", "/usr/bin", "/bin"]\n[[module]]\nid = "issues"\n'
                      'path = "%s"\nargs = ["%s"]\nenv_pass = ["FAKE_GH_FIXTURE", "FAKE_GH_LOG"]\n' % (
                          self.bin, os.path.dirname(sys.executable),
-                         os.path.join(mods, "gh_outside_issues.py"), REPO))
+                         module, REPO))
         with open(self.fixture, "w") as fh:
             json.dump({"repos/%s/issues" % REPO: [issue(4, "NONE", 2)]}, fh)
         env = {"PATH": "/usr/bin:/bin", "HOME": self.tmp, "PYTHONPATH": ROOT, "FLEETWATCH_NO_MIGRATE": "1",
