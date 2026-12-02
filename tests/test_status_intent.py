@@ -581,6 +581,11 @@ class StatusIntent(Tree):
         self.assertEqual(code, 0, err)
         self.assertFalse(self.doc()["upcoming"][0]["yours"])
 
+    def test_not_yours_alias_adds_nonowner_item(self):
+        code, _, err = self.command("todo", "add", "Team event", "--due", "2026-12-10", "--not-yours")
+        self.assertEqual(code, 0, err)
+        self.assertFalse(self.doc()["upcoming"][0]["yours"])
+
 
 class StatusDocs(unittest.TestCase):
     readme = Path(__file__).resolve().parents[1] / "README.md"
