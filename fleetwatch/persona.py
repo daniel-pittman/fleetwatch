@@ -357,6 +357,7 @@ def parse_output(data):
 
 @contextlib.contextmanager
 def _locked(folder):
+    _mkdir(os.path.dirname(folder))
     _mkdir(folder)
     path = os.path.join(folder, "lock")
     fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
@@ -387,6 +388,7 @@ def cmd_check(cfg, out):
         def read(mod):
             base = baselines[mod["id"]]
             own = os.path.join(folder, "modules", mod["id"])
+            _mkdir(os.path.dirname(own))
             _mkdir(own)
             return parse_output(run_module(cfg, mod, "read", own, base["checked_at"] if base else ""))
         with ThreadPoolExecutor(max_workers=min(8, len(cfg["modules"]))) as pool:
@@ -468,6 +470,7 @@ def cmd_commit(cfg, names, out):
             had_pending = True
             if "mark" in pending:
                 own = os.path.join(folder, "modules", mod["id"])
+                _mkdir(os.path.dirname(own))
                 _mkdir(own)
                 try:
                     base = _load(_state_path(folder, mod, "baseline"))

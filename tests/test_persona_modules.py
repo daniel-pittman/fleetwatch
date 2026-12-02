@@ -338,7 +338,9 @@ class PersonaTests(unittest.TestCase):
     def test_lock_and_modes(self):
         self.call("check", "daily")
         folder = self.state / "fleetwatch" / "persona" / "daily"
+        self.assertEqual(0o700, stat.S_IMODE((self.state / "fleetwatch" / "persona").stat().st_mode))
         self.assertEqual(0o700, stat.S_IMODE(folder.stat().st_mode))
+        self.assertEqual(0o700, stat.S_IMODE((folder / "modules").stat().st_mode))
         self.assertEqual(0o700, stat.S_IMODE((folder / "modules" / "one").stat().st_mode))
         with (folder / "lock").open("r") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
