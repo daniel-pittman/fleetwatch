@@ -267,6 +267,17 @@ class Codex(unittest.TestCase):
         self.assertEqual((agent["sender_name"], agent["user_text"]), ("probe\ufffd", "Result \ufffd"))
         self.assertEqual(stats["files_failed"], [])
 
+    def test_non_objects_passed_over_by_the_prefilter_are_counted(self):
+        lines = session_lines()
+        output_array = '[{"type":"response_item","payload":{"type":"reasoning"}}]\n'
+        lines[5:5] = ['  ["standalone array"]\n', 'null\n', '"standalone string"\n',
+                      '["response_item"]\n', output_array, rec("event_msg", dict(type="token_count"), None)]
+        self.write(lines)
+        records, stats = self.load()
+        self.assertEqual(stats["lines_skipped"], 5)
+        self.assertEqual(stats["files_failed"], [])
+        self.assertEqual([r["user_text"] for r in records], ["Why does the widget count drift?", "Fix it"])
+
     def test_a_growing_plain_file_is_read_incrementally(self):
         p = self.write(session_lines()[:12])
         scanner = FakeScanner()
@@ -531,7 +542,7 @@ class Codex(unittest.TestCase):
         self.assertEqual([r["user_text"] for r in mine], ["Why does the widget count drift?", "Fix it"])
         self.assertEqual(len([r for r in recs if r["session"] == SID2]), 2)
         self.assertEqual(st["files_failed"], [])
-        self.assertEqual(st["lines_skipped"], 3)
+        self.assertEqual(st["lines_skipped"], 5)
         for r in recs:                                 # every record renders
             render.render_exchange(r, None, None, {}, [])
 

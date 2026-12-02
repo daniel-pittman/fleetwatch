@@ -195,7 +195,13 @@ def parse(path, offset, line_no, next_n, opts=None, rules=DEFAULT_RULES, counts=
                     break
             at, pos = pos, pos + len(line)
             line_no += 1
-            if not line.strip():
+            stripped = line.removeprefix(b"\xef\xbb\xbf").lstrip()
+            if not stripped:
+                continue
+            if not stripped.startswith(b"{"):
+                skip()
+                if cur:
+                    cur["end_line"] = line_no
                 continue
             head = line[:HEAD]
             if b'"response_item"' in head:
