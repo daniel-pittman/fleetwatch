@@ -315,6 +315,26 @@ class Install(unittest.TestCase):
         self.assertIn("launchctl bootstrap", out.getvalue())
         self.assertTrue((self.h.agents / "local.fleetwatch.index-refresh.plist").exists())
 
+    def test_uninstall_keeps_job_files_when_service_manager_cannot_answer(self):
+        m = services.Manager("darwin", environ={"FLEETWATCH_LAUNCH_AGENTS_DIR": str(self.h.agents)})
+        with mock.patch.object(schedule, "launchctl", side_effect=AssertionError("ran launchctl")):
+            self.assertEqual(install_cli.install_main([], io.StringIO(), m), 0)
+            before = sorted(p.name for p in self.h.agents.iterdir())
+            self.assertTrue(before)
+            out = io.StringIO()
+            self.assertEqual(install_cli.uninstall_main(["--dry-run"], out, m), 0)
+            self.assertIn("would keep %s" % deps._home(self.h.agents / "local.fleetwatch.index-refresh.plist"),
+                          out.getvalue())
+            self.assertNotIn("would remove ", out.getvalue())
+            out = io.StringIO()
+            self.assertEqual(install_cli.uninstall_main([], out, m), 0)
+        self.assertEqual(sorted(p.name for p in self.h.agents.iterdir()), before)
+        text = out.getvalue()
+        self.assertIn("launchd cannot be asked whether local.fleetwatch.index-refresh is loaded", text)
+        self.assertIn("launchctl bootout", text)
+        self.assertIn("kept %s" % deps._home(self.h.agents / "local.fleetwatch.index-refresh.plist"), text)
+        self.assertNotIn("removed ", text)
+
     def test_linux_writes_units_and_enables_them_with_systemctl(self):
         calls = []
 
@@ -699,9 +719,18 @@ class Streaks(unittest.TestCase):
             self.assertEqual(index_health.read_streak(self.root, "a"), (2, since))
             refresh.record_streak("a", None)
             self.assertEqual(index_health.read_streak(self.root, "a"), (0, None))
-            (self.root / "logs" / "streaks" / "b").write_text("4")    # a file from before streaks kept a start
+            (self.root / "logs" / "streaks" / "b").write_text("1")
             refresh.record_streak("b", "boom")
-            self.assertEqual((self.root / "logs" / "streaks" / "b").read_text(), "5")
+            b_runs, b_since = index_health.read_streak(self.root, "b")
+            self.assertEqual(b_runs, 2)
+            self.assertIsNotNone(b_since)
+            self.assertAlmostEqual(b_since, time.time(), delta=5)
+            # Subsequent failures keep the stamped start time, and the hours limit applies.
+            refresh.record_streak("b", "boom")
+            self.assertEqual(index_health.read_streak(self.root, "b"), (3, b_since))
+            h = index_health.Health("b", "team", "session", "failed", "build", finished=b_since,
+                                    streak=2, streak_since=b_since, streak_limits=(5, 6.0))
+            self.assertEqual(h.streak_problem(b_since + 6 * 3600), "failed 2 runs in a row over 6.0h")
         self.assertIn("recovered after 2 failed run(s)", log.read_text())
 
     def test_a_streak_shows_on_needs_you(self):

@@ -36,9 +36,8 @@ from .errors import (BuildBusy, ConfigError, EmbedderUnavailable, EmbeddingFaile
                      IndexMissing, IndexStale, ModelMismatch, NoProbesYet, ProbesInvalid,
                      ProbesMissing)
 
-# Bumped for incompatible SQLite schema or stored vector format changes, so an index
-# built by an older copy of this tool is reported as stale instead of failing somewhere
-# confusing. Borrowed from zenhub-cli's CACHE_VERSION.
+# Bump on incompatible SQLite schema or stored vector format changes, so an index built
+# under an older format is reported as stale instead of failing with a schema or decode error.
 INDEX_VERSION = "3"
 
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*$")
@@ -563,9 +562,9 @@ np.asarray(vecs, dtype="float32").tofile(outp)
 """
 
 
-# Loaded models, keyed by name. Loading one costs seconds, so a process that runs many
-# queries (eval, or any future long-lived caller) must not pay that per query. This is
-# the same singleton pattern zenhub-cli uses for its embedder.
+# Loaded models, keyed by (kind, name). Loading one costs seconds, so a process that runs
+# many queries (eval, or any future long-lived caller) keeps one instance per model instead of
+# reloading per query.
 _MODEL_CACHE = {}
 
 
@@ -1191,6 +1190,11 @@ def as_fts_term(term):
     return '"%s"' % term if " " in term else term
 
 
+def quoted_and(terms):
+    """All-word FTS5 query. Each term is quoted so a hyphen inside it is not read as syntax."""
+    return " AND ".join('"%s"' % t.replace('"', " ") for t in terms)
+
+
 def quoted_or(terms):
     """Any-word FTS5 query. Each term is quoted so a hyphen inside it is not read as syntax."""
     return " OR ".join('"%s"' % t.replace('"', " ") for t in terms)
@@ -1257,6 +1261,10 @@ def bm25_search(con, query, args, limit, loose=False, notes=None):
         rows = run(quoted_or(without_bare_numbers(rescue_terms(query) or terms)))
     else:
         rows = run(query)
+        if rejected and not rows and not deliberate:
+            and_words = rescue_terms(query) or terms
+            if and_words:
+                rows = run(quoted_and(and_words))
         if not rows and not deliberate and len(terms) > 1:
             rows = run(quoted_or(terms))
             if rows:

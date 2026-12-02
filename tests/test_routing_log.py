@@ -195,6 +195,17 @@ class RefreshRoutingLoggingTests(unittest.TestCase):
         self.assertNotIn("beta", out)
         self.assertNotIn("secret-course", out)
 
+    def test_single_index_refresh_routing_total_counts_only_indexes_in_run(self):
+        write_codex_rollout(self.codex_dir, "019a0000-0000-7000-8000-000000000002",
+                            self.repo_b, ts="2026-04-01T10:10:00.000Z")
+        out_alpha = self._run_refresh(argv=["--index", "alpha"])
+        rt_alpha = next(ln for ln in out_alpha.splitlines() if ln.startswith("[routing] finished "))
+        self.assertRegex(rt_alpha, r"^\[routing\] finished .+: 1 sessions in ")
+
+        out_all = self._run_refresh()
+        rt_all = next(ln for ln in out_all.splitlines() if ln.startswith("[routing] finished "))
+        self.assertRegex(rt_all, r"^\[routing\] finished .+: 2 sessions in ")
+
     def test_routing_failure_closes_run_marker_with_error(self):
         refresh.configure(settings.indexer(raw={
             "paths": {"data_dir": str(self.base / "data"), "projects_dir": str(self.base / "projects")},

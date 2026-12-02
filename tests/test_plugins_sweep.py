@@ -205,6 +205,38 @@ class Sweep(unittest.TestCase):
         self.assertEqual((decoy_victim / "keep.txt").read_text(), "must survive\n")
         self.assertFalse((moved / GOOD[0]).exists())
 
+    def test_fallback_path_without_dir_fd_sweeps_normally_and_blocks_swapped_parent(self):
+        self.box.folder(GOOD[0])
+        with mock.patch.object(plugins, "_SUPPORTS_PINNED_DIR", False):
+            code, out = sweep(self.box)
+        self.assertEqual(code, 0, out)
+        self.assertIn("removed 1 folder", out)
+        self.assertEqual(self.box.names(), [])
+
+        self.box.folder(GOOD[1])
+        decoy = self.box.under(self.box.home / "precious_docs")
+        decoy_victim = self.box.folder(GOOD[1], parent=decoy)
+        (decoy_victim / "keep.txt").write_text("must survive\n")
+        moved = self.box.under(self.box.cache.with_name("cache_moved_fb"))
+        real_targets = plugins.targets
+        swapped = []
+
+        def swap_after_list(*a, **kw):
+            found = real_targets(*a, **kw)
+            if not swapped:
+                swapped.append(True)
+                os.rename(self.box.cache, moved)
+                os.symlink(decoy, self.box.cache)
+            return found
+
+        with mock.patch.object(plugins, "_SUPPORTS_PINNED_DIR", False), \
+                mock.patch.object(plugins, "targets", swap_after_list):
+            code, out = sweep(self.box)
+        self.assertTrue(swapped)
+        self.assertEqual(code, 0, out)
+        self.assertIn("skipped %s" % GOOD[1], out)
+        self.assertEqual((decoy_victim / "keep.txt").read_text(), "must survive\n")
+
     def test_a_folder_modified_within_a_day_is_kept(self):
         recent = self.box.folder(GOOD[0], age_h=1)
         edge = self.box.folder(GOOD[1], age_h=23.9)
