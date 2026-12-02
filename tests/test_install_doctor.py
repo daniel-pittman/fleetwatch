@@ -315,6 +315,26 @@ class Install(unittest.TestCase):
         self.assertIn("launchctl bootstrap", out.getvalue())
         self.assertTrue((self.h.agents / "local.fleetwatch.index-refresh.plist").exists())
 
+    def test_uninstall_keeps_job_files_when_service_manager_cannot_answer(self):
+        m = services.Manager("darwin", environ={"FLEETWATCH_LAUNCH_AGENTS_DIR": str(self.h.agents)})
+        with mock.patch.object(schedule, "launchctl", side_effect=AssertionError("ran launchctl")):
+            self.assertEqual(install_cli.install_main([], io.StringIO(), m), 0)
+            before = sorted(p.name for p in self.h.agents.iterdir())
+            self.assertTrue(before)
+            out = io.StringIO()
+            self.assertEqual(install_cli.uninstall_main(["--dry-run"], out, m), 0)
+            self.assertIn("would keep %s" % deps._home(self.h.agents / "local.fleetwatch.index-refresh.plist"),
+                          out.getvalue())
+            self.assertNotIn("would remove ", out.getvalue())
+            out = io.StringIO()
+            self.assertEqual(install_cli.uninstall_main([], out, m), 0)
+        self.assertEqual(sorted(p.name for p in self.h.agents.iterdir()), before)
+        text = out.getvalue()
+        self.assertIn("launchd cannot be asked whether local.fleetwatch.index-refresh is loaded", text)
+        self.assertIn("launchctl bootout", text)
+        self.assertIn("kept %s" % deps._home(self.h.agents / "local.fleetwatch.index-refresh.plist"), text)
+        self.assertNotIn("removed ", text)
+
     def test_linux_writes_units_and_enables_them_with_systemctl(self):
         calls = []
 
