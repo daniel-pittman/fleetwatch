@@ -115,6 +115,27 @@ class PersonaTests(unittest.TestCase):
         self.write_config(module_extra='args = ["' + 'x' * 1025 + '"]')
         self.assertEqual(2, self.call("check", "daily")[0])
 
+    def test_deep_toml_is_config_failure_for_each_action(self):
+        self.write_config(top='path = ' + '[' * 1500 + '0' + ']' * 1500)
+        for action in ("check", "commit", "show"):
+            with self.subTest(action=action):
+                code, output, _ = self.call(action, "daily")
+                self.assertEqual(2, code)
+                self.assertIn("FAIL config", output)
+
+    def test_path_entry_cannot_add_directories(self):
+        self.write_config(top='path = ["/usr/bin:."]')
+        code, output, _ = self.call("check", "daily")
+        self.assertEqual(2, code)
+        self.assertIn("FAIL config", output)
+
+    def test_module_ids_casefold_for_duplicates(self):
+        config = self.write_config()
+        config.write_text(config.read_text() + f'\n[[module]]\nid = "ONE"\npath = "{self.module}"\n')
+        code, output, _ = self.call("check", "daily")
+        self.assertEqual(2, code)
+        self.assertIn("FAIL config", output)
+
     def test_link_and_file_trust(self):
         second = self.root / "second.py"
         shutil.copyfile(self.module, second)

@@ -113,13 +113,13 @@ def load_config(name):
         if len(content) > 65536:
             raise PersonaError("config file exceeds 64 KiB")
         raw = tomllib.loads(content.decode("utf-8"))
-    except (OSError, ValueError, UnicodeError, tomllib.TOMLDecodeError) as exc:
+    except (OSError, ValueError, UnicodeError, RecursionError, tomllib.TOMLDecodeError) as exc:
         raise PersonaError(str(exc)) from None
     if set(raw) - {"timeout_s", "path", "module"}:
         raise PersonaError("unknown top-level key: " + ", ".join(sorted(set(raw) - {"timeout_s", "path", "module"})))
     timeout = _timeout(raw.get("timeout_s", 60), "timeout_s")
     paths = _strings(raw.get("path", DEFAULT_PATH), "path", 256, 4096)
-    if any(not x or not os.path.isabs(x) or "~" in x or "$" in x for x in paths):
+    if any(not x or not os.path.isabs(x) or os.pathsep in x or "~" in x or "$" in x for x in paths):
         raise PersonaError("path entries must be absolute literal directories")
     modules = raw.get("module")
     if not isinstance(modules, list) or not 1 <= len(modules) <= 32:
@@ -130,9 +130,9 @@ def load_config(name):
         if not isinstance(mod, dict) or set(mod) - {"id", "path", "args", "timeout_s", "report_gone", "env_pass"}:
             raise PersonaError("unknown module key or invalid module")
         ident = mod.get("id")
-        if not isinstance(ident, str) or not NAME.fullmatch(ident) or ident in seen:
+        if not isinstance(ident, str) or not NAME.fullmatch(ident) or ident.casefold() in seen:
             raise PersonaError("invalid or duplicate module id")
-        seen.add(ident)
+        seen.add(ident.casefold())
         target = mod.get("path")
         if not isinstance(target, str) or "\0" in target or not os.path.isabs(target) or "~" in target or "$" in target:
             raise PersonaError(f"{ident}: path must be absolute and literal")
