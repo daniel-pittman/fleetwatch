@@ -276,9 +276,15 @@ class Job:
                         if p.exists():
                             ctx.say("  kept %s while %s is loaded" % (_home(p), label))
                     return False
-        elif loaded is None and self.installed(m):
-            ctx.say("  %s cannot be asked whether %s is loaded (%s); if it is: %s"
-                    % (m.name, label, m.why_not(), _unload_hint(m, label)))
+        elif loaded is None:
+            existing = [p for p in self._files(m) if p.exists()]
+            if existing:
+                ctx.say("  %s cannot be asked whether %s is loaded (%s); if it is: %s"
+                        % (m.name, label, m.why_not(), _unload_hint(m, label)))
+                for p in existing:
+                    ctx.say("  %s %s because %s may still be loaded"
+                            % ("would keep" if ctx.dry_run else "kept", _home(p), label))
+            return True
         for p in self._files(m):
             if not p.exists():
                 continue

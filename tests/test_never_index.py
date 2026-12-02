@@ -2,6 +2,7 @@
 leave the corpus folder."""
 import contextlib
 import io
+import os
 import re
 import tempfile
 import unittest
@@ -252,10 +253,6 @@ class LabelsStayInsideTheCorpus(unittest.TestCase):
                          self.corpus.resolve() / "ok" / "a.md")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class IndexFileNamesTheNeverIndexRule(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -308,7 +305,14 @@ class IndexFileNamesTheNeverIndexRule(unittest.TestCase):
 
     def test_no_docs_add_command_is_offered_for_a_never_index_file(self):
         path = self.src / "grades" / "b.md"
-        with mock.patch.object(refresh, "_main", side_effect=doc_corpus.NeverIndexed(str(path))), \
+        old_umask = os.umask(refresh.PRIVATE_UMASK)
+        self.addCleanup(os.umask, old_umask)
+        with mock.patch.object(refresh, "arm_memory_cap"), \
+                mock.patch.object(refresh, "_main", side_effect=doc_corpus.NeverIndexed(str(path))), \
                 self.assertRaises(SystemExit) as cm:
             refresh.main(["index-now", "idx", str(path)])
         self.assertNotIn("docs add", str(cm.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

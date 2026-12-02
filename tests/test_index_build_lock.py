@@ -7,6 +7,7 @@ import fcntl
 import io
 import json
 import os
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -478,6 +479,100 @@ class BoundedBuilds(unittest.TestCase):
             r = rf.run_bounded([sys.executable, "-c", "print('Indexed 3 chunks')"], d, timeout=30)
             self.assertEqual(r.returncode, 0)
             self.assertIn("Indexed 3 chunks", r.stdout)
+
+    def test_sigterm_to_refresh_kills_child_build_and_frees_locks(self):
+        import time as _t
+        import yaml
+        repo = str(Path(refresh.__file__).resolve().parents[2])
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            cfg = root / "cfg"
+            data = root / "data"
+            state = root / "state"
+            src = root / "src"
+            for p in (cfg, data, state, src):
+                p.mkdir(parents=True)
+            (src / "a.md").write_text("hello\n")
+            lock_path = data / "plain" / "index" / "plain.sqlite.lock"
+            pid_file = root / "child.pid"
+            child_script = root / "hold_lock.py"
+            child_script.write_text(
+                "import fcntl, os, pathlib, sys, time\n"
+                "lock = pathlib.Path(sys.argv[1])\n"
+                "lock.parent.mkdir(parents=True, exist_ok=True)\n"
+                "fh = open(lock, 'a')\n"
+                "fcntl.flock(fh, fcntl.LOCK_EX)\n"
+                "tmp = pathlib.Path(sys.argv[2] + '.tmp')\n"
+                "tmp.write_text(str(os.getpid()))\n"
+                "os.replace(tmp, sys.argv[2])\n"
+                "time.sleep(60)\n"
+            )
+            reg = {
+                "defaults": {},
+                "indexes": {
+                    "plain": {
+                        "group": "work",
+                        "kind": "plain",
+                        "sources": [str(src)],
+                        "index_file": str(data / "plain" / "index" / "plain.sqlite"),
+                        "refresh": [[sys.executable, str(child_script), str(lock_path), str(pid_file)]],
+                    }
+                },
+            }
+            (cfg / "registry.yaml").write_text(yaml.safe_dump(reg))
+            (cfg / "settings.toml").write_text(
+                '[paths]\nindex_root = "%s"\nindex_config_root = "%s"\nprojects_dir = "%s"\n'
+                % (data, cfg, root / "projects")
+            )
+            env = dict(os.environ, HOME=str(root), FLEETWATCH_CONFIG_DIR=str(cfg),
+                       XDG_DATA_HOME=str(data), XDG_STATE_HOME=str(state),
+                       FLEETWATCH_NO_MIGRATE="1", PYTHONPATH=repo)
+            proc = subprocess.Popen(
+                [sys.executable, "-P", "-m", "fleetwatch.memory.refresh", "--index", "plain"],
+                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            child_pid = None
+            try:
+                deadline = _t.monotonic() + 15
+                while _t.monotonic() < deadline and not pid_file.exists():
+                    if proc.poll() is not None:
+                        out, err = proc.communicate()
+                        self.fail("refresh exited early (%s): %s %s" % (proc.returncode, out, err))
+                    _t.sleep(0.05)
+                self.assertTrue(pid_file.exists(), "child did not acquire lock in time")
+                child_pid = int(pid_file.read_text().strip())
+                self.assertTrue((data / "plain" / "state" / "refresh.lock.d").exists())
+
+                proc.send_signal(signal.SIGTERM)
+                proc.communicate(timeout=10)
+
+                gone = False
+                for _ in range(40):
+                    try:
+                        os.kill(child_pid, 0)
+                    except ProcessLookupError:
+                        gone = True
+                        break
+                    _t.sleep(0.05)
+                self.assertTrue(gone, "child build survived SIGTERM (pid %d)" % child_pid)
+                self.assertFalse((data / "plain" / "state" / "refresh.lock.d").exists(),
+                                 "per-index refresh lock remained after SIGTERM")
+                with open(lock_path, "a") as fh:
+                    try:
+                        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        self.fail("index writer lock remained held after SIGTERM")
+                    finally:
+                        fcntl.flock(fh, fcntl.LOCK_UN)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.communicate()
+                if child_pid is not None:
+                    try:
+                        os.kill(child_pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
 
 
 if __name__ == "__main__":

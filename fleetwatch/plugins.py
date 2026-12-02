@@ -198,7 +198,7 @@ def sweep(out, dry_run=False, cache=None, now=None):
                     size = tree_bytes(name, dir_fd=dir_fd)
                     shutil.rmtree(name, dir_fd=dir_fd)
                 else:
-                    if os.path.dirname(path) != root or not inside_home(path) or _real_dir(path) is None:
+                    if os.path.dirname(os.path.realpath(path)) != root or not inside_home(path) or _real_dir(path) is None:
                         print("skipped %s: it is no longer a real folder directly in the cache" % name, file=out)
                         continue
                     size = tree_bytes(path)

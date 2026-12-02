@@ -5,6 +5,7 @@ unittest discovery cannot import it; a subprocess keeps the script runnable on i
 77 means a program the check needs is missing, and is reported as a skip.
 """
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -58,30 +59,50 @@ class IndexerChecks(unittest.TestCase):
         return subprocess.run([sys.executable, script], capture_output=True, text=True, env=env, cwd=REPO)
 
     def test_doc_formats_absent_variable_excuses_only_the_programs_it_names(self):
+        real = {t: shutil.which(t) for t in ("pandoc", "tesseract")}
         with tempfile.TemporaryDirectory() as bindir:
             for tool in ("pandoc", "tesseract"):
                 exe = os.path.join(bindir, tool)
-                with open(exe, "w") as fh:
-                    fh.write("#!/bin/sh\n")
-                os.chmod(exe, 0o755)
+                if real[tool]:
+                    os.symlink(real[tool], exe)
+                else:
+                    with open(exe, "w") as fh:
+                        fh.write("#!/bin/sh\n")
+                    os.chmod(exe, 0o755)
             required = {"FLEETWATCH_REQUIRE_DOC_TOOLS": "1"}
-            # soffice is the only program missing and it is named: skip, not fail
-            p = self._run_doc_formats(bindir, FLEETWATCH_DOC_TOOLS_ABSENT="soffice", **required)
-            self.assertEqual(p.returncode, SKIP_EXIT, p.stdout + p.stderr)
-            # the same, with comma and space separators
-            p = self._run_doc_formats(bindir, FLEETWATCH_DOC_TOOLS_ABSENT="pandoc, soffice", **required)
-            self.assertEqual(p.returncode, SKIP_EXIT, p.stdout + p.stderr)
             # unnamed: required, so it fails
             p = self._run_doc_formats(bindir, **required)
             self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
             # a different program named: soffice is still required
             p = self._run_doc_formats(bindir, FLEETWATCH_DOC_TOOLS_ABSENT="pandoc", **required)
             self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+            if all(real.values()):
+                # soffice is the only missing program and it is excused: run the rest (with or without REQUIRE)
+                for extra in (required, {}):
+                    p = self._run_doc_formats(bindir, FLEETWATCH_DOC_TOOLS_ABSENT="soffice", **extra)
+                    self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                    self.assertIn("skip: soffice is not on PATH", p.stdout)
+                    self.assertIn("ok    docx: H1 stem", p.stdout)
+                    self.assertIn("ok    image OCR with ocr on", p.stdout)
+                    self.assertIn("ok    eml:", p.stdout)
+                    self.assertNotIn("doc via soffice", p.stdout)
+                    self.assertNotIn("sheet.ods:", p.stdout)
         with tempfile.TemporaryDirectory() as empty:
-            # tesseract and pandoc missing too and not named: still a failure
+            # tesseract and pandoc missing too and not named: fails when required, skips otherwise
             p = self._run_doc_formats(empty, FLEETWATCH_DOC_TOOLS_ABSENT="soffice",
                                       FLEETWATCH_REQUIRE_DOC_TOOLS="1")
             self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+            p = self._run_doc_formats(empty, FLEETWATCH_DOC_TOOLS_ABSENT="soffice")
+            self.assertEqual(p.returncode, SKIP_EXIT, p.stdout + p.stderr)
+            # all three missing and all three excused (comma and space separators): pure-Python checks still run
+            for extra in ({"FLEETWATCH_REQUIRE_DOC_TOOLS": "1"}, {}):
+                p = self._run_doc_formats(empty, FLEETWATCH_DOC_TOOLS_ABSENT="pandoc, soffice tesseract", **extra)
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                self.assertIn("ok    eml:", p.stdout)
+                self.assertIn("ok    book.xlsx: sheets and rows", p.stdout)
+                self.assertNotIn("docx: H1 stem", p.stdout)
+                self.assertNotIn("image OCR with ocr on", p.stdout)
+                self.assertNotIn("doc via soffice", p.stdout)
 
 
 if __name__ == "__main__":

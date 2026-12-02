@@ -1887,7 +1887,7 @@ class FleetwatchApp(App):
         if entry is None and sid is None:
             entry = next((e for e in entries if e["name"].casefold() == name.casefold()), None)
         if entry is None:
-            self.say("%s has no custom name, so fleetwatch can't reopen it; prune it with P if it's finished" % name)
+            self.say("%s is not on the Resume list, so fleetwatch can't reopen it; prune it with P if it's finished" % name)
             return
         if entry["held"]:
             self.say("%s is still running, so fleetwatch won't reopen it" % name)

@@ -42,6 +42,7 @@ import re
 import resource
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -1248,6 +1249,25 @@ def not_selected_hint(argv, reg=None):
             % (shlex.quote(argv[1]), shlex.quote(str(folder)), shlex.quote(glob)))
 
 
+@contextlib.contextmanager
+def _sigterm_as_exit():
+    """Turn SIGTERM into SystemExit so run_bounded kills the build's process group and Lock
+    releases before exit. Restores the previous handler on return; no-op off the main thread."""
+    sigterm = getattr(signal, "SIGTERM", None)
+    if sigterm is None or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def _on_sigterm(signum, _frame):
+        raise SystemExit(128 + signum)
+
+    prev = signal.signal(sigterm, _on_sigterm)
+    try:
+        yield
+    finally:
+        signal.signal(sigterm, prev)
+
+
 def main(argv=None):
     """CLI entry point. Library failures that today's commands report as a message and exit
     1 (an unknown index name, a path no docs entry selects) are caught here. Everything it
@@ -1256,18 +1276,19 @@ def main(argv=None):
     arm_memory_cap()
     if SETTINGS_ERROR is not None:
         sys.exit("settings: %s" % SETTINGS_ERROR)
-    try:
-        return _main(sys.argv[1:] if argv is None else list(argv))
-    except doc_corpus.NeverIndexed as e:
-        sys.exit(str(e))
-    except doc_corpus.NotSelected as e:
+    with _sigterm_as_exit():
         try:
-            reg = load_registry()
-        except Exception:
-            reg = None
-        sys.exit(str(e) + not_selected_hint(sys.argv[1:] if argv is None else list(argv), reg))
-    except (UnknownIndex, routing.RoutingError) as e:
-        sys.exit(str(e))
+            return _main(sys.argv[1:] if argv is None else list(argv))
+        except doc_corpus.NeverIndexed as e:
+            sys.exit(str(e))
+        except doc_corpus.NotSelected as e:
+            try:
+                reg = load_registry()
+            except Exception:
+                reg = None
+            sys.exit(str(e) + not_selected_hint(sys.argv[1:] if argv is None else list(argv), reg))
+        except (UnknownIndex, routing.RoutingError) as e:
+            sys.exit(str(e))
 
 
 def _main(argv):
@@ -1380,8 +1401,10 @@ def _resolve_and_log_routing(reg, opts, names=None):
             n_routed = len(plan.by_index.get(idx_name, ()))
             print("[%s] routing: %d sessions in %.2fs"
                   % (idx_name, n_routed, plan.index_durations[idx_name]), flush=True)
+        total_sessions = (sum(len(plan.by_index.get(idx_name, ())) for idx_name in allowed)
+                          if allowed is not None else len(plan.placements))
         print("[routing] finished %s: %d sessions in %.1fs (cache hits %d, misses %d, unplaced %d)" % (
-            now_iso(), len(plan.placements), routing_s,
+            now_iso(), total_sessions, routing_s,
             plan.cache_hits, plan.cache_misses, len(plan.unplaced)), flush=True)
     else:
         print("[routing] finished %s: in %.1fs" % (now_iso(), routing_s), flush=True)
@@ -1468,7 +1491,7 @@ def last_error(name):
 
 def record_streak(name, error):
     """logs/streaks/NAME holds "RUNS SINCE": the failed runs in a row and the epoch second the streak began.
-    fleetwatch.index_health.read_streak reads it (a file holding RUNS alone has no start)."""
+    fleetwatch.index_health.read_streak reads it (a count-only file gets a start time on the next failure)."""
     streak_file = ROOT / "logs" / "streaks" / name
     try:
         parts = streak_file.read_text().split() if streak_file.exists() else []
@@ -1482,11 +1505,11 @@ def record_streak(name, error):
                 f.write("%s %s recovered after %d failed run(s)\n" % (now_iso(), name, streak))
             streak_file.unlink()
         return
-    if not streak:
+    if not streak or since is None:
         since = int(time.time())
     streak += 1
     streak_file.parent.mkdir(parents=True, exist_ok=True)
-    streak_file.write_text(str(streak) if since is None else "%d %d" % (streak, since))
+    streak_file.write_text("%d %d" % (streak, since))
     with open(FAILURES_LOG, "a") as f:
         f.write("%s %s FAILED (%d in a row): %s\n" % (now_iso(), name, streak, error))
 
