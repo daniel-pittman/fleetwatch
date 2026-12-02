@@ -333,6 +333,8 @@ def parse_output(data):
             raise PersonaError(f"line {number}: not an object")
         if set(value) == {"mark"}:
             token = value["mark"]
+            if isinstance(token, str) and any(0xd800 <= ord(c) <= 0xdfff for c in token):
+                raise PersonaError(f"line {number}: invalid text")
             if mark is not None or not isinstance(token, str) or not 1 <= len(token) <= 512 or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in token):
                 raise PersonaError(f"line {number}: invalid or second mark")
             mark = token
@@ -344,6 +346,8 @@ def parse_output(data):
             raise PersonaError(f"line {number}: invalid or duplicate id")
         if not isinstance(item_key, str) or len(item_key) > 200 or not isinstance(summary, str):
             raise PersonaError(f"line {number}: invalid key or summary")
+        if any(0xd800 <= ord(c) <= 0xdfff for c in summary):
+            raise PersonaError(f"line {number}: invalid text")
         seen.add(ident)
         try:
             digest = _digest(item_key)

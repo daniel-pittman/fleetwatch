@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -210,6 +211,30 @@ class PersonaTests(unittest.TestCase):
         self.assertEqual(2, self.call("check", "daily")[0])
         self.set_case(signal=True)
         self.assertIn("signal", self.call("check", "daily")[1])
+
+    def test_escaped_surrogates_fail_without_pending(self):
+        pending = self.state / "fleetwatch" / "persona" / "daily" / "one.pending.json"
+        for line in ({"id": "item", "summary": "bad \ud800 text"}, {"mark": "bad\udfff"}):
+            with self.subTest(line=line):
+                self.set_case(lines=[line])
+                code, output, _ = self.call("check", "daily")
+                self.assertEqual(2, code)
+                self.assertIn("FAIL one (line 1: invalid text)", output)
+                self.assertFalse(pending.exists())
+
+    def test_ascii_entry_point_keeps_engine_lines(self):
+        self.set_case(lines=[{"id": "item", "summary": "caf\u00e9"}])
+        env = dict(os.environ, FLEETWATCH_NO_MIGRATE="1", PYTHONPATH=str(Path(__file__).parent.parent),
+                   FLEETWATCH_CONFIG_DIR=str(self.config), XDG_STATE_HOME=str(self.state),
+                   XDG_DATA_HOME=str(self.root / "data"), FLEETWATCH_STATUS_DIR=str(self.root / "status"),
+                   FLEETWATCH_SESSIONS_DIR=str(self.root / "sessions"), HOME=str(self.root / "home"),
+                   LC_ALL="en_US.US-ASCII", PYTHONIOENCODING="ascii")
+        run = subprocess.run([sys.executable, "-m", "fleetwatch", "persona", "check", "daily"],
+                             env=env, capture_output=True, text=True, encoding="ascii")
+        self.assertEqual(10, run.returncode, run.stderr)
+        self.assertTrue(run.stdout.splitlines())
+        self.assertTrue(all(line.startswith(("NEW ", "CHANGED ", "GONE ", "FAIL ", "QUIET "))
+                            for line in run.stdout.splitlines()))
 
     def test_mark_ack_retry_and_private_state(self):
         log = self.root / "actions"

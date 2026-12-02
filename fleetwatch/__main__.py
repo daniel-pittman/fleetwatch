@@ -69,6 +69,10 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     if "--demo" not in argv:
         migrate.migrate_defaults()
+    try:
+        sys.stdout.reconfigure(errors="replace")
+    except Exception:  # pragma: no cover
+        pass
     if argv[:1] == ["iterm"]:
         from . import overlay
         return overlay.main(argv[1:])
@@ -137,10 +141,6 @@ def main(argv=None):
                      ("jobs", args.jobs_dir), ("status", args.status_dir)):
         if val and not args.demo:
             paths[key] = val
-    try:
-        sys.stdout.reconfigure(errors="replace")
-    except Exception:  # pragma: no cover
-        pass
     interactive = sys.stdout.isatty() and sys.stdin.isatty()
     if args.once or args.json or not interactive:
         from .render_text import snapshot
