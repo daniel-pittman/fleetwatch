@@ -44,6 +44,7 @@ TOOL_RECORDS = ("function_call", "custom_tool_call")
 OUTPUT_MARKERS = (b'"type":"function_call_output"', b'"type":"custom_tool_call_output"',
                   b'"type":"reasoning"')
 HEAD = 400
+SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 
 
 class ZstdError(RuntimeError):
@@ -62,10 +63,15 @@ def zstd_path():
     return path
 
 
+def replace_surrogates(text):
+    """Replace lone surrogates JSON can decode but UTF-8 cannot encode."""
+    return SURROGATE_RE.sub("\ufffd", text)
+
+
 def short_home(path):
     """`path` with the home folder written as ~, so the stored folder names no account."""
     home = str(Path.home())
-    path = " ".join(str(path or "").split())
+    path = " ".join(replace_surrogates(str(path or "")).split())
     return "~" + path[len(home):] if path == home or path.startswith(home + os.sep) else path
 
 
@@ -74,7 +80,7 @@ def text_blocks(content, kind):
     blocks with string text yields nothing."""
     if not isinstance(content, list):
         return []
-    return [b["text"] for b in content
+    return [replace_surrogates(b["text"]) for b in content
             if isinstance(b, dict) and b.get("type") == kind and isinstance(b.get("text"), str)
             and b["text"].strip()]
 
@@ -246,10 +252,11 @@ def parse(path, offset, line_no, next_n, opts=None, rules=DEFAULT_RULES, counts=
                     if cur is not None:
                         cur["end_line"] = prev_end
                         records.append(cur)
-                    cur = start(subagent, "subagent", str(p.get("author") or "agent")[:80], body,
+                    name = replace_surrogates(str(p.get("author") or "agent")[:80])
+                    cur = start(subagent, "subagent", name, body,
                                 ts or "1970-01-01T00:00:00Z", at, line_no)
             elif typ == "response_item" and ptype in TOOL_RECORDS and cur is not None:
-                name = str(p.get("name") or "?")
+                name = replace_surrogates(str(p.get("name") or "?"))
                 cur["tools"][name] = cur["tools"].get(name, 0) + 1
     if cur is not None:
         records.append(cur)
@@ -288,7 +295,7 @@ class CodexSource:
             return None, None
         p = d.get("payload") if isinstance(d.get("payload"), dict) else {}
         raw_cwd = p.get("cwd")
-        cwd = raw_cwd.strip() if isinstance(raw_cwd, str) and raw_cwd.strip() else None
+        cwd = replace_surrogates(raw_cwd.strip()) or None if isinstance(raw_cwd, str) else None
         ts = p.get("timestamp") if valid_stamp(p.get("timestamp")) else (
             d.get("timestamp") if valid_stamp(d.get("timestamp")) else None)
         return cwd, ts

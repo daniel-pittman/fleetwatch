@@ -250,6 +250,23 @@ class Codex(unittest.TestCase):
         self.assertEqual(source.stats()["lines_skipped"], 2)
         self.assertEqual(source.stats()["files_failed"], [])
 
+    def test_lone_surrogates_are_replaced_before_scanning(self):
+        ts = "2026-03-01T10:00:01Z"
+        self.write([meta(cwd="/Users/alex/widget\ud800"),
+                    msg("user", "Check the dial \udfff and the compass 🧭", ts),
+                    msg("assistant", "The dial \ud800 is aligned", ts),
+                    call("dial\udfff", ts),
+                    rec("response_item", dict(type="agent_message", author="probe\ud800",
+                                              content=[dict(type="input_text", text="Result \udfff")]), ts)])
+        records, stats = self.load(real_scanner(self))
+        user, agent = records
+        self.assertEqual(user["user_text"], "Check the dial \ufffd and the compass 🧭")
+        self.assertEqual(user["assistant"], ["The dial \ufffd is aligned"])
+        self.assertEqual(user["tools"], {"dial\ufffd": 1})
+        self.assertEqual(user["cwd"], "/Users/alex/widget\ufffd")
+        self.assertEqual((agent["sender_name"], agent["user_text"]), ("probe\ufffd", "Result \ufffd"))
+        self.assertEqual(stats["files_failed"], [])
+
     def test_a_growing_plain_file_is_read_incrementally(self):
         p = self.write(session_lines()[:12])
         scanner = FakeScanner()
