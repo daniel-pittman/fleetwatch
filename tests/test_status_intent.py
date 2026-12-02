@@ -471,8 +471,9 @@ class StatusIntent(Tree):
         doc["upcoming"][0]["due"] = "bad-date"
         with open(self.target, "w") as fh:
             json.dump(doc, fh)
-        code, _, err = self.write_status({"upcoming": [{"what": "Real task", "due": "2026-12-11", "yours": True}]})
+        code, _, err = self.write_status({})
         self.assertEqual(code, 2, err)
+        self.assertIn("invalid due for stored item", err)
         self.assertIn("Real task", err)
         doc["upcoming"][0]["due"] = "2026-12-10"
         with open(self.target, "w") as fh:
@@ -480,6 +481,27 @@ class StatusIntent(Tree):
         code, _, err = self.write_status({"upcoming": [{"what": "Real task", "due": "bad-date", "yours": True}]})
         self.assertEqual(code, 1, err)
         self.assertIn("Real task", err)
+
+    def test_invalid_stored_due_can_be_dropped_only_when_named(self):
+        self.command("todo", "add", "Broken task", "--due", "2026-12-10")
+        self.command("todo", "add", "Other task", "--due", "2026-12-11")
+        doc = self.doc()
+        broken, other = doc["upcoming"]
+        broken["due"] = "bad-date"
+        with open(self.target, "w") as fh:
+            json.dump(doc, fh)
+        before = self.raw()
+        with self.subTest(drop="other item"):
+            code, _, err = self.write_status({"upcoming": []}, "--drop", other["id"])
+            self.assertEqual(code, 2, err)
+            self.assertIn("invalid due for stored item 'Broken task'", err)
+            self.assertIn("fleetwatch status todo done %s" % broken["id"], err)
+            self.assertEqual(self.raw(), before)
+        with self.subTest(drop="broken item"):
+            code, _, err = self.write_status({"upcoming": [other]}, "--drop", broken["id"])
+            self.assertEqual(code, 0, err)
+            self.assertIn("removed %s: Broken task" % broken["id"], err)
+            self.assertEqual(self.doc()["upcoming"], [other])
 
     def test_owner_text_and_kind_edits_under_same_id_need_change(self):
         self.command("todo", "add", "Original", "--due", "2026-12-10")

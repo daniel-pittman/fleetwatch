@@ -360,7 +360,11 @@ def guard_changes(old, doc, drops, changes, now):
             removed.append(item)
         due = item.get("due")
         if due is not None and data.to_epoch(due) is None:
-            raise StatusError("invalid due for stored item %r" % item_label(item), 2)
+            if named_drop and (replacement is None or done):
+                continue
+            selector = item.get("id") or repr(item_label(item))
+            raise StatusError("invalid due for stored item %r. Use fleetwatch status todo done %s to remove it"
+                              % (item_label(item), selector), 2)
         if replacement and replacement.get("due") is not None and data.to_epoch(replacement["due"]) is None:
             raise StatusError("invalid due for item %r" % item_label(replacement), 2)
         try:
