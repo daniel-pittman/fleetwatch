@@ -25,7 +25,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .session_parse import DEFAULT_OPTS, DEFAULT_RULES, index_kind, iso_pair
+from .session_parse import DEFAULT_OPTS, DEFAULT_RULES, SKIP_AUTOMATED_PREFIX, index_kind, iso_pair
 
 PROVIDER = "codex"
 ROLLOUT_RE = re.compile(r"rollout-(?P<ts>\d{4}-\d{2}-\d{2}T[\d-]+)-(?P<sid>[0-9a-f]{8}-[0-9a-f]{4}-"
@@ -44,6 +44,7 @@ TOOL_RECORDS = ("function_call", "custom_tool_call")
 OUTPUT_MARKERS = (b'"type":"function_call_output"', b'"type":"custom_tool_call_output"',
                   b'"type":"reasoning"')
 HEAD = 400
+SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 
 
 class ZstdError(RuntimeError):
@@ -62,10 +63,15 @@ def zstd_path():
     return path
 
 
+def replace_surrogates(text):
+    """Replace lone surrogates JSON can decode but UTF-8 cannot encode."""
+    return SURROGATE_RE.sub("\ufffd", text)
+
+
 def short_home(path):
     """`path` with the home folder written as ~, so the stored folder names no account."""
     home = str(Path.home())
-    path = " ".join(str(path or "").split())
+    path = " ".join(replace_surrogates(str(path or "")).split())
     return "~" + path[len(home):] if path == home or path.startswith(home + os.sep) else path
 
 
@@ -74,18 +80,18 @@ def text_blocks(content, kind):
     blocks with string text yields nothing."""
     if not isinstance(content, list):
         return []
-    return [b["text"] for b in content
+    return [replace_surrogates(b["text"]) for b in content
             if isinstance(b, dict) and b.get("type") == kind and isinstance(b.get("text"), str)
             and b["text"].strip()]
 
 
-def valid_stamp(ts):
+def valid_stamp(ts, tz=None):
     """True when `ts` is a timestamp the renderer can read."""
     if not isinstance(ts, str):
         return False
     try:
-        iso_pair(ts)
-    except ValueError:
+        iso_pair(ts, tz)
+    except (ValueError, OverflowError):
         return False
     return True
 
@@ -125,6 +131,24 @@ class Rollout:
             code = self.proc.wait()
             if code and not exc_type and not self.partial:
                 raise ZstdError("zstd could not read %s: %s" % (self.path.name, err or code))
+
+
+def first_user_text(path):
+    """Read until the first user prompt, ignoring injected context."""
+    with Rollout(path, partial=True) as r:
+        for line in r.fh:
+            if b'"response_item"' not in line[:HEAD]:
+                continue
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            p = d.get("payload") if isinstance(d, dict) and d.get("type") == "response_item" else None
+            if isinstance(p, dict) and p.get("type") == "message" and p.get("role") == "user":
+                body = user_text(p.get("content"))
+                if body:
+                    return body
+    return ""
 
 
 def read_meta(path):
@@ -189,7 +213,13 @@ def parse(path, offset, line_no, next_n, opts=None, rules=DEFAULT_RULES, counts=
                     break
             at, pos = pos, pos + len(line)
             line_no += 1
-            if not line.strip():
+            stripped = line.removeprefix(b"\xef\xbb\xbf").lstrip()
+            if not stripped:
+                continue
+            if not stripped.startswith(b"{"):
+                skip()
+                if cur:
+                    cur["end_line"] = line_no
                 continue
             head = line[:HEAD]
             if b'"response_item"' in head:
@@ -226,30 +256,31 @@ def parse(path, offset, line_no, next_n, opts=None, rules=DEFAULT_RULES, counts=
                 if role == "user":
                     body = user_text(p.get("content"))
                     if body:
-                        if ts is not None and not valid_stamp(ts):
-                            skip()
-                            continue
                         if cur is not None:
                             cur["end_line"] = prev_end
                             records.append(cur)
-                        cur = start(owner, rules.owner_kind, rules.owner_name, body,
-                                    ts or "1970-01-01T00:00:00Z", at, line_no)
+                        if not valid_stamp(ts, rules.tz):
+                            cur = None
+                            skip()
+                            continue
+                        cur = start(owner, rules.owner_kind, rules.owner_name, body, ts, at, line_no)
                 elif role == "assistant" and cur is not None:
                     cur["assistant"] += [t.strip() for t in text_blocks(p.get("content"),
                                                                         "output_text")]
             elif typ == "response_item" and ptype == "agent_message":
                 body = "\n\n".join(t.strip() for t in text_blocks(p.get("content"), "input_text"))
                 if body:
-                    if ts is not None and not valid_stamp(ts):
+                    if ts is not None and not valid_stamp(ts, rules.tz):
                         skip()
                         continue
                     if cur is not None:
                         cur["end_line"] = prev_end
                         records.append(cur)
-                    cur = start(subagent, "subagent", str(p.get("author") or "agent")[:80], body,
+                    name = replace_surrogates(str(p.get("author") or "agent")[:80])
+                    cur = start(subagent, "subagent", name, body,
                                 ts or "1970-01-01T00:00:00Z", at, line_no)
             elif typ == "response_item" and ptype in TOOL_RECORDS and cur is not None:
-                name = str(p.get("name") or "?")
+                name = replace_surrogates(str(p.get("name") or "?"))
                 cur["tools"][name] = cur["tools"].get(name, 0) + 1
     if cur is not None:
         records.append(cur)
@@ -288,7 +319,7 @@ class CodexSource:
             return None, None
         p = d.get("payload") if isinstance(d.get("payload"), dict) else {}
         raw_cwd = p.get("cwd")
-        cwd = raw_cwd.strip() if isinstance(raw_cwd, str) and raw_cwd.strip() else None
+        cwd = replace_surrogates(raw_cwd.strip()) or None if isinstance(raw_cwd, str) else None
         ts = p.get("timestamp") if valid_stamp(p.get("timestamp")) else (
             d.get("timestamp") if valid_stamp(d.get("timestamp")) else None)
         return cwd, ts
@@ -306,8 +337,8 @@ class CodexSource:
 
     def list(self, project_dir, state_dir, automated_prefixes, sessions, exclude_automated):
         """(keep, skipped): every session in the folders as (sort key, session id, path),
-        oldest first. A session in both forms is listed once, as its plain file. Codex runs
-        no automated one-shot sessions of its own to skip, so nothing is skipped."""
+        oldest first. A session in both forms is listed once, as its plain file. When
+        enabled, exclude sessions whose first prompt starts with a configured automated prefix."""
         found = {}
         for d in (project_dir if isinstance(project_dir, (list, tuple)) else [project_dir]):
             for p in sorted(Path(d).rglob("rollout-*.jsonl*")):
@@ -319,7 +350,21 @@ class CodexSource:
                     continue
                 if sid not in found or (found[sid][2].name.endswith(".zst") and not m.group("zst")):
                     found[sid] = (m.group("ts"), sid, p)
-        return sorted(found.values()), {}
+        ordered = sorted(found.values())
+        if not exclude_automated or not automated_prefixes:
+            return ordered, {}
+        prefixes = tuple(automated_prefixes)
+        keep, skipped = [], {}
+        for entry in ordered:
+            _, sid, path = entry
+            try:
+                if first_user_text(path).startswith(prefixes):
+                    skipped[sid] = dict(size=path.stat().st_size, reason=SKIP_AUTOMATED_PREFIX)
+                    continue
+            except (OSError, ZstdError):
+                pass      # leave read failures for parse to report or retry
+            keep.append(entry)
+        return keep, skipped
 
     def present(self, dirs, sid):
         return [str(d) for d in dirs if any(d.rglob("rollout-*-%s.jsonl*" % sid))]

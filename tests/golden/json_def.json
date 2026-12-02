@@ -40,7 +40,7 @@
         "remind": []
       },
       {
-        "name": "Asker Development",
+        "name": "Asker",
         "kind": "interactive",
         "state": "idle",
         "live": false,
@@ -164,7 +164,7 @@
       "kind": "deadline",
       "yours": true,
       "sessions": [
-        "Asker Development"
+        "Asker"
       ],
       "bucket": "this_week",
       "overdue": false
@@ -176,7 +176,7 @@
       "kind": "deploy",
       "yours": false,
       "sessions": [
-        "Asker Development",
+        "Asker",
         "Worker"
       ],
       "bucket": "next_2_wk",
@@ -201,7 +201,7 @@
       "kind": "todo",
       "yours": true,
       "sessions": [
-        "Asker Development"
+        "Asker"
       ],
       "bucket": "no_date",
       "overdue": false
@@ -225,7 +225,7 @@
       "kind": "milestone",
       "yours": false,
       "sessions": [
-        "Asker Development"
+        "Asker"
       ],
       "bucket": "later",
       "overdue": false

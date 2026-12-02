@@ -52,7 +52,7 @@ class OrderTests(World):
         self.assertEqual(marker(nodes[0]), marker(nodes[2]))
 
     def test_grouping_repeats_the_order_inside_each_group(self):
-        g = views.Grouping({"Asker Development": "A", "Worker": "B", "Quiet One": "B",
+        g = views.Grouping({"Asker": "A", "Worker": "B", "Quiet One": "B",
                             "Stuck Session": "A"}, ["A", "B"])
         nodes = self.flat("date", g)
         self.assertEqual([n.key for n in nodes], ["grp:1:A", "grp:1:B"])

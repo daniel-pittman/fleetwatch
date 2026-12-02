@@ -5,7 +5,9 @@ import os
 import sys
 import threading
 import time
+import unittest
 from datetime import datetime, timedelta
+from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(__file__))
@@ -40,6 +42,169 @@ class StatusIntent(Tree):
     def raw(self):
         with open(self.target, "rb") as fh:
             return fh.read()
+
+    def test_scope_commands_round_trip(self):
+        self.command("working-on", "Keep this")
+        self.assertEqual(self.command("scope"), (0, "Scope: all areas on\n", ""))
+        self.assertEqual(self.command("scope", "  Release\t  Notes ", "off")[0], 0)
+        self.assertEqual(self.command("scope", "Billing", "off")[0], 0)
+        self.assertEqual(self.doc()["scope"], {"release notes": False, "billing": False})
+        self.assertEqual(self.doc()["working_on"], "Keep this")
+        self.assertEqual(self.command("scope"), (0, "Scope off: billing, release notes\n", ""))
+        self.assertIn("Scope off: billing, release notes\n", self.command("show")[1])
+        self.assertEqual(self.command("scope", "RELEASE NOTES", "on")[0], 0)
+        self.assertEqual(self.doc()["scope"], {"billing": False})
+        self.assertEqual(self.command("scope", "billing", "on")[0], 0)
+        self.assertNotIn("scope", self.doc())
+        self.assertNotIn("Scope", self.command("show")[1])
+
+    def test_scope_refuses_everyone(self):
+        self.command("working-on", "Keep this")
+        before = self.raw()
+        code, _, err = self.command("scope", " Everyone ", "off")
+        self.assertNotEqual(code, 0)
+        self.assertIn("everyone", err)
+        self.assertEqual(self.raw(), before)
+        code, _, err = self.write_status({"scope": {"EVERYONE": False}})
+        self.assertNotEqual(code, 0)
+        self.assertIn("everyone", err)
+        self.assertEqual(self.raw(), before)
+
+    def test_scope_refuses_a_twenty_first_entry(self):
+        for i in range(20):
+            code, _, err = self.command("scope", "area %d" % i, "off")
+            self.assertEqual(code, 0, err)
+        before = self.raw()
+        code, _, err = self.command("scope", "overflow", "off")
+        self.assertNotEqual(code, 0)
+        self.assertIn("20", err)
+        self.assertEqual(self.raw(), before)
+        excessive = {**self.doc()["scope"], "overflow": False}
+        code, _, err = self.write_status({"scope": excessive})
+        self.assertNotEqual(code, 0)
+        self.assertIn("20", err)
+        self.assertEqual(self.raw(), before)
+
+    def test_scope_payload_validates_and_normalizes_keys(self):
+        for bad, message in (([], "object"), ({"billing": 0}, "boolean"), ({" ": False}, "1 to 40"),
+                             ({"x" * 41: False}, "1 to 40"), ({"x\x7fy": False}, "control")):
+            with self.subTest(scope=bad):
+                code, _, err = self.write_status({"scope": bad})
+                self.assertNotEqual(code, 0)
+                self.assertIn(message, err)
+                self.assertFalse(os.path.exists(self.target))
+        code, _, err = self.write_status({"scope": {" Straße\t  Notes ": False, "Shipping": True}})
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.doc()["scope"], {"strasse notes": False})
+
+    def test_full_write_drops_omitted_scope_and_reports_it(self):
+        code, _, err = self.write_status({"scope": {"release": False}})
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.doc()["scope"], {"release": False})
+        code, _, err = self.write_status({"working_on": "Reviewing docs"})
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("scope", self.doc())
+        self.assertIn('this write drops the scope the last status declared; send "scope" on every write', err)
+
+    def test_takeover_full_write_keeps_omitted_scope(self):
+        code, _, err = self.write_status({"scope": {"release": False}})
+        self.assertEqual(code, 0, err)
+        self.reg("My Session", "sid-next", pid=300)
+        code, out, err = self.write_status({"working_on": "Reviewing docs"})
+        self.assertEqual(code, 0, err)
+        self.assertIn("took over status file from session sid-9", out)
+        self.assertEqual(self.doc()["sessionId"], "sid-next")
+        self.assertEqual(self.doc()["scope"], {"release": False})
+        self.assertNotIn("drops the scope", err)
+
+    def test_unnamed_write_uses_clean_folder_and_id(self):
+        self.reg("Quick Fox", "abcdef01-2345", pid=300,
+                 extra={"nameSource": "derived", "cwd": "/Users/alex/My\x1b Project/"})
+        target = os.path.join(self.paths["status"], "my-project-abcdef01.json")
+        self.assertEqual(self.write_status({}, "--print-path"), (0, target + "\n", ""))
+        code, _, err = self.write_status({"working_on": "Reviewing docs"})
+        self.assertEqual(code, 0, err)
+        self.assertEqual(os.listdir(self.paths["status"]), [os.path.basename(target)])
+        with open(target) as fh:
+            doc = json.load(fh)
+        self.assertEqual(doc["session"], "My Project abcdef01")
+        self.assertEqual(doc["sessionId"], "abcdef01-2345")
+        self.assertIs(doc["unnamed"], True)
+        code, out, err = self.command("show", "--json")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out), doc)
+
+    def test_unnamed_status_uses_session_when_no_folder(self):
+        self.reg("Quick Fox", "abcdef01-2345", pid=300, extra={"nameSource": "derived", "cwd": None})
+        code, _, err = self.command("working-on", "Reviewing docs")
+        self.assertEqual(code, 0, err)
+        with open(os.path.join(self.paths["status"], "session-abcdef01.json")) as fh:
+            doc = json.load(fh)
+        self.assertEqual(doc["session"], "session abcdef01")
+        self.assertIs(doc["unnamed"], True)
+
+    def test_unnamed_helpers_keep_existing_refusal(self):
+        for name, entrypoint in (("wt-docs", "cli"), ("Quick Fox", "sdk-cli")):
+            with self.subTest(name=name, entrypoint=entrypoint):
+                self.reg(name, "abcdef01-2345", pid=300,
+                         extra={"nameSource": "derived", "entrypoint": entrypoint})
+                for code, _, err in (self.command("working-on", "Reviewing docs"),
+                                     self.write_status({"working_on": "Reviewing docs"})):
+                    self.assertEqual(code, 3, err)
+                    self.assertIn("helper sessions don't write status; the session that started you does", err)
+                self.assertEqual(os.listdir(self.paths["status"]), [])
+
+    def test_forced_derived_helper_keeps_its_registry_name(self):
+        self.reg("wt-docs", "abcdef01-2345", pid=300,
+                 extra={"nameSource": "derived", "cwd": "/Users/alex/docs"})
+        target = os.path.join(self.paths["status"], "wt-docs.json")
+        self.assertEqual(self.write_status({}, "--print-path"), (0, target + "\n", ""))
+        code, _, err = self.write_status({"working_on": "Reviewing docs"}, "--force")
+        self.assertEqual(code, 0, err)
+        code, out, err = self.command("--force", "show", "--json")
+        self.assertEqual(code, 0, err)
+        doc = json.loads(out)
+        self.assertEqual(doc["session"], "wt-docs")
+        self.assertEqual(doc["working_on"], "Reviewing docs")
+        self.assertNotIn("unnamed", doc)
+
+    def test_unnamed_rename_keeps_items_and_ids(self):
+        sid = "abcdef01-2345"
+        extra = {"nameSource": "derived", "cwd": "/Users/alex/docs"}
+        automatic = os.path.join(self.paths["status"], "docs-abcdef01.json")
+        renamed = os.path.join(self.paths["status"], "release-docs.json")
+        for writer in ("status", "write-status"):
+            with self.subTest(writer=writer):
+                self.reg("Quick Fox", sid, pid=300, extra=extra)
+                code, _, err = self.command("question", "add", "Which form?")
+                self.assertEqual(code, 0, err)
+                self.assertEqual(self.command("todo", "add", "Send form", "--due", "2026-12-10")[0], 0)
+                with open(automatic) as fh:
+                    before = json.load(fh)
+                self.assertIs(before["unnamed"], True)
+                self.reg("Release Docs", sid, pid=300, extra={**extra, "nameSource": "user"})
+                if writer == "status":
+                    code, _, err = self.command("working-on", "Reviewing docs")
+                else:
+                    code, _, err = self.write_status({"working_on": "Reviewing docs", "questions": ["Which form?"],
+                        "upcoming": [{"what": "Send form", "due": "2026-12-10", "kind": "todo", "yours": True}]})
+                self.assertEqual(code, 0, err)
+                self.assertFalse(os.path.exists(automatic))
+                with open(renamed) as fh:
+                    after = json.load(fh)
+                self.assertEqual(after["session"], "Release Docs")
+                self.assertEqual(after["sessionId"], sid)
+                self.assertNotIn("unnamed", after)
+                self.assertEqual(after["questions"], before["questions"])
+                self.assertEqual(after["upcoming"], before["upcoming"])
+                os.unlink(renamed)
+
+    def test_unnamed_sessions_in_one_folder_have_distinct_files(self):
+        for sid in ("abcdef01-2345", "fedcba98-7654"):
+            self.reg("Quick Fox", sid, pid=300, extra={"nameSource": "derived", "cwd": "/Users/alex/docs"})
+            code, _, err = self.write_status({"working_on": "Reviewing docs"})
+            self.assertEqual(code, 0, err)
+        self.assertEqual(sorted(os.listdir(self.paths["status"])), ["docs-abcdef01.json", "docs-fedcba98.json"])
 
     def test_commands_and_legacy_readers(self):
         due = (datetime.now().astimezone().date() + timedelta(days=3)).isoformat()
@@ -320,8 +485,9 @@ class StatusIntent(Tree):
         doc["upcoming"][0]["due"] = "bad-date"
         with open(self.target, "w") as fh:
             json.dump(doc, fh)
-        code, _, err = self.write_status({"upcoming": [{"what": "Real task", "due": "2026-12-11", "yours": True}]})
+        code, _, err = self.write_status({})
         self.assertEqual(code, 2, err)
+        self.assertIn("invalid due for stored item", err)
         self.assertIn("Real task", err)
         doc["upcoming"][0]["due"] = "2026-12-10"
         with open(self.target, "w") as fh:
@@ -329,6 +495,27 @@ class StatusIntent(Tree):
         code, _, err = self.write_status({"upcoming": [{"what": "Real task", "due": "bad-date", "yours": True}]})
         self.assertEqual(code, 1, err)
         self.assertIn("Real task", err)
+
+    def test_invalid_stored_due_can_be_dropped_only_when_named(self):
+        self.command("todo", "add", "Broken task", "--due", "2026-12-10")
+        self.command("todo", "add", "Other task", "--due", "2026-12-11")
+        doc = self.doc()
+        broken, other = doc["upcoming"]
+        broken["due"] = "bad-date"
+        with open(self.target, "w") as fh:
+            json.dump(doc, fh)
+        before = self.raw()
+        with self.subTest(drop="other item"):
+            code, _, err = self.write_status({"upcoming": []}, "--drop", other["id"])
+            self.assertEqual(code, 2, err)
+            self.assertIn("invalid due for stored item 'Broken task'", err)
+            self.assertIn("fleetwatch status todo done %s" % broken["id"], err)
+            self.assertEqual(self.raw(), before)
+        with self.subTest(drop="broken item"):
+            code, _, err = self.write_status({"upcoming": [other]}, "--drop", broken["id"])
+            self.assertEqual(code, 0, err)
+            self.assertIn("removed %s: Broken task" % broken["id"], err)
+            self.assertEqual(self.doc()["upcoming"], [other])
 
     def test_owner_text_and_kind_edits_under_same_id_need_change(self):
         self.command("todo", "add", "Original", "--due", "2026-12-10")
@@ -407,3 +594,30 @@ class StatusIntent(Tree):
         code, _, err = self.command("todo", "add", "Team event", "--due", "2026-12-10", "--theirs")
         self.assertEqual(code, 0, err)
         self.assertFalse(self.doc()["upcoming"][0]["yours"])
+
+    def test_not_yours_alias_adds_nonowner_item(self):
+        code, _, err = self.command("todo", "add", "Team event", "--due", "2026-12-10", "--not-yours")
+        self.assertEqual(code, 0, err)
+        self.assertFalse(self.doc()["upcoming"][0]["yours"])
+
+
+class StatusDocs(unittest.TestCase):
+    readme = Path(__file__).resolve().parents[1] / "README.md"
+
+    def test_setup_leads_with_status_and_uses_full_writes_for_loops(self):
+        instructions = self.readme.read_text().split("```markdown\n   ## fleetwatch: report your status", 1)[1]
+        instructions = instructions.split("   ```", 1)[0]
+        self.assertIn("fleetwatch status", instructions)
+        self.assertLess(instructions.index("fleetwatch status"), instructions.index("fleetwatch write-status"))
+        self.assertRegex(" ".join(instructions.split()), r"loop or schedule.*fleetwatch write-status")
+
+    def test_help_and_readme_describe_takeover_and_protected_omission(self):
+        notes = self.readme.read_text().split("### `fleetwatch write-status` in detail", 1)[1]
+        notes = notes.split("\n## ", 1)[0]
+        help_text = write_status.build_parser().format_help()
+        for source, text in (("README", notes), ("help", help_text)):
+            prose = " ".join(text.replace("`", "").split())
+            with self.subTest(source=source):
+                self.assertNotIn("Absent fields are not written", prose)
+                self.assertIn("A takeover carries the old file forward", prose)
+                self.assertIn("A write that omits upcoming is refused while a protected item is stored", prose)

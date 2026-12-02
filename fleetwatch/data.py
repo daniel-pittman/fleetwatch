@@ -411,7 +411,7 @@ def build_records(paths, now, warnings, ppids=None, failed=None):
         for r in matches:
             r["status"] = sf
             r["activity"].append(to_epoch(sf.get("updated")))
-            if r["name"] != name and r.get("name_since"):
+            if sf.get("unnamed") is not True and r["name"] != name and r.get("name_since"):
                 r["renamed_from"] = (name, r["name_since"])
 
     records = []
@@ -615,6 +615,7 @@ def make_row(r, now):
         "busy_helpers": len(busy_kids), "quiet": quiet,
         "updated": upd if upd is not None else r["last"],
         "renamed_from": renamed_from(r, now),
+        "unnamed": sf.get("unnamed") is True,
         "working_on": clean(sf["working_on"]) if sf.get("working_on") else "",
         "tasks": [],
         "for_you": bool(stuck is not None or helper_stuck or qs),
@@ -708,6 +709,7 @@ def gone_row(r, name, now):
         "stuck": None, "helper_stuck": [], "qs": [], "q_helpers": [], "q_keys": [], "q_tell": [],
         "working": False, "busy_helpers": 0,
         "quiet": None, "updated": upd if upd is not None else r.get("last"), "renamed_from": None,
+        "unnamed": sf.get("unnamed") is True,
         "working_on": "", "tasks": [], "for_you": False, "gone": True,
     }
 
@@ -775,7 +777,9 @@ def task_label(t):
 # ---------------------------------------------------------------- coming up
 
 DATE_ONLY = re.compile(r"\d{4}-\d{2}-\d{2}")
-SHORT_SUFFIX = re.compile(r"\s+(Development|Assistant|Planning)$")
+# settings.toml [board] name_suffixes as a compiled pattern, keyed on the file's path and
+# modification time so an edit applies at the next draw; None matches nothing.
+SHORT_SUFFIX = {"key": None, "pattern": None}
 MARKERS_UTF8 = {"yours": ("✎", 1), "checkin": ("•", 1), "deadline": ("⏰", 2), "deploy": ("▲", 1),
                 "meeting": ("●", 1), "milestone": ("◆", 1), "todo": ("•", 1)}
 MARKERS_ASCII = {"yours": "+", "checkin": "-", "deadline": "!", "deploy": "^", "meeting": "o",
@@ -786,8 +790,25 @@ BUCKET_ORDER = ("overdue", "this_week", "next_2_wk", "later", "no_date")
 
 
 def short_name(name):
-    """Session name without a trailing Development/Assistant/Planning, cut to about 22 characters."""
-    return trunc(SHORT_SUFFIX.sub("", clean(name)).strip(), 22, True)
+    """Session name without a trailing word from settings.toml [board] name_suffixes (default
+    none), cut to about 22 characters. A value that is not a list is ignored, and so is an entry
+    that is not a nonempty string, because the board must still draw."""
+    from . import settings
+    path = settings.settings_path()
+    try:
+        key = (path, os.stat(path).st_mtime_ns)
+    except OSError:
+        key = (path, None)
+    if SHORT_SUFFIX["key"] != key:
+        board = settings.load(path).get("board") if key[1] is not None else None
+        words = board.get("name_suffixes") if isinstance(board, dict) else None
+        words = [w.strip() for w in words if isinstance(w, str) and w.strip()] if isinstance(words, list) else []
+        SHORT_SUFFIX.update(key=key, pattern=re.compile(r"\s+(?:%s)$" % "|".join(map(re.escape, words)))
+                            if words else None)
+    text = clean(name).strip()
+    if SHORT_SUFFIX["pattern"] is not None:
+        text = SHORT_SUFFIX["pattern"].sub("", text).strip()
+    return trunc(text, 22, True)
 
 
 def parse_due(value):

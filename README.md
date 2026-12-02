@@ -102,20 +102,20 @@ fleetwatch runs five background jobs, as launchd agents on macOS (in `~/Library/
    ```markdown
    ## fleetwatch: report your status (every session)
 
-   Every session reports its status by piping JSON to `fleetwatch write-status`:
-   - `working_on`: one line on what you are doing now.
-   - `questions`: the decisions waiting on me, a few words each. Remove a question
+   Use `fleetwatch status` to report what you are doing and what you need from me.
+   - Use `fleetwatch status working-on "Reviewing invoices"` at the end of a turn
+     that leaves work running.
+   - Use `fleetwatch status question add "Approve the refund?"` for decisions
+     waiting on me. Remove a question with `fleetwatch status question answer ID`
      in the same turn it is answered.
-   - `upcoming`: only the dated things I must do myself, each with `what`, `due`
-     (YYYY-MM-DD), `kind` (deadline, deploy, meeting, milestone, todo or checkin)
-     and `"yours": true`. When the real date is unknown, use `"kind": "checkin"`
-     with the day to look again.
+   - Use `fleetwatch status todo add "Send the form" --due YYYY-MM-DD` for dated
+     things I must do myself. When the real date is unknown, add `--kind checkin`
+     and use the day I should look again.
 
-   Write it whenever your questions change, and at the end of any turn that leaves
-   work running. A session on a loop or schedule writes its status on every
-   firing, not only when something changes. Only named sessions report: subagents, worktree lanes and
-   headless `claude -p` runs do not write it (their session does), and an
-   unnamed session names itself first with `/rename`.
+   If you run on a loop or schedule, send a full JSON update to
+   `fleetwatch write-status` on every firing. Carry forward open questions and
+   upcoming items, and include a current `working_on` line.
+   A session reports on behalf of its subagents, worktree lanes and headless runs.
 
    Recommended, if you look after GitHub repos: declare `watches` (see Watches
    in the fleetwatch README) for the repos you own, and run
@@ -483,7 +483,7 @@ poll_seconds = 20
 
 ## How sessions report
 
-The board reads four inputs and never changes any of them except the status folder, which `write-status` and `prune` write. The board itself keeps only its own `state.json` and `groups.toml` in the config folder.
+The board reads four inputs. The `status`, `write-status` and `prune` commands write to the status folder. The board itself keeps only its own `state.json` and `groups.toml` in the config folder.
 
 1. `claude agents --json` (override with `--command` or `FLEETWATCH_AGENTS_CMD`). Interactive entries carry `status`, background entries carry `state`; both are read. On failure or an unexpected shape, one warning prints and the registry carries on alone.
 2. `~/.claude/sessions/*.json` (`--sessions-dir`, `FLEETWATCH_SESSIONS_DIR`). Only `.json` files are opened, never `.key`. Registry status `waiting` and `blocked` both mean a prompt is waiting.
@@ -506,11 +506,14 @@ The join order is the file's `sessionId` against the live session with that ID, 
 
 ### `fleetwatch status` for single changes
 
-Run these commands from the named session that owns the file. They preserve its other fields and item IDs:
+Run these commands from the session that owns the file. They preserve its other fields and item IDs:
 
 ```
 fleetwatch status show
 fleetwatch status show --json
+fleetwatch status scope
+fleetwatch status scope "Release notes" off
+fleetwatch status scope "Release notes" on
 fleetwatch status working-on "adding retry to the invoice job"
 fleetwatch status todo add "Send form" --due 2026-12-10
 fleetwatch status todo add "Attend launch" --due 2026-12-10 --theirs
@@ -524,6 +527,8 @@ fleetwatch status clear --questions
 
 `--not-yours` is an alias for `--theirs`. `done`, `remove` and `answer` accept an item ID prefix of at least four characters or a unique part of its text. An empty or ambiguous match is refused, with candidates listed. `todo remove` and `clear` are intentional removals; use `show` first to review the current file.
 
+Every fleet lesson area reaches the session by default. Use `status scope` to list areas turned off, and `status scope AREA off` or `on` to change one. Area keys use collapsed whitespace and case folding, take 1 to 40 characters, and exclude control characters. You can turn off up to 20 areas. The `everyone` area reaches every session.
+
 ### `fleetwatch write-status` in detail
 
 Use `fleetwatch status` for one change. For a complete replacement, send JSON to `write-status`:
@@ -532,13 +537,16 @@ Use `fleetwatch status` for one change. For a complete replacement, send JSON to
 echo '{"working_on": "adding retry to the invoice job", "questions": ["Should refunds over the limit need a second approver?"]}' | fleetwatch write-status
 ```
 
-- stdin takes JSON with any of `persona`, `cadence_min`, `working_on`, `questions`, `upcoming`, `remind`, `watches` (see Watches). Absent fields are not written (no merge with the old file). Strings go through `clean()`; a malformed payload exits 1 with a message.
+- stdin takes JSON with any of `persona`, `cadence_min`, `working_on`, `questions`, `upcoming`, `remind`, `watches` (see Watches), or `scope`. A takeover carries the old file forward. A write that omits `upcoming` is refused while a protected item is stored unless you explicitly drop it. Strings go through `clean()`. A malformed payload exits 1 with a message.
+- Set `"scope": {"release notes": false}` to turn an area off. The file stores only entries set to `false`. A full write that leaves out a stored scope drops it and prints a note. A takeover carries the scope forward.
 - It finds the calling session by walking its process ancestry to the first pid with a `~/.claude/sessions/<pid>.json`, and stamps `session`, `sessionId` and `updated` (local offset). With no session above it, it exits 2 and writes nothing. A helper subagent that calls it resolves to its parent session, which is the right owner.
 - It writes `~/.claude/state/fleetwatch/<slug-of-current-name>.json` atomically, then deletes any other file in that folder with the same `sessionId` (the file under the old name after a rename). Other files with a different or missing `sessionId` are left alone.
 - A stopped session's status file under the same name is taken over by the new session, preserving its fields and item IDs on the first write. If both sessions are live, the command refuses the write and asks you to `/rename` one of them.
 - Protected upcoming items (your items and items past due or due within seven days) cannot be silently dropped, completed by omission, moved to a later date, or stripped of their due date. Pass `--drop ID-OR-TEXT` for an intentional removal, or `--change ID-OR-TEXT` for an intentional change. Rewriting your item's text, kind, or ownership under the same ID also needs `--change`. The command reports removed questions and upcoming items.
+- To remove a stored item with an unreadable due date, omit it and pass `--drop ID-OR-TEXT`, or run `fleetwatch status todo done ID`.
 - An `upcoming` item is refused, and nothing is written, when it has a key other than `what`, `due`, `kind` and `yours` (a date under `when`, `date`, `by` or `deadline` gets "did you mean due?"), a `kind` that is not one fleetwatch knows, or `"yours": true` with no `due`. Every item of yours has a date; when the real one is unknown the error suggests a `"kind": "checkin"` item with the day to look again. The error goes back to the session that wrote it, so it learns the format on the spot. Files already in the folder are read as before.
-- It refuses, exit 3 with nothing written, when the calling session looks like a helper: a registry name that matches a worktree or run id (`wt-`, `run-`, `t<N>-`, a bare id), a headless `-p` or SDK run (entrypoint `sdk-...`), or a session whose name Claude Code derived itself instead of someone choosing it. The message says what to do ("helper sessions don't write status; the session that started you does", or "name this session with /rename to report status"). `--force` writes anyway, for the rare legitimate case. This keeps orphan questions from helpers off the board.
+- It refuses, exit 3 with nothing written, when the calling session looks like a helper. That includes a registry name that matches a worktree or run ID (`wt-`, `run-`, `t<N>-`, a bare ID) or an entrypoint starting with `sdk-`. The session that started the helper reports for it. `--force` writes anyway.
+- An interactive session with a generated name reports under its folder name and the first eight characters of its session ID, such as `billing abcd1234`. The board marks it `unnamed: /rename it`. After `/rename`, the next write moves the file to the chosen name.
 - `--print-path` prints the target path. `--dry-run` prints the JSON it would write; the helper refusal applies to it too, so use `--force` to preview as a helper. `--sessions-dir` and `--status-dir` override the folders.
 
 ## Watches
@@ -846,6 +854,13 @@ owner_name = "Your Name"      # optional
 ```
 
 `timezone` sets the zone every date is shown in. A date-only `due` (`2026-10-28`) means midnight at the start of that day in this zone. A bad value falls back to the system zone.
+
+The timeline names each item's session in a short column. If your session names share a trailing word, list it and the column drops it (whole words, at the end of the name, one per name); an edit applies at the next draw, and a value that is not a list of words is ignored:
+
+```toml
+[board]
+name_suffixes = ["Team", "Lane"]  # "Billing Team" shows as "Billing"; default none
+```
 
 An index failure streak alerts, on the board's Needs you tab, in `fleetwatch doctor` and through `fleetwatch notify`, once the index's scheduled refresh has failed `index_failure_runs` runs in a row or for `index_failure_hours` hours, whichever comes first:
 

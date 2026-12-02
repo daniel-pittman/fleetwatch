@@ -814,7 +814,7 @@ def selected(reg, name):
 
 
 # A plain index has no transcripts, tagging or scrub: it is a hand-maintained
-# document index (the methodology library, a knowledge base) with its own
+# document index (a methodology library, a knowledge base) with its own
 # rebuild commands. The refresher runs those commands, in order, only when a
 # source file is newer than the index file, and records the run like any other.
 # Its scripts locate the corpus beside themselves, so the whole index (scripts,

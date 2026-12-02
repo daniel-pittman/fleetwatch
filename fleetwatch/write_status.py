@@ -14,8 +14,8 @@ import uuid
 from . import data, prune, watches
 from .config import atomic_write
 
-FIELDS = ("persona", "cadence_min", "working_on", "questions", "upcoming", "remind", "watches")
-STAMPED = ("session", "sessionId", "updated")
+FIELDS = ("persona", "cadence_min", "working_on", "questions", "upcoming", "remind", "watches", "scope")
+STAMPED = ("session", "sessionId", "updated", "unnamed")
 MAX_INPUT = 256 * 1024
 HELPER_ENTRYPOINT = "sdk-"   # Claude Code records this for -p and SDK runs (resume.HELPER_ENTRYPOINT)
 
@@ -60,15 +60,22 @@ def find_record(sessions_dir, ppids, start_pid):
 def helper_reason(rec):
     """Why this registry record is a helper session (a message naming the fix), or None.
 
-    Helpers are worktree lanes and run ids (data.HELPER_NAME), headless `-p` and SDK runs, and a session
-    whose name Claude Code derived itself. The session that started a helper reports for it."""
+    Helpers are worktree lanes and run ids (data.HELPER_NAME), headless `-p` and SDK runs.
+    The session that started a helper reports for it."""
     name = data.clean(rec["name"]).strip()
     if data.HELPER_NAME.search(name) or str(rec.get("entrypoint") or "").startswith(HELPER_ENTRYPOINT):
         return "helper sessions don't write status; the session that started you does"
-    source = rec.get("nameSource")
-    if isinstance(source, str) and source and source != "user":
-        return "name this session with /rename to report status (only named sessions write status)"
     return None
+
+
+def status_name(rec):
+    """The status name and whether it was assigned to an unnamed session."""
+    source = rec.get("nameSource")
+    if isinstance(source, str) and source and source != "user" and not helper_reason(rec):
+        cwd = rec.get("cwd")
+        folder = data.clean(os.path.basename(os.path.normpath(cwd))).strip() if isinstance(cwd, str) and cwd else ""
+        return "%s %s" % (folder or "session", rec["sessionId"][:8]), True
+    return data.clean(rec["name"]).strip(), False
 
 
 def _text(value, field):
@@ -81,6 +88,32 @@ def _when(value, field):
     if data.to_epoch(value) is None or not isinstance(value, str):
         raise StatusError("%s must be an ISO 8601 time" % field)
     return value
+
+
+def scope_key(name):
+    key = " ".join(name.split()).casefold()
+    if not 1 <= len(key) <= 40:
+        raise StatusError("a scope area key must be 1 to 40 characters")
+    if data.clean(key) != key:
+        raise StatusError("a scope area key cannot contain control characters")
+    if key == "everyone":
+        raise StatusError("the everyone area reaches every session and cannot be turned off")
+    return key
+
+
+def validate_scope(value):
+    if not isinstance(value, dict):
+        raise StatusError("scope must be an object")
+    scope = {}
+    for name, enabled in value.items():
+        key = scope_key(name)
+        if not isinstance(enabled, bool):
+            raise StatusError("a scope value must be a boolean")
+        if not enabled:
+            scope[key] = False
+    if len(scope) > 20:
+        raise StatusError("scope can turn off at most 20 areas")
+    return scope
 
 
 UPCOMING_KEYS = ("what", "due", "kind", "yours", "id", "done")
@@ -176,6 +209,8 @@ def validate(payload):
                 out[key] = watches.validate(val)
             except watches.WatchError as exc:
                 raise StatusError(str(exc)) from None
+        elif key == "scope":
+            out[key] = validate_scope(val)
     return out
 
 
@@ -325,7 +360,11 @@ def guard_changes(old, doc, drops, changes, now):
             removed.append(item)
         due = item.get("due")
         if due is not None and data.to_epoch(due) is None:
-            raise StatusError("invalid due for stored item %r" % item_label(item), 2)
+            if named_drop and (replacement is None or done):
+                continue
+            selector = item.get("id") or repr(item_label(item))
+            raise StatusError("invalid due for stored item %r. Use fleetwatch status todo done %s to remove it"
+                              % (item_label(item), selector), 2)
         if replacement and replacement.get("due") is not None and data.to_epoch(replacement["due"]) is None:
             raise StatusError("invalid due for item %r" % item_label(replacement), 2)
         try:
@@ -426,12 +465,14 @@ def build_parser():
     p = argparse.ArgumentParser(
         prog="fleetwatch write-status",
         description="Write this session's status file from JSON on stdin (persona, cadence_min, "
-                    "working_on, questions, upcoming, remind, watches). Absent fields are not written. "
+                    "working_on, questions, upcoming, remind, watches, scope). "
+                    "A takeover carries the old file forward. A write that omits upcoming is refused "
+                    "while a protected item is stored unless you explicitly drop it. "
                     "For single changes use fleetwatch status.")
     p.add_argument("--print-path", action="store_true", help="print the file it would write and exit")
     p.add_argument("--dry-run", action="store_true", help="print the JSON it would write and exit")
     p.add_argument("--force", action="store_true",
-                   help="write even when this session looks like a helper (worktree lane, headless run, unnamed)")
+                   help="write even when this session looks like a helper (worktree lane or headless run)")
     p.add_argument("--drop", action="append", default=[], metavar="ID-OR-TEXT",
                    help="allow removal of this protected upcoming item")
     p.add_argument("--change", action="append", default=[], metavar="ID-OR-TEXT",
@@ -451,7 +492,8 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
         if ppids is None:
             ppids = data.Ancestry(paths.get("ps"))
         rec = find_record(paths["sessions"], ppids, os.getpid() if start_pid is None else start_pid)
-        name, sid = data.clean(rec["name"]).strip(), rec["sessionId"]
+        name, unnamed = status_name(rec)
+        sid = rec["sessionId"]
         target = os.path.join(paths["status"], slug(name) + ".json")
         if args.print_path:
             print(target, file=out)
@@ -475,12 +517,19 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
             old = current(paths["status"], name, sid, paths["sessions"], taken, aside)
             if taken:
                 doc = {**old, **doc}
+            if unnamed:
+                doc["unnamed"] = True
+            else:
+                doc.pop("unnamed", None)
             carry_ids(old, doc)
             removed_q = removed_questions(old, doc)
             removed = guard_changes(old, doc, args.drop, args.change, now)
             doc["upcoming"] = [x for x in doc.get("upcoming", []) if not x.get("done")] if "upcoming" in doc else doc.get("upcoming", [])
             if "upcoming" not in payload and not taken:
                 doc.pop("upcoming", None)
+            dropped_scope = "scope" not in doc and isinstance(old, dict) and bool(old.get("scope"))
+            if not doc.get("scope"):
+                doc.pop("scope", None)
             if args.dry_run:
                 print(json.dumps(doc, indent=1, ensure_ascii=False), file=out)
                 return 0
@@ -502,6 +551,9 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
         if dropped:
             print("fleetwatch write-status: note: this write drops the %s the last status declared; send "
                   "\"watches\" on every write to keep them" % data.plural(dropped, "watch", "watches"), file=err)
+        if dropped_scope:
+            print('fleetwatch write-status: note: this write drops the scope the last status declared; send '
+                  '"scope" on every write to keep it', file=err)
         return 0
     except StatusError as exc:
         print("fleetwatch write-status: %s" % exc, file=err)

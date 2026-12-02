@@ -218,6 +218,8 @@ def needs_nodes(view, now, sort="oldest"):
         if n_q:
             bits.append((plural(n_q, "question"), ""))
         bits += task_bits(x)
+        if x.get("unnamed"):
+            bits.append(("unnamed: /rename it", DIM))
         if x["updated"] is not None:
             bits.append(("updated %s" % ago(now - x["updated"]), DIM))
         for i, (s, style) in enumerate(bits):
@@ -492,6 +494,8 @@ def session_node(x, now):
     if x["persona"]:
         head.append((" (%s)" % x["persona"], ""))
     head += [("  " + state, style)]
+    if x.get("unnamed"):
+        head += [(" · ", DIM), ("unnamed: /rename it", DIM)]
     kids = r["children"]
     if kids:
         head += [(" · ", DIM), (plural(len(kids), "helper"), "")]

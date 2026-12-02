@@ -53,7 +53,7 @@ def build(root, agents_file=None):
             json.dump(d, fh)
 
     reg("Stuck Session", "s1", PARENT_PID, "waiting", 6 * 60)
-    reg("Asker Development", "s2", DEAD_PID, "idle", 40 * 60)
+    reg("Asker", "s2", DEAD_PID, "idle", 40 * 60)
     reg("Worker", "s3", DEAD_PID, "busy", 5 * 60)
     reg("Quiet One", "s4", DEAD_PID, "idle", 2 * 3600)
     reg("Sleeper", "s5", DEAD_PID, "idle", 5 * 3600)
@@ -62,7 +62,7 @@ def build(root, agents_file=None):
     status("stuck.json", session="Stuck Session", persona="Robin", updated=iso(-6 * 60),
            questions=["Which branch should the fix land on?"],
            upcoming=[{"what": "Overdue thing", "due": "2026-10-10", "kind": "deadline", "yours": True}])
-    status("asker.json", session="Asker Development", persona="Piper", updated=iso(-40 * 60),
+    status("asker.json", session="Asker", persona="Piper", updated=iso(-40 * 60),
            questions=[{"q": "Approve the schema change?", "since": iso(-3 * 3600)},
                       "Is the staging deploy allowed this week or should it wait for the freeze to lift and the release train to pass?"],
            remind=["Email the registrar about the term dates"],

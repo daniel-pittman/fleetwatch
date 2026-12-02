@@ -11,7 +11,9 @@ import subprocess
 import tempfile
 import time
 import unittest
+from datetime import timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 from fleetwatch import index_cli
 from fleetwatch.memory import codex_parse, refresh, render, session_parse as sp
@@ -209,6 +211,93 @@ class Codex(unittest.TestCase):
         self.assertEqual(len(recs), 2)
         self.assertEqual(recs[0]["assistant"][-1], "The counter resets on reload.")
         self.assertEqual(st["files_failed"], [])
+
+    def test_an_invalid_user_stamp_cannot_attach_its_answer_to_the_previous_exchange(self):
+        ts = "2026-03-01T10:00:01Z"
+        for invalid in ("invalid", None):
+            with self.subTest(timestamp=invalid):
+                p = self.write([meta(), msg("user", "First question", ts),
+                                msg("assistant", "First answer", ts),
+                                msg("user", "Question without a valid time", invalid),
+                                call("search", ts), msg("assistant", "Answer without a prompt", ts),
+                                msg("user", "Next question", ts),
+                                msg("assistant", "Next answer", ts)])
+                counts = {}
+                records, _ = codex_parse.parse(p, 0, 0, 1, counts=counts)
+                self.assertEqual([(r["user_text"], r["assistant"]) for r in records],
+                                 [("First question", ["First answer"]),
+                                  ("Next question", ["Next answer"])])
+                self.assertEqual((records[0]["end_line"], records[0]["tools"]), (3, {}))
+                self.assertEqual(counts["lines_skipped"], 1)
+
+    def test_a_timestamp_overflow_skips_only_its_exchange(self):
+        ts = "2026-03-01T10:00:01Z"
+        p = self.write([meta(), msg("user", "First question", ts),
+                        msg("assistant", "First answer", ts),
+                        msg("user", "Outside both time zones", "0001-01-01T00:00:00+14:00"),
+                        msg("assistant", "Answer outside both time zones", ts),
+                        msg("user", "Outside the configured time zone", "0001-01-01T00:00:00Z"),
+                        msg("assistant", "Answer outside the configured time zone", ts),
+                        msg("user", "Last question", ts), msg("assistant", "Last answer", ts)])
+        source = codex_parse.CodexSource()
+        rules = sp.TranscriptRules(tz=timezone(timedelta(hours=-8)))
+        with mock.patch.object(sp.DEFAULT_RULES, "tz", timezone.utc):
+            records, cursor, _ = source.parse(p, None, [], {}, rules)
+        self.assertEqual([(r["user_text"], r["assistant"]) for r in records],
+                         [("First question", ["First answer"]),
+                          ("Last question", ["Last answer"])])
+        self.assertEqual(cursor["size"], p.stat().st_size)
+        self.assertEqual(source.stats()["lines_skipped"], 2)
+        self.assertEqual(source.stats()["files_failed"], [])
+
+    def test_lone_surrogates_are_replaced_before_scanning(self):
+        ts = "2026-03-01T10:00:01Z"
+        self.write([meta(cwd="/Users/alex/widget\ud800"),
+                    msg("user", "Check the dial \udfff and the compass 🧭", ts),
+                    msg("assistant", "The dial \ud800 is aligned", ts),
+                    call("dial\udfff", ts),
+                    rec("response_item", dict(type="agent_message", author="probe\ud800",
+                                              content=[dict(type="input_text", text="Result \udfff")]), ts)])
+        records, stats = self.load(real_scanner(self))
+        user, agent = records
+        self.assertEqual(user["user_text"], "Check the dial \ufffd and the compass 🧭")
+        self.assertEqual(user["assistant"], ["The dial \ufffd is aligned"])
+        self.assertEqual(user["tools"], {"dial\ufffd": 1})
+        self.assertEqual(user["cwd"], "/Users/alex/widget\ufffd")
+        self.assertEqual((agent["sender_name"], agent["user_text"]), ("probe\ufffd", "Result \ufffd"))
+        self.assertEqual(stats["files_failed"], [])
+
+    def test_non_objects_passed_over_by_the_prefilter_are_counted(self):
+        lines = session_lines()
+        output_array = '[{"type":"response_item","payload":{"type":"reasoning"}}]\n'
+        lines[5:5] = ['  ["standalone array"]\n', 'null\n', '"standalone string"\n',
+                      '["response_item"]\n', output_array, rec("event_msg", dict(type="token_count"), None)]
+        self.write(lines)
+        records, stats = self.load()
+        self.assertEqual(stats["lines_skipped"], 5)
+        self.assertEqual(stats["files_failed"], [])
+        self.assertEqual([r["user_text"] for r in records], ["Why does the widget count drift?", "Fix it"])
+
+    def test_list_uses_only_the_first_real_prompt_to_exclude_automated_rollouts(self):
+        ts = "2026-03-01T10:00:01Z"
+        prefix = "Scheduled widget inventory:"
+        automated = self.write([meta(), msg("user", "<environment_context>example</environment_context>", ts),
+                                msg("user", prefix + " report at example.com", ts)])
+        manual = self.write([meta(SID2), msg("user", "Check the widgets", ts),
+                             msg("user", prefix + " discuss the report", ts)],
+                            self.plain(SID2, "2026-03-01T11-00-00"))
+        source = codex_parse.CodexSource()
+        with mock.patch.object(codex_parse, "Rollout", wraps=codex_parse.Rollout) as rollout:
+            keep, skipped = source.list(self.root, self.state, (prefix,), "all", True)
+        self.assertEqual([entry[2] for entry in keep], [manual])
+        self.assertEqual(skipped, {SID: {"size": automated.stat().st_size, "reason": "automated-prefix"}})
+        self.assertEqual(rollout.call_args_list, [mock.call(automated, partial=True),
+                                                  mock.call(manual, partial=True)])
+        with mock.patch.object(codex_parse, "Rollout") as rollout:
+            for prefixes, exclude in (((), True), ((prefix,), False)):
+                keep, skipped = source.list(self.root, self.state, prefixes, "all", exclude)
+                self.assertEqual(([entry[2] for entry in keep], skipped), ([automated, manual], {}))
+        rollout.assert_not_called()
 
     def test_a_growing_plain_file_is_read_incrementally(self):
         p = self.write(session_lines()[:12])
@@ -474,7 +563,7 @@ class Codex(unittest.TestCase):
         self.assertEqual([r["user_text"] for r in mine], ["Why does the widget count drift?", "Fix it"])
         self.assertEqual(len([r for r in recs if r["session"] == SID2]), 2)
         self.assertEqual(st["files_failed"], [])
-        self.assertEqual(st["lines_skipped"], 3)
+        self.assertEqual(st["lines_skipped"], 5)
         for r in recs:                                 # every record renders
             render.render_exchange(r, None, None, {}, [])
 

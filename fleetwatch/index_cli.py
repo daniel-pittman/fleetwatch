@@ -236,6 +236,9 @@ def cmd_add(reg, args):
                     help="label of a --docs folder (default docs for one folder, else the folder's "
                          "name); give one per --docs, in order")
     a = ap.parse_args(args)
+    for flag, value in (("--session", a.session), ("--session-id", a.session_id)):
+        if value == "":
+            return _fail("%s must not be empty" % flag)
     r = indexes.refresh()
     paths = data.default_paths()
     whole = FOLDER_SOURCES.get(a.source)

@@ -38,6 +38,14 @@ class CharacterClasses(unittest.TestCase):
         for g in ("[]", "grades/[]/*.md", "[z-a]", "grades/[z-a]/*.md", "grades/[a-bz-a]/*.md"):
             self.assertIsNone(indexes.expand_classes(g), g)
 
+    def test_refusal_explains_which_character_class_problem_it_found(self):
+        for glob, reason in (("[]/*.md", "empty character class"),
+                             ("[z-a]/*.md", "reversed range in a character class"),
+                             ("[!x]/*.md", "negated character class"),
+                             ("[a-z][a-z]/*.md", "too many character class spellings")):
+            with self.subTest(glob=glob):
+                self.assertIn(reason, indexes.docs_path_problem(self.dir, [glob]) or "")
+
     def test_expansion_spells_ranges_and_dedupes(self):
         self.assertEqual(indexes.expand_classes("[a-c]x[mM]"), ["axm", "axM", "bxm", "bxM", "cxm", "cxM"])
         self.assertEqual(indexes.expand_classes("[gg]"), ["g"])
