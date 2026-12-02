@@ -25,7 +25,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .session_parse import DEFAULT_OPTS, DEFAULT_RULES, index_kind, iso_pair
+from .session_parse import DEFAULT_OPTS, DEFAULT_RULES, SKIP_AUTOMATED_PREFIX, index_kind, iso_pair
 
 PROVIDER = "codex"
 ROLLOUT_RE = re.compile(r"rollout-(?P<ts>\d{4}-\d{2}-\d{2}T[\d-]+)-(?P<sid>[0-9a-f]{8}-[0-9a-f]{4}-"
@@ -131,6 +131,24 @@ class Rollout:
             code = self.proc.wait()
             if code and not exc_type and not self.partial:
                 raise ZstdError("zstd could not read %s: %s" % (self.path.name, err or code))
+
+
+def first_user_text(path):
+    """Read until the first user prompt, ignoring injected context."""
+    with Rollout(path, partial=True) as r:
+        for line in r.fh:
+            if b'"response_item"' not in line[:HEAD]:
+                continue
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            p = d.get("payload") if isinstance(d, dict) and d.get("type") == "response_item" else None
+            if isinstance(p, dict) and p.get("type") == "message" and p.get("role") == "user":
+                body = user_text(p.get("content"))
+                if body:
+                    return body
+    return ""
 
 
 def read_meta(path):
@@ -319,8 +337,8 @@ class CodexSource:
 
     def list(self, project_dir, state_dir, automated_prefixes, sessions, exclude_automated):
         """(keep, skipped): every session in the folders as (sort key, session id, path),
-        oldest first. A session in both forms is listed once, as its plain file. Codex runs
-        no automated one-shot sessions of its own to skip, so nothing is skipped."""
+        oldest first. A session in both forms is listed once, as its plain file. When
+        enabled, exclude sessions whose first prompt starts with a configured automated prefix."""
         found = {}
         for d in (project_dir if isinstance(project_dir, (list, tuple)) else [project_dir]):
             for p in sorted(Path(d).rglob("rollout-*.jsonl*")):
@@ -332,7 +350,21 @@ class CodexSource:
                     continue
                 if sid not in found or (found[sid][2].name.endswith(".zst") and not m.group("zst")):
                     found[sid] = (m.group("ts"), sid, p)
-        return sorted(found.values()), {}
+        ordered = sorted(found.values())
+        if not exclude_automated or not automated_prefixes:
+            return ordered, {}
+        prefixes = tuple(automated_prefixes)
+        keep, skipped = [], {}
+        for entry in ordered:
+            _, sid, path = entry
+            try:
+                if first_user_text(path).startswith(prefixes):
+                    skipped[sid] = dict(size=path.stat().st_size, reason=SKIP_AUTOMATED_PREFIX)
+                    continue
+            except (OSError, ZstdError):
+                pass      # leave read failures for parse to report or retry
+            keep.append(entry)
+        return keep, skipped
 
     def present(self, dirs, sid):
         return [str(d) for d in dirs if any(d.rglob("rollout-*-%s.jsonl*" % sid))]

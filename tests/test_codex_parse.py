@@ -278,6 +278,27 @@ class Codex(unittest.TestCase):
         self.assertEqual(stats["files_failed"], [])
         self.assertEqual([r["user_text"] for r in records], ["Why does the widget count drift?", "Fix it"])
 
+    def test_list_uses_only_the_first_real_prompt_to_exclude_automated_rollouts(self):
+        ts = "2026-03-01T10:00:01Z"
+        prefix = "Scheduled widget inventory:"
+        automated = self.write([meta(), msg("user", "<environment_context>example</environment_context>", ts),
+                                msg("user", prefix + " report at example.com", ts)])
+        manual = self.write([meta(SID2), msg("user", "Check the widgets", ts),
+                             msg("user", prefix + " discuss the report", ts)],
+                            self.plain(SID2, "2026-03-01T11-00-00"))
+        source = codex_parse.CodexSource()
+        with mock.patch.object(codex_parse, "Rollout", wraps=codex_parse.Rollout) as rollout:
+            keep, skipped = source.list(self.root, self.state, (prefix,), "all", True)
+        self.assertEqual([entry[2] for entry in keep], [manual])
+        self.assertEqual(skipped, {SID: {"size": automated.stat().st_size, "reason": "automated-prefix"}})
+        self.assertEqual(rollout.call_args_list, [mock.call(automated, partial=True),
+                                                  mock.call(manual, partial=True)])
+        with mock.patch.object(codex_parse, "Rollout") as rollout:
+            for prefixes, exclude in (((), True), ((prefix,), False)):
+                keep, skipped = source.list(self.root, self.state, prefixes, "all", exclude)
+                self.assertEqual(([entry[2] for entry in keep], skipped), ([automated, manual], {}))
+        rollout.assert_not_called()
+
     def test_a_growing_plain_file_is_read_incrementally(self):
         p = self.write(session_lines()[:12])
         scanner = FakeScanner()
