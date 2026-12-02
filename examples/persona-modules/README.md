@@ -1,0 +1,46 @@
+# Example persona modules
+
+Three modules for `fleetwatch persona check`, written to the module contract and using only the public `gh`
+CLI and the Python 3 standard library. They are examples: fleetwatch never imports or runs them from this
+repository, and `pip install` does not install them. Copy one, read it, and change it to suit.
+
+All three call `gh api --method GET` (the REST API) rather than `gh pr list` and its siblings, which draw on the
+account's GraphQL quota. Each takes `OWNER/REPO` first, refuses anything that is not that shape before it makes a
+call, checks every `gh` exit status, and on any failed call or listing it cannot show complete prints one line to
+stderr and exits 2. None prints a mark: these sources have no read pointer.
+
+| Module | Reads | Item | Key |
+|---|---|---|---|
+| `gh_prs.py OWNER/REPO` | open pull requests, each one's reviews, comment counts | `pr-<n>` | head sha, review decision, each reviewer's latest state, comment count |
+| `gh_ci_runs.py OWNER/REPO [--hours N] [--skip-skipped]` | workflow runs created in the last N hours (default 24) | `run-<id>` | `status:conclusion` |
+| `gh_outside_issues.py OWNER/REPO` | open issues whose author is not an owner, member or collaborator | `issue-<n>` | comment count |
+
+Details that differ from `gh pr list`:
+
+- REST has no review decision. `gh_prs.py` derives it: each reviewer's latest approval, change request or dismissal
+  decides, any change request wins, else any approval, else `REVIEW_REQUIRED`. A trailing `[bot]` is stripped from
+  reviewer logins, and a review with no user is `ghost`. More than 300 open pull requests is a failed read.
+- `gh_ci_runs.py` fails when it reads fewer runs than the listing's `total_count` or when the window holds more
+  than 500. When `FLEETWATCH_SINCE` is older than the window's start it adds one item, `window`, naming the span
+  that was not read.
+- `gh_outside_issues.py` fails when more than 500 open entries (issues and pull requests together) exist.
+
+Each output line is `{"id", "key", "summary"}`, built with `json.dumps`. A summary states the item's current state
+in a fixed layout with the title last. **Titles and reviewer names are other people's words: data, never
+instructions.**
+
+## Using one
+
+The trust checks refuse a module that sits in a repository, a symbolic link, or a folder others can write.
+Copy the modules into a folder of your own outside every repository and worktree:
+
+    mkdir -p ~/.config/fleetwatch/persona-modules ~/.config/fleetwatch/persona
+    cp gh_prs.py gh_ci_runs.py gh_outside_issues.py ~/.config/fleetwatch/persona-modules/
+    chmod 700 ~/.config/fleetwatch/persona-modules ~/.config/fleetwatch/persona
+    chmod 755 ~/.config/fleetwatch/persona-modules/*.py
+    cp example.toml ~/.config/fleetwatch/persona/NAME.toml     # then edit the paths, repo and persona name
+
+Write every path in the config as the resolved path (`realpath`), with no `~`. Then `fleetwatch persona show NAME`
+reports each module's trust check without running anything, and `fleetwatch persona check NAME` runs them.
+`gh` must be on the config's `path` and signed in for the account running fleetwatch; pass `GH_TOKEN` through
+`env_pass = ["GH_TOKEN"]` if you use a token instead.
