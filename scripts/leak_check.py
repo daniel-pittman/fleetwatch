@@ -18,6 +18,7 @@ Usage:
     leak_check.py --messages RANGE    scan commit messages in a git revision range
     leak_check.py --history RANGE     scan the lines each commit in RANGE adds, the paths it
                                       touches, and its author and committer addresses
+    leak_check.py --authors RANGE     scan only the author and committer addresses in RANGE
     leak_check.py --text FILE         scan one body (an issue, a pull request, a comment) before
                                       posting it; FILE "-" reads stdin
     --root PATH                       the repository to scan; default: the current folder's
@@ -235,6 +236,29 @@ def address_hits(label, address, terms=()):
             for c, _, _ in scan_text(address, terms) if c in ("email", "private term")]
 
 
+def identity_hits(author, committer, terms=()):
+    """Hits for one commit's author address, and its committer address when that differs."""
+    hits = address_hits("author email", author, terms) if author else []
+    if committer and committer != author:
+        hits += address_hits("committer email", committer, terms)
+    return hits
+
+
+def scan_authors(root, rev_range, terms=()):
+    """Return {"commit <sha>": hits} for the author and committer addresses of every commit in
+    `rev_range`, and nothing else."""
+    out = subprocess.run(["git", "-C", root, "log", "--format=%H%x00%ae%x00%ce", rev_range],
+                         capture_output=True, check=True).stdout.decode("utf-8", "replace")
+    found = {}
+    for line in out.splitlines():
+        sha, _, rest = line.partition("\0")
+        author, _, committer = rest.partition("\0")
+        hits = identity_hits(author, committer, terms)
+        if hits:
+            found["commit " + sha[:12]] = hits
+    return found
+
+
 def scan_history(root, rev_range, terms=()):
     """Return {"commit <sha> <path>": hits} for the lines every commit in `rev_range` adds
     (so a line added and later deleted is still found), the paths it touches, and
@@ -251,9 +275,7 @@ def scan_history(root, rev_range, terms=()):
         head, _, diff = entry.partition("\n\n")
         lines = head.split("\n")
         sha = lines[0][:12]
-        ids = address_hits("author email", lines[1], terms) if len(lines) > 1 else []
-        if len(lines) > 2 and lines[2] != lines[1]:
-            ids += address_hits("committer email", lines[2], terms)
+        ids = identity_hits(lines[1] if len(lines) > 1 else "", lines[2] if len(lines) > 2 else "", terms)
         if ids:
             found["commit " + sha] = ids
         path, n = None, 0
@@ -308,6 +330,8 @@ def parse_args(argv):
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--messages", metavar="RANGE", help="scan commit messages in a revision range")
     mode.add_argument("--history", metavar="RANGE", help="scan what each commit in a revision range adds")
+    mode.add_argument("--authors", metavar="RANGE",
+                      help="scan only the author and committer addresses in a revision range")
     mode.add_argument("--text", metavar="FILE", help="scan one body before posting it; - reads stdin")
     p.add_argument("--root", metavar="PATH", help="the repository to scan (default: the current folder's)")
     return p.parse_args(argv)
@@ -338,6 +362,8 @@ def main(argv):
         found = scan_messages(root, args.messages, terms)
     elif args.history is not None:
         found = scan_history(root, args.history, terms)
+    elif args.authors is not None:
+        found = scan_authors(root, args.authors, terms)
     else:
         found = scan_tree(root, terms)
     report(found)

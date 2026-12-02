@@ -102,9 +102,10 @@ repository of the current folder, or the one `--root PATH` names.
 ## What runs on a pull request
 
 - **CI** runs ruff, the leak check and the full test suite. The `CI gate` check summarizes
-  it. The leak check scans the tracked files and, on a pull request, the messages, added lines
-  and author and committer addresses of its commits. Commit with your GitHub `noreply` address
-  (GitHub's email settings) so your own address does not fail it.
+  it. The leak check scans the tracked files and, on a pull request, the messages and author and
+  committer addresses of its commits. Commit with your GitHub `noreply` address (GitHub's email
+  settings) so your own address does not fail it. The pre-push hook also scans each commit's
+  added lines, so a line added and later removed is caught before it is published.
 - **Code review**: a Semgrep (OSS) scan and the CI result are posted as comments, then
   Claude reviews the diff and comments with findings. It flags source changes that
   arrive without tests. Treat its findings like any reviewer's. The review is advisory

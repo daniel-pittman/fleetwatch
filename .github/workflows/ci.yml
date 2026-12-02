@@ -57,8 +57,10 @@ jobs:
           echo "Public rules only: the private term list stays on maintainers' machines."
           python3 scripts/leak_check.py
 
-      # The messages, added lines and author and committer addresses of every commit
-      # the pull request adds, so a line added and later removed is still caught.
+      # The messages and the author and committer addresses of every commit the pull
+      # request adds: a squash merge keeps neither out of the record. Their content lands
+      # only as the net diff, which the tree scan covers; scripts/pre-push scans each
+      # commit's added lines before the commits are public.
       - name: Scan the pull request's commits
         if: github.event_name == 'pull_request'
         env:
@@ -66,7 +68,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           python3 scripts/leak_check.py --messages "$BASE_SHA..$HEAD_SHA"
-          python3 scripts/leak_check.py --history "$BASE_SHA..$HEAD_SHA"
+          python3 scripts/leak_check.py --authors "$BASE_SHA..$HEAD_SHA"
 
   test:
     name: Test (py${{ matrix.python-version }}, ${{ matrix.os }})

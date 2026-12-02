@@ -24,6 +24,7 @@ def build_parser():
                "  jump NAME           raise a running session's iTerm2 tab\n"
                "  notify              desktop notifications when something new needs you\n"
                "  watch               run | report | ack | schedule: GitHub watches for stopped sessions\n"
+               "  persona             check | commit | show: person-registered module reads\n"
                "  iterm               install | status | uninstall the hotkey window\n"
                "  install [--dry-run] install and start every scheduled job, retiring older ones\n"
                "  uninstall           stop and remove every scheduled job\n"
@@ -89,6 +90,9 @@ def main(argv=None):
     if argv[:1] == ["watch"]:
         from . import watches
         return watches.main(argv[1:])
+    if argv[:1] == ["persona"]:
+        from . import persona
+        return persona.main(argv[1:])
     if argv[:1] == ["plugins"]:
         from . import plugins
         return plugins.main(argv[1:])

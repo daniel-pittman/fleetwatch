@@ -382,56 +382,74 @@ class LeakJobTests(unittest.TestCase):
         self.assertNotIn("FLEETWATCH_LEAK_TERMS", text)
         self.assertIn("Public rules only", self.step("Scan the tracked files")["run"])
 
-    def test_history_and_messages_scan_the_pull_requests_commits(self):
+    def test_messages_and_addresses_scan_the_pull_requests_commits(self):
         step = self.step("Scan the pull request's commits")
         self.assertEqual(step["if"], "github.event_name == 'pull_request'")
         self.assertEqual(step["env"], {"BASE_SHA": "${{ github.event.pull_request.base.sha }}",
                                        "HEAD_SHA": "${{ github.event.pull_request.head.sha }}"})
         self.assertIn('--messages "$BASE_SHA..$HEAD_SHA"', step["run"])
-        self.assertIn('--history "$BASE_SHA..$HEAD_SHA"', step["run"])
+        self.assertIn('--authors "$BASE_SHA..$HEAD_SHA"', step["run"])
+        # A squash merge lands only the net diff, which the tree scan covers; the per-commit
+        # added-lines scan runs in scripts/pre-push, before the commits are public.
+        self.assertNotIn("--history", step["run"])
 
     @unittest.skipUnless(BASH and shutil.which("git"), "needs bash and git")
-    def test_the_steps_pass_a_clean_pull_request_and_fail_one_that_added_a_home_path(self):
+    def test_a_hit_added_then_removed_passes_ci_and_fails_the_pre_push_hook(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         repo = Path(tmp.name) / "repo"
         (repo / "scripts").mkdir(parents=True)
-        shutil.copy(LEAK_SCRIPT, repo / "scripts" / "leak_check.py")
+        for name in ("leak_check.py", "pre-push"):
+            shutil.copy(LEAK_SCRIPT.parent / name, repo / "scripts" / name)
         env = dict(os.environ, HOME=tmp.name, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
                    GIT_AUTHOR_NAME="Dev", GIT_COMMITTER_NAME="Dev",
                    GIT_AUTHOR_EMAIL="dev" + "@" + "example.com", GIT_COMMITTER_EMAIL="dev" + "@" + "example.com")
         env.pop("FLEETWATCH_LEAK_TERMS", None)
 
-        def git(*args):
-            return subprocess.run(["git", "-C", str(repo)] + list(args), check=True, env=env,
+        def git(*args, extra=None):
+            return subprocess.run(["git", "-C", str(repo)] + list(args), check=True, env=dict(env, **(extra or {})),
                                   capture_output=True, text=True).stdout.strip()
 
-        def commit(text):
+        def commit(text, message="update notes", extra=None):
             (repo / "notes.txt").write_text(text, encoding="utf-8")
             git("add", "-A")
-            git("commit", "-q", "-m", "update notes")
+            git("commit", "-q", "-m", message, extra=extra)
             return git("rev-parse", "HEAD")
 
-        git("init", "-q", "-b", "main")
-        base = commit("clean\n")
-        clean_head = commit("still clean\n")
-        commit("see /" + "Users/" + "realperson/plan.md\n")
-        dirty_head = commit("clean again\n")
-
-        def run(name, head):
+        def run(name, base, head):
             step = self.step(name)
             return subprocess.run([BASH, "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
                                   cwd=repo, env=dict(env, BASE_SHA=base, HEAD_SHA=head),
                                   capture_output=True, text=True)
 
-        tree = run("Scan the tracked files", dirty_head)
+        def pre_push(base, head):
+            return subprocess.run([BASH, str(repo / "scripts" / "pre-push"), "origin", "url"], cwd=repo, env=env,
+                                  input="refs/heads/main %s refs/heads/main %s\n" % (head, base),
+                                  capture_output=True, text=True)
+
+        git("init", "-q", "-b", "main")
+        base = commit("clean\n")
+        commit("see /" + "Users/" + "realperson/plan.md\n")
+        head = commit("clean again\n")
+
+        tree = run("Scan the tracked files", base, head)
         self.assertEqual(tree.returncode, 0, tree.stdout + tree.stderr)
         self.assertIn("Public rules only", tree.stdout)
-        clean = run("Scan the pull request's commits", clean_head)
-        self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
-        dirty = run("Scan the pull request's commits", dirty_head)
-        self.assertNotEqual(dirty.returncode, 0)
-        self.assertIn("notes.txt:1: home path", dirty.stdout)
+        prs = run("Scan the pull request's commits", base, head)
+        self.assertEqual(prs.returncode, 0, prs.stdout + prs.stderr)
+        hook = pre_push(base, head)
+        self.assertNotEqual(hook.returncode, 0, hook.stdout + hook.stderr)
+        self.assertIn("notes.txt:1: home path", hook.stdout)
+
+        # The pull request step still fails on a commit message hit and on an author address.
+        msg = commit("x\n", message="notes from /" + "Users/" + "realperson")
+        prs = run("Scan the pull request's commits", head, msg)
+        self.assertNotEqual(prs.returncode, 0)
+        self.assertIn("home path", prs.stdout)
+        author = commit("y\n", extra={"GIT_AUTHOR_EMAIL": "pat" + "@" + "university.edu"})
+        prs = run("Scan the pull request's commits", msg, author)
+        self.assertNotEqual(prs.returncode, 0)
+        self.assertIn("author email", prs.stdout)
 
 
 class DocToolsCommentTests(unittest.TestCase):
