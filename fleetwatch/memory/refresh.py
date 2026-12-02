@@ -42,6 +42,7 @@ import re
 import resource
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -1248,6 +1249,25 @@ def not_selected_hint(argv, reg=None):
             % (shlex.quote(argv[1]), shlex.quote(str(folder)), shlex.quote(glob)))
 
 
+@contextlib.contextmanager
+def _sigterm_as_exit():
+    """Turn SIGTERM into SystemExit so run_bounded kills the build's process group and Lock
+    releases before exit. Restores the previous handler on return; no-op off the main thread."""
+    sigterm = getattr(signal, "SIGTERM", None)
+    if sigterm is None or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def _on_sigterm(signum, _frame):
+        raise SystemExit(128 + signum)
+
+    prev = signal.signal(sigterm, _on_sigterm)
+    try:
+        yield
+    finally:
+        signal.signal(sigterm, prev)
+
+
 def main(argv=None):
     """CLI entry point. Library failures that today's commands report as a message and exit
     1 (an unknown index name, a path no docs entry selects) are caught here. Everything it
@@ -1256,18 +1276,19 @@ def main(argv=None):
     arm_memory_cap()
     if SETTINGS_ERROR is not None:
         sys.exit("settings: %s" % SETTINGS_ERROR)
-    try:
-        return _main(sys.argv[1:] if argv is None else list(argv))
-    except doc_corpus.NeverIndexed as e:
-        sys.exit(str(e))
-    except doc_corpus.NotSelected as e:
+    with _sigterm_as_exit():
         try:
-            reg = load_registry()
-        except Exception:
-            reg = None
-        sys.exit(str(e) + not_selected_hint(sys.argv[1:] if argv is None else list(argv), reg))
-    except (UnknownIndex, routing.RoutingError) as e:
-        sys.exit(str(e))
+            return _main(sys.argv[1:] if argv is None else list(argv))
+        except doc_corpus.NeverIndexed as e:
+            sys.exit(str(e))
+        except doc_corpus.NotSelected as e:
+            try:
+                reg = load_registry()
+            except Exception:
+                reg = None
+            sys.exit(str(e) + not_selected_hint(sys.argv[1:] if argv is None else list(argv), reg))
+        except (UnknownIndex, routing.RoutingError) as e:
+            sys.exit(str(e))
 
 
 def _main(argv):
