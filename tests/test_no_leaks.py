@@ -341,5 +341,57 @@ class RootOption(ScriptRun):
         self.assertIn("--root", proc.stderr)
 
 
+@unittest.skipUnless(shutil.which("git"), "needs git")
+class AuthorsMode(ScriptRun):
+    """--authors RANGE scans only the author and committer addresses of each commit in RANGE."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = os.path.join(self.tmp, "repo")
+        os.makedirs(self.repo)
+        self.env.update(GIT_AUTHOR_NAME="Dev", GIT_COMMITTER_NAME="Dev",
+                        GIT_AUTHOR_EMAIL="dev" + "@" + "example.com",
+                        GIT_COMMITTER_EMAIL="dev" + "@" + "example.com")
+        subprocess.run(["git", "-C", self.repo, "init", "-q", "-b", "main"], check=True, env=self.env)
+
+    def commit(self, text, **extra):
+        with open(os.path.join(self.repo, "a.txt"), "w") as fh:
+            fh.write(text)
+        env = dict(self.env, **extra)
+        subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True, env=env)
+        subprocess.run(["git", "-C", self.repo, "commit", "-q", "-m", "c"], check=True, env=env)
+        return subprocess.run(["git", "-C", self.repo, "rev-parse", "HEAD"], check=True, env=env,
+                              capture_output=True, text=True).stdout.strip()
+
+    def test_added_lines_are_not_scanned(self):
+        self.commit("clean\n")
+        self.commit("see %s\n" % PLANTED_HOME)
+        self.commit("clean\n")
+        proc = self.run_script("--authors", "HEAD", cwd=self.repo)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(proc.stdout, "")
+
+    def test_an_author_or_committer_address_is_reported(self):
+        self.commit("x\n")
+        sha = self.commit("y\n", GIT_AUTHOR_EMAIL="pat" + "@" + "university.edu")
+        other = self.commit("z\n", GIT_COMMITTER_EMAIL="sam" + "@" + "university.edu")
+        proc = self.run_script("--authors", "HEAD", cwd=self.repo)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("commit %s: author email" % sha[:12], proc.stdout)
+        self.assertIn("commit %s: committer email" % other[:12], proc.stdout)
+        self.assertEqual(leak_check.scan_authors(self.repo, sha + "..HEAD"),
+                         {"commit " + other[:12]: [("committer email", 0, "sam" + "@" + "university.edu")]})
+
+    def test_a_private_term_in_an_address_is_reported_and_redacted(self):
+        terms = os.path.join(self.tmp, "terms.txt")
+        with open(terms, "w") as fh:
+            fh.write(INVENTED_TERM + "\n")
+        self.commit("x\n", GIT_AUTHOR_EMAIL=INVENTED_TERM + "@" + "users.noreply.github.com")
+        proc = self.run_script("--authors", "HEAD", cwd=self.repo, env=dict(self.env, FLEETWATCH_LEAK_TERMS=terms))
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("author email", proc.stdout)
+        self.assertNotIn(INVENTED_TERM, proc.stdout + proc.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
