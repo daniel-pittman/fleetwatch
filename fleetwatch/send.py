@@ -18,7 +18,7 @@ import subprocess
 import time
 import unicodedata
 
-from . import data, iterm
+from . import data, iterm, settings
 
 MAX_LEN = 2000
 CLAUDE_COMM = "claude"
@@ -34,11 +34,12 @@ SAFE_STATES = {"idle", "busy", "shell"}
 # executable's own (ps `ucomm`), which a process title cannot change. Python is matched in any case and
 # version: a framework build on macOS names its executable `Python`, other builds `python3.11`. Anything
 # else in the group refuses, so an editor opened with Ctrl-G refuses whatever it is named, unless it runs
-# on one of these runtimes (README, Limits).
+# on one of these runtimes (README, Limits). settings.toml `[send] helpers` adds names (send_helpers()).
 HELPERS = {"caffeinate", "node", "uv", "dart"}
 _HELPER_RE = re.compile(r"(?i:python[0-9.]*)|.*mcp.*")
 # A shell is never a helper, whatever its arguments: nothing in an argv proves that a shell, or the
-# command it runs, will not read the terminal. These names only choose the wording of the refusal.
+# command it runs, will not read the terminal. A shell named in `[send] helpers` stays refused, and
+# these names also choose the wording of the refusal.
 SHELLS = {"bash", "zsh", "sh", "dash", "ksh", "fish", "csh", "tcsh"}
 
 # The pause between typing the text and sending the return: Claude Code reads one `write text` as a
@@ -109,10 +110,11 @@ def _program(args):
     return os.path.basename(words[0]).lstrip("-") if words else ""
 
 
-def foreign_member(members):
-    """The executable name of the first group member that is not a known helper, else None."""
+def foreign_member(members, extra=frozenset()):
+    """The executable name of the first group member that is not a known helper, else None. `extra`
+    holds more helper names (settings); a shell among them is not a helper."""
     for _pid, ucomm, args in members:
-        if ucomm in HELPERS or _HELPER_RE.fullmatch(ucomm):
+        if ucomm in HELPERS or _HELPER_RE.fullmatch(ucomm) or (ucomm in extra and ucomm not in SHELLS):
             continue
         return data.clean(ucomm or _program(args)) or "a program"
     return None
@@ -137,7 +139,7 @@ def terminal_problem(name, pid, tty):
         return "%s's Claude Code is stopped" % name
     if "Z" in fg["stat"]:
         return "%s's Claude Code has exited" % name
-    program = foreign_member(fg["members"])
+    program = foreign_member(fg["members"], settings.send_helpers())
     if program in SHELLS:
         return "%s is running a command; try again when it finishes" % name
     if program:

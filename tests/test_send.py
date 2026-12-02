@@ -423,6 +423,37 @@ class Deliver(unittest.TestCase):
             ("uv", "/opt/homebrew/bin/uv tool uvx x"), ("dart", "/opt/dart-sdk/bin/dart mcp-server")))
         self.sent()
 
+    def with_settings(self, text):
+        cfg = os.path.join(self.tmp.name, "config")
+        os.makedirs(cfg, exist_ok=True)
+        with open(os.path.join(cfg, "settings.toml"), "w") as fh:
+            fh.write(text)
+        patch = mock.patch.dict(os.environ, {"FLEETWATCH_CONFIG_DIR": cfg})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_a_helper_named_in_settings_joins_the_built_in_list(self):
+        self.with_settings("")
+        self.rig.foreground(claude_rows(PID, "caffeinate -i -t 300", ("docker", "docker run -i server")))
+        self.assertEqual(self.refused(), "docker is running in Alpha; finish there first")
+        self.with_settings('[send]\nhelpers = ["docker"]\n')
+        self.sent()
+
+    def test_a_shell_named_in_settings_is_still_refused(self):
+        self.with_settings('[send]\nhelpers = ["zsh", "bash"]\n')
+        for member in ("/bin/zsh", "bash -c x"):
+            with self.subTest(member=member):
+                self.rig.foreground(claude_rows(PID, member))
+                self.assertEqual(self.refused(), "Alpha is running a command; try again when it finishes")
+
+    def test_an_invalid_helpers_setting_adds_nothing(self):
+        for text in ('[send]\nhelpers = "docker"\n', '[send]\nhelpers = [1, "docker"]\n', 'send = 3\n',
+                     '[send]\nhelpers = ["docker"\n'):
+            with self.subTest(text=text):
+                self.with_settings(text)
+                self.rig.foreground(claude_rows(PID, ("docker", "docker run -i server")))
+                self.refused(containing="docker is running in Alpha")
+
     def test_python_is_a_helper_in_any_case_and_version(self):
         # A framework build on macOS names its executable Python, with a capital P.
         for ucomm in ("Python", "python", "python3", "Python3.14", "python3.11", "PYTHON"):
