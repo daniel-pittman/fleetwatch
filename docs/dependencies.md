@@ -39,7 +39,10 @@ All optional: a missing one is a warning, and doctor still exits 0.
 | `osascript` | iTerm2 jumps and notification banners | Enter cannot reach iTerm2 and no banner shows | macOS |
 | `terminal-notifier` | a click on a notification raising its session | banners still show through osascript; a click does nothing | macOS |
 | `notify-send` | desktop notifications | notifications print one line instead | Linux |
+| `git` | routing a worktree session's transcript to its repository's index during an index refresh | a session in a worktree is not matched to its main checkout, so it routes by folder alone | all |
 | `pdftotext` | reading PDF files in reference folders | those files are skipped | all |
+| `pdftoppm` | reading scanned PDF files in reference folders (pages are rendered for tesseract) | a scanned PDF fails to convert and is skipped; PDFs with a text layer still read | all |
+| `zstd` | reading compressed Codex sessions (.jsonl.zst) during an index refresh | compressed Codex sessions are skipped; uncompressed ones still read | all |
 | `pandoc` | reading Office files in reference folders | those files are skipped | all |
 | `soffice` | reading older Office files in reference folders | those files are skipped | all |
 | `tesseract` | reading scanned files in reference folders | those files are skipped | all |

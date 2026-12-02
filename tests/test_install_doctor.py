@@ -403,6 +403,22 @@ class Doctor(unittest.TestCase):
         self.assertEqual(rows[("gh", "on the PATH")]["status"], "warn")
         self.assertNotIn(("notify-send", "on the PATH"), rows)    # a Linux program is not checked on macOS
 
+    def test_doctor_lists_the_programs_the_indexer_runs(self):
+        self.healthy()
+        names = ("git", "pdftoppm", "zstd")
+        with mock.patch.object(deps.shutil, "which", side_effect=lambda n: None if n in names else "/usr/bin/" + n):
+            code, rows = self.rows()
+        self.assertEqual(code, 0)
+        for name, consequence in (("git", "main checkout"), ("pdftoppm", "scanned PDF"),
+                                  ("zstd", "compressed Codex")):
+            row = rows[(name, "on the PATH")]
+            self.assertEqual(row["status"], "warn", name)
+            self.assertIn(consequence, row["detail"], name)
+        with mock.patch.object(deps.shutil, "which", side_effect=lambda n: "/usr/bin/" + n):
+            code, rows = self.rows()
+        for name in names:
+            self.assertEqual(rows[(name, "on the PATH")]["status"], "ok", name)
+
     def test_nothing_installed(self):
         code, bad = self.failing()
         self.assertEqual(code, 1)

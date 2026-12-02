@@ -28,9 +28,6 @@ def _in_git_checkout():
 PENDING_COUPLING = {
     ("fleetwatch/bulletin.py", "~/" + ".claude/" + "methodology"),
     ("README.md", "~/" + ".claude/" + "methodology"),
-    ("fleetwatch/memory/routing.py", "undeclared program git"),
-    ("fleetwatch/memory/doc_corpus.py", "undeclared program pdftoppm"),
-    ("fleetwatch/memory/codex_parse.py", "undeclared program zstd"),
 }
 
 
