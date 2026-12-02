@@ -404,6 +404,68 @@ class EntryPoint(unittest.TestCase):
                 self.assertEqual(names, [".json", ".lock"], folder)
                 self.assertEqual(list(untouched.rglob("*")), [])
 
+    def test_twelve_processes_adding_at_once_keep_every_line_and_parse(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            f = root / "bulletin.md"
+            decoy_home = root / "decoy-home"
+            decoy_home.mkdir()
+            env = dict(os.environ, HOME=str(decoy_home), FLEETWATCH_CONFIG_DIR=str(root / "cfg"),
+                       XDG_DATA_HOME=str(root / "data"), XDG_STATE_HOME=str(root / "state"),
+                       FLEETWATCH_NO_MIGRATE="1", PYTHONPATH=str(ROOT))
+            env.pop("FLEETWATCH_BULLETIN", None)
+            procs = [
+                subprocess.Popen(
+                    [sys.executable, "-P", "-m", "fleetwatch", "bulletin", "--file", str(f),
+                     "add", "--area", "Chat", "Concurrent lesson %02d." % i, "--by", "Worker %02d" % i],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=str(root),
+                )
+                for i in range(12)
+            ]
+            for i, p in enumerate(procs):
+                out, err = p.communicate(timeout=60)
+                self.assertEqual(p.returncode, 0, (i, out, err))
+            text = f.read_text(encoding="utf-8")
+            self.assertTrue(text.startswith("# Lessons bulletin\n"))
+            parsed = bulletin.entries(text)
+            got = {e["line"] for e in parsed}
+            want = {"- Concurrent lesson %02d. (Worker %02d)" % (i, i) for i in range(12)}
+            self.assertEqual(got, want)
+            self.assertEqual(len(parsed), 12)
+            self.assertEqual(list(decoy_home.rglob("*")), [])
+
+
+class SymlinkBulletin(Base):
+    def test_linked_bulletin_stays_a_link_and_keeps_pointer_history(self):
+        target = self.root / "real" / "lessons.md"
+        target.parent.mkdir()
+        target.write_text(SAMPLE, encoding="utf-8")
+        link = self.root / "link.md"
+        os.symlink(target, link)
+
+        def call(*argv):
+            out, err = io.StringIO(), io.StringIO()
+            code = bulletin.run(["--file", str(link)] + list(argv), out, err,
+                                today=TODAY, state_dir=str(self.state))
+            return code, out.getvalue(), err.getvalue()
+
+        self.assertEqual(call("pending")[0], 10)
+        self.assertEqual(call("sent")[0], 0)
+        code, _, err = call("add", "--area", "Reviews", "Via symlink.", "--by", "S")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(os.path.islink(link))
+        self.assertEqual(os.path.realpath(link), os.path.realpath(target))
+        self.assertIn("- Via symlink. (S)", target.read_text(encoding="utf-8"))
+        # Pointer history keyed on the real path survived the add: only the new line is pending.
+        code, out, err = call("pending")
+        self.assertEqual(code, 10, err)
+        self.assertNotIn("no pointer recorded yet", err)
+        self.assertEqual([x for x in out.splitlines() if x.startswith("- ")], ["- Via symlink. (S)"])
+        self.assertEqual(call("sent")[0], 0)
+        code, out, _ = call("pending")
+        self.assertEqual(code, 0)
+        self.assertIn("no new lessons", out)
+
 
 class FilePrecedence(unittest.TestCase):
     """Four-step file resolution: --file > FLEETWATCH_BULLETIN > [bulletin] file > <data dir>/bulletin.md."""

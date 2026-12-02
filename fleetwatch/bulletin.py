@@ -61,8 +61,10 @@ def default_file():
 
 
 def _resolve(path):
-    """An absolute path: a bare name has no folder for atomic_write's temp file."""
-    return os.path.abspath(os.path.expanduser(path))
+    """An absolute path: a bare name has no folder for atomic_write's temp file.
+    An existing path or symlink resolves with realpath so atomic_write replaces the target."""
+    full = os.path.abspath(os.path.expanduser(path))
+    return os.path.realpath(full) if os.path.lexists(full) else full
 
 
 def _lines(text):

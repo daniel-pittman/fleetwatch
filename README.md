@@ -565,7 +565,7 @@ fleetwatch bulletin sent         # after sending the pointer: records what `pend
 
 **First-listing rule.** With no pointer recorded yet, `pending` shows only the newest dated section (so older history is not re-announced), and `sent` then records every line in the file.
 
-**Where the file is.** In order: `--file`, `FLEETWATCH_BULLETIN`, `[bulletin] file` in `settings.toml` (a relative path is relative to the config folder; `~` expands), else `<data dir>/bulletin.md` (`[paths] data_dir` when set, else `$XDG_DATA_HOME/fleetwatch` or `~/.local/share/fleetwatch`). A broken `settings.toml` falls through to the default. The pointer record (`bulletin-<tag>.json`) and lock (`bulletin-<tag>.lock`) live in fleetwatch's config folder, keyed on the bulletin's real path.
+**Where the file is.** In order: `--file`, `FLEETWATCH_BULLETIN`, `[bulletin] file` in `settings.toml` (a relative path is relative to the config folder; `~` expands), else `<data dir>/bulletin.md` (`[paths] data_dir` when set, else `$XDG_DATA_HOME/fleetwatch` or `~/.local/share/fleetwatch`). A broken `settings.toml` falls through to the default. A symlinked bulletin stays a symlink: fleetwatch resolves an existing path before reading and writing, so atomic writes replace the target and pointer history stays keyed on the real path. The pointer record (`bulletin-<tag>.json`) and lock (`bulletin-<tag>.lock`) live in fleetwatch's config folder, keyed on the bulletin's real path.
 
 ## Session memory and search
 
