@@ -1,0 +1,404 @@
+"""Persona module contract tests using executable files in a private temp tree."""
+import io
+import fcntl
+import json
+import os
+import shutil
+import stat
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from fleetwatch import persona
+
+
+class PersonaTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(os.path.realpath(self.tmp.name))
+        self.config = self.root / "config"
+        self.state = self.root / "state"
+        self.config.mkdir(mode=0o700)
+        (self.config / "persona").mkdir(mode=0o700)
+        self.module = self.root / "module.py"
+        shutil.copyfile(Path(__file__).parent / "persona_fixtures" / "scenario.py", self.module)
+        self.module.write_text(self.module.read_text().replace("#!/usr/bin/env python3", "#!" + sys.executable, 1))
+        self.module.chmod(0o700)
+        self.scenario = self.root / "scenario.json"
+        self.set_case(lines=[{"id": "item", "key": "a", "summary": "hello"}])
+        self.write_config()
+        self.env = patch.dict(os.environ, {"FLEETWATCH_CONFIG_DIR": str(self.config),
+                                        "XDG_STATE_HOME": str(self.state), "HOME": str(self.root / "home")})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+
+    def set_case(self, **case):
+        self.scenario.write_text(json.dumps(case))
+
+    def write_config(self, top="", module_extra="", second=None, path=None):
+        target = path or self.module
+        text = f'{top}\n[[module]]\nid = "one"\npath = "{target}"\nargs = ["{self.scenario}"]\n{module_extra}\n'
+        if second:
+            text += f'\n[[module]]\nid = "two"\npath = "{second}"\nargs = ["{self.scenario}"]\n'
+        file = self.config / "persona" / "daily.toml"
+        file.write_text(text)
+        file.chmod(0o600)
+        return file
+
+    def call(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        code = persona.main(list(args), out, err)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_check_commit_quiet_and_pending(self):
+        self.assertEqual((10, "NEW one item hello\n"), self.call("check", "daily")[:2])
+        self.assertEqual(10, self.call("check", "daily")[0])
+        self.assertEqual(0, self.call("commit", "daily")[0])
+        code, output, _ = self.call("check", "daily")
+        self.assertEqual(0, code)
+        self.assertIn("QUIET daily", output)
+        self.assertEqual(0, self.call("commit", "daily")[0])
+        self.assertEqual(2, self.call("commit", "daily")[0])
+
+    def test_changed_gone_and_summary_only_change(self):
+        self.call("check", "daily")
+        self.call("commit", "daily")
+        self.set_case(lines=[{"id": "item", "key": "a", "summary": "different"}])
+        self.assertEqual(0, self.call("check", "daily")[0])
+        self.set_case(lines=[{"id": "item", "key": "b", "summary": "changed"}])
+        self.assertIn("CHANGED one item changed", self.call("check", "daily")[1])
+        self.set_case(lines=[])
+        self.assertIn("GONE one item", self.call("check", "daily")[1])
+        self.write_config(module_extra="report_gone = false")
+        self.assertEqual(0, self.call("check", "daily")[0])
+
+    def test_config_rejections(self):
+        for top, extra, path in [
+            ("surprise = true", "", None), ("", "surprise = true", None),
+            ("", "id = \"other\"", None), ("", "env_pass = [\"PATH\"]", None),
+            ("", "env_pass = [\"LD_PRELOAD\"]", None), ("", "env_pass = [\"PYTHONPATH\"]", None),
+            ("", "", "relative.py"), ("", "", "~/module.py"), ("", "", "$HOME/module.py")]:
+            self.write_config(top=top, module_extra=extra, path=path)
+            code, output, _ = self.call("check", "daily")
+            self.assertEqual(2, code)
+            self.assertIn("FAIL config", output)
+        for name in ("..", "../x", ".hidden", "a/b"):
+            self.assertEqual(2, self.call("check", name)[0])
+        for ident in ("..", ".hidden", "a/b"):
+            config = self.write_config()
+            config.write_text(config.read_text().replace('id = "one"', f'id = "{ident}"'))
+            self.assertEqual(2, self.call("check", "daily")[0])
+        self.write_config(top='path = ["relative"]')
+        self.assertEqual(2, self.call("check", "daily")[0])
+        config = self.write_config()
+        config.write_text(config.read_text() + "#" * 65536)
+        self.assertEqual(2, self.call("check", "daily")[0])
+        self.write_config()
+        (self.config / "persona" / "daily.toml").unlink()
+        self.assertEqual(2, self.call("check", "daily")[0])
+
+    def test_module_count_duplicate_and_env_names(self):
+        file = self.write_config()
+        block = file.read_text().split("[[module]]", 1)[1]
+        file.write_text("[[module]]" + block + "[[module]]" + block)
+        self.assertEqual(2, self.call("check", "daily")[0])
+        file.write_text("".join(f'[[module]]\nid = "m{i}"\npath = "{self.module}"\n' for i in range(33)))
+        self.assertEqual(2, self.call("check", "daily")[0])
+        for name in ("HOME", "USER", "LOGNAME", "SHELL", "IFS", "ENV", "BASH_ENV", "CDPATH",
+                     "DYLD_INSERT_LIBRARIES", "FLEETWATCH_STATE_DIR", "bad", "A-B"):
+            self.write_config(module_extra=f'env_pass = ["{name}"]')
+            self.assertEqual(2, self.call("check", "daily")[0], name)
+        self.write_config(module_extra='args = ["' + 'x' * 1025 + '"]')
+        self.assertEqual(2, self.call("check", "daily")[0])
+
+    def test_link_and_file_trust(self):
+        second = self.root / "second.py"
+        shutil.copyfile(self.module, second)
+        second.chmod(0o700)
+        log = self.root / "actions"
+        self.set_case(log=str(log))
+        self.write_config(second=second)
+        original = self.module
+        target = self.root / "target.py"
+        original.rename(target)
+        original.symlink_to(target)
+        self.assertIn("symbolic link", self.call("check", "daily")[1])
+        self.assertFalse(log.exists())
+        original.unlink()
+        target.rename(original)
+        original.chmod(0o722)
+        self.assertEqual(2, self.call("check", "daily")[0])
+        self.assertFalse(log.exists())
+        original.chmod(0o700)
+        original.chmod(0o600)
+        self.assertEqual(2, self.call("check", "daily")[0])
+        self.assertFalse(log.exists())
+
+    def test_parent_link_directory_file_and_sticky_ancestor(self):
+        target = self.root / "real"
+        target.mkdir(mode=0o700)
+        shutil.copyfile(self.module, target / "module.py")
+        (target / "module.py").chmod(0o700)
+        alias = self.root / "alias"
+        alias.symlink_to(target, target_is_directory=True)
+        self.write_config(path=alias / "module.py")
+        self.assertEqual(2, self.call("check", "daily")[0])
+        self.write_config()
+        config = self.config / "persona" / "daily.toml"
+        config.unlink()
+        config.mkdir()
+        self.assertEqual(2, self.call("check", "daily")[0])
+        config.rmdir()
+        self.write_config()
+        self.root.chmod(0o1777)
+        self.assertEqual(10, self.call("check", "daily")[0])
+
+    def test_args_cwd_stdin_and_environment(self):
+        inspection = self.root / "inspection.json"
+        self.set_case(inspect=str(inspection))
+        args = ["space here", "'quoted'", ";", "$(echo nope)", "*"]
+        self.write_config(module_extra='env_pass = ["TEST_PASS"]')
+        # Replace the default args line with an exact argument array.
+        config = self.config / "persona" / "daily.toml"
+        config.write_text(config.read_text().replace(f'args = ["{self.scenario}"]', "args = " + json.dumps([str(self.scenario), *args])))
+        with patch.dict(os.environ, {"PATH": "/planted", "TEST_PASS": "yes", "TEST_CANARY": "no"}):
+            code, output, _ = self.call("check", "daily")
+        self.assertEqual(10, code)
+        summary = json.loads(inspection.read_text())
+        self.assertEqual(args, summary["argv"])
+        self.assertEqual(str(self.state / "fleetwatch" / "persona" / "daily" / "modules" / "one"), summary["cwd"])
+        self.assertEqual("", summary["stdin"])
+        self.assertNotIn("TEST_CANARY", summary["env"])
+        self.assertNotEqual("/planted", summary["env"]["PATH"])
+        self.assertEqual("yes", summary["env"]["TEST_PASS"])
+        self.assertNotEqual(str(self.root / "home"), summary["env"]["HOME"])
+        expected = {"PATH", "HOME", "USER", "LOGNAME", "TEST_PASS", "FLEETWATCH_ACTION",
+                    "FLEETWATCH_PERSONA", "FLEETWATCH_MODULE", "FLEETWATCH_STATE_DIR", "FLEETWATCH_SINCE"}
+        expected.update(key for key in ("LANG", "LC_ALL", "LC_CTYPE", "TZ") if key in os.environ
+                        and len(os.environ[key]) <= 64 and all(32 <= ord(c) <= 126 for c in os.environ[key]))
+        self.assertEqual(expected, set(summary["env"]) - ({"__CF_USER_TEXT_ENCODING"} if sys.platform == "darwin" else set()))
+        configured = persona.load_config("daily")
+        built = persona.build_env(configured, configured["modules"][0], "read", summary["cwd"])
+        self.assertEqual(expected - {"TEST_PASS"}, set(built))
+
+    def test_output_parse_limits(self):
+        cases = [
+            [{"id": "a"}, {"id": "a"}], [{"id": ".."}], [{"id": "a", "oops": 1}],
+            [{"mark": "a"}, {"mark": "b"}], ["[]"], ["{"],
+            [{"id": f"i{i}"} for i in range(501)],
+        ]
+        for lines in cases:
+            self.set_case(lines=lines)
+            code, output, _ = self.call("check", "daily")
+            self.assertEqual(2, code)
+            self.assertIn("FAIL one", output)
+        self.set_case(raw_hex="ff")
+        self.assertEqual(2, self.call("check", "daily")[0])
+        self.set_case(lines=[], exit=3, stderr="failure\n")
+        self.assertIn("FAIL one", self.call("check", "daily")[1])
+        self.set_case(lines=["[" * 1000 + "0" + "]" * 1000])
+        self.assertEqual(2, self.call("check", "daily")[0])
+        self.set_case(lines=[], stderr="bad\n" + "x" * 100000, exit=4)
+        code, output, _ = self.call("check", "daily")
+        self.assertEqual(2, code)
+        self.assertIn("bad", output)
+        self.assertTrue(all(len(line) <= 500 for line in output.splitlines()))
+        self.set_case(lines=[{"mark": "bad\nmark"}])
+        self.assertEqual(2, self.call("check", "daily")[0])
+        self.set_case(signal=True)
+        self.assertIn("signal", self.call("check", "daily")[1])
+
+    def test_mark_ack_retry_and_private_state(self):
+        log = self.root / "actions"
+        self.set_case(lines=[{"id": "a", "summary": "summary-canary"}, {"mark": "opaque"}], log=str(log), ack_fail=True)
+        code, output, _ = self.call("check", "daily")
+        self.assertEqual(10, code)
+        self.assertEqual("read:\n", log.read_text())
+        self.assertNotIn("opaque", output)
+        state_files = list(self.state.rglob("*.json"))
+        self.assertTrue(state_files)
+        self.assertTrue(all("summary-canary" not in x.read_text() for x in state_files))
+        self.assertTrue(all(stat.S_IMODE(x.stat().st_mode) == 0o600 for x in state_files))
+        self.assertEqual(2, self.call("commit", "daily")[0])
+        self.assertEqual(2, self.call("commit", "daily")[0])
+        self.set_case(lines=[{"id": "a"}, {"mark": "opaque"}], log=str(log))
+        self.assertEqual(0, self.call("commit", "daily")[0])
+        self.assertEqual("read:\nack:opaque\nack:opaque\nack:opaque\n", log.read_text())
+        code, output, _ = self.call("check", "daily")
+        self.assertEqual(0, code)
+        self.assertIn("QUIET daily", output)
+
+    def test_show_runs_nothing(self):
+        log = self.root / "actions"
+        self.set_case(log=str(log))
+        code, output, _ = self.call("show", "daily")
+        self.assertEqual(0, code)
+        self.assertIn("MODULE one", output)
+        self.assertFalse(log.exists())
+        self.assertIn("PERSONA daily", self.call("show")[1])
+        self.module.chmod(0o722)
+        code, output, _ = self.call("show", "daily")
+        self.assertEqual(2, code)
+        self.assertIn("FAIL trust", output)
+
+    def test_show_directory_error_is_loud(self):
+        with patch("fleetwatch.persona.os.listdir", side_effect=PermissionError("denied")):
+            code, output, _ = self.call("show")
+        self.assertEqual(2, code)
+        self.assertIn("FAIL config", output)
+
+    def test_missing_password_record_is_failed_read(self):
+        with patch("fleetwatch.persona.pwd.getpwuid", side_effect=KeyError("missing user")):
+            code, output, _ = self.call("check", "daily")
+        self.assertEqual(2, code)
+        self.assertIn("FAIL one", output)
+
+    def test_readme_has_module_examples(self):
+        readme = (Path(__file__).parent.parent / "README.md").read_text()
+        section = readme.split("## Persona modules\n", 1)[1].split("## Session memory and search", 1)[0]
+        for filename in ("gh_prs.py", "gh_ci_runs.py", "gh_outside_issues.py"):
+            self.assertIn(f"| `{filename}` |", section)
+        self.assertIn("```python", section)
+
+    def test_bad_module_prevents_second_module_running(self):
+        second = self.root / "second.py"
+        shutil.copyfile(self.module, second)
+        second.chmod(0o700)
+        log = self.root / "actions"
+        self.set_case(log=str(log))
+        self.module.chmod(0o722)
+        self.write_config(second=second)
+        code, output, _ = self.call("check", "daily")
+        self.assertEqual(2, code)
+        self.assertIn("FAIL trust one (", output)
+        self.assertFalse(log.exists())
+
+    def test_config_link_and_ancestor_refused(self):
+        second = self.root / "second.py"
+        shutil.copyfile(self.module, second)
+        second.chmod(0o700)
+        log = self.root / "actions"
+        self.set_case(log=str(log))
+        self.write_config(second=second)
+        config = self.config / "persona" / "daily.toml"
+        target = self.root / "saved.toml"
+        config.rename(target)
+        config.symlink_to(target)
+        self.assertIn("FAIL trust config (", self.call("check", "daily")[1])
+        self.assertFalse(log.exists())
+        config.unlink()
+        target.rename(config)
+        (self.config / "persona").chmod(0o777)
+        self.assertEqual(2, self.call("check", "daily")[0])
+        self.assertFalse(log.exists())
+
+    def test_file_owner_and_directory_modes(self):
+        second = self.root / "second.py"
+        shutil.copyfile(self.module, second)
+        second.chmod(0o700)
+        log = self.root / "actions"
+        self.set_case(log=str(log))
+        self.write_config(second=second)
+        with patch("fleetwatch.persona.os.geteuid", return_value=99999):
+            self.assertEqual(2, self.call("check", "daily")[0])
+        self.assertFalse(log.exists())
+        self.module.chmod(0o777)
+        self.assertEqual(2, self.call("check", "daily")[0])
+        self.assertFalse(log.exists())
+        self.module.chmod(0o700)
+        self.root.chmod(0o777)
+        self.assertEqual(2, self.call("check", "daily")[0])
+        self.assertFalse(log.exists())
+        self.root.chmod(0o700)
+        with patch("fleetwatch.persona.os.geteuid", return_value=0):
+            self.assertIn("refusing to run modules as root", self.call("check", "daily")[1])
+        self.assertFalse(log.exists())
+
+    def test_failed_read_deletes_only_its_pending(self):
+        second = self.root / "second.py"
+        shutil.copyfile(self.module, second)
+        second.chmod(0o700)
+        self.write_config(second=second)
+        self.assertEqual(10, self.call("check", "daily")[0])
+        first_pending = self.state / "fleetwatch" / "persona" / "daily" / "one.pending.json"
+        second_pending = self.state / "fleetwatch" / "persona" / "daily" / "two.pending.json"
+        self.assertTrue(first_pending.exists() and second_pending.exists())
+        # Both use the same scenario; fail just the first executable.
+        self.module.write_text("#!/bin/sh\nexit 9\n")
+        self.module.chmod(0o700)
+        self.assertEqual(2, self.call("check", "daily")[0])
+        self.assertFalse(first_pending.exists())
+        self.assertTrue(second_pending.exists())
+        self.assertEqual(0, self.call("commit", "daily")[0])
+
+    def test_unreadable_baseline_is_failure(self):
+        self.call("check", "daily")
+        self.call("commit", "daily")
+        base = self.state / "fleetwatch" / "persona" / "daily" / "one.baseline.json"
+        base.write_text("broken")
+        code, output, _ = self.call("check", "daily")
+        self.assertEqual(2, code)
+        self.assertIn("baseline unreadable", output)
+        self.assertEqual("broken", base.read_text())
+
+    def test_lock_and_modes(self):
+        self.call("check", "daily")
+        folder = self.state / "fleetwatch" / "persona" / "daily"
+        self.assertEqual(0o700, stat.S_IMODE((self.state / "fleetwatch" / "persona").stat().st_mode))
+        self.assertEqual(0o700, stat.S_IMODE(folder.stat().st_mode))
+        self.assertEqual(0o700, stat.S_IMODE((folder / "modules").stat().st_mode))
+        self.assertEqual(0o700, stat.S_IMODE((folder / "modules" / "one").stat().st_mode))
+        with (folder / "lock").open("r") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertIn("FAIL lock", self.call("check", "daily")[1])
+
+    def test_output_controls_are_one_line(self):
+        controls = "".join(chr(x) for x in list(range(32)) + list(range(127, 160)))
+        controls += "\u2028\u2029\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u200e\u200f\ufeff"
+        self.set_case(lines=[{"id": "x", "summary": "forged\nFAIL x\nQUIET" + controls}])
+        code, output, _ = self.call("check", "daily")
+        self.assertEqual(10, code)
+        self.assertEqual(output.split("\n"), output.splitlines() + [""])
+        self.assertTrue(all(line.startswith("NEW one ") for line in output.splitlines()))
+        self.assertTrue(all(len(line) <= 500 for line in output.splitlines()))
+
+    def test_output_cap_and_timeout(self):
+        self.set_case(spin=True)
+        code, output, _ = self.call("check", "daily")
+        self.assertEqual(2, code)
+        self.assertIn("1 MiB", output)
+        self.write_config(module_extra="timeout_s = 1")
+        child_pid = self.root / "child.pid"
+        self.set_case(sleep_child=str(child_pid), sleep=60)
+        code, output, _ = self.call("check", "daily")
+        self.assertEqual(2, code)
+        self.assertIn("timed out", output)
+        self.assertTrue(child_pid.exists())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(child_pid.read_text()), 0)
+
+    def test_named_commit_and_missing_pending(self):
+        second = self.root / "second.py"
+        shutil.copyfile(self.module, second)
+        second.chmod(0o700)
+        self.write_config(second=second)
+        self.assertEqual(2, self.call("commit", "daily")[0])
+        self.assertEqual(10, self.call("check", "daily")[0])
+        code, output, _ = self.call("commit", "daily", "one")
+        self.assertEqual(0, code)
+        self.assertIn("COMMITTED one", output)
+        self.assertNotIn("COMMITTED two", output)
+        self.assertEqual(2, self.call("commit", "daily", "missing")[0])
+
+    def test_no_decoy_home_writes(self):
+        decoy = self.root / "home"
+        decoy.mkdir()
+        self.assertEqual(10, self.call("check", "daily")[0])
+        self.assertEqual([], list(decoy.iterdir()))
+
+
+if __name__ == "__main__":
+    unittest.main()
