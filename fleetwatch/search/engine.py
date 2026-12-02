@@ -36,9 +36,8 @@ from .errors import (BuildBusy, ConfigError, EmbedderUnavailable, EmbeddingFaile
                      IndexMissing, IndexStale, ModelMismatch, NoProbesYet, ProbesInvalid,
                      ProbesMissing)
 
-# Bumped for incompatible SQLite schema or stored vector format changes, so an index
-# built by an older copy of this tool is reported as stale instead of failing somewhere
-# confusing. Borrowed from zenhub-cli's CACHE_VERSION.
+# Bump on incompatible SQLite schema or stored vector format changes, so an index built
+# under an older format is reported as stale instead of failing with a schema or decode error.
 INDEX_VERSION = "3"
 
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*$")
@@ -563,9 +562,9 @@ np.asarray(vecs, dtype="float32").tofile(outp)
 """
 
 
-# Loaded models, keyed by name. Loading one costs seconds, so a process that runs many
-# queries (eval, or any future long-lived caller) must not pay that per query. This is
-# the same singleton pattern zenhub-cli uses for its embedder.
+# Loaded models, keyed by (kind, name). Loading one costs seconds, so a process that runs
+# many queries (eval, or any future long-lived caller) keeps one instance per model instead of
+# reloading per query.
 _MODEL_CACHE = {}
 
 
