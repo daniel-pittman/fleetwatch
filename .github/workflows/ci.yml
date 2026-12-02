@@ -1,5 +1,5 @@
-# Continuous integration: lint and the full unittest suite on Python 3.11 to
-# 3.14, on Linux and macOS. Needs no secrets, so it is safe on fork PRs.
+# Continuous integration: lint, the leak check, and the full unittest suite on
+# Python 3.11 to 3.14, on Linux and macOS. Needs no secrets, so it is safe on fork PRs.
 # The tests build their indexes with the TF-IDF backend; none downloads a model.
 # The "CI gate" job is the single status check branch protection requires.
 
@@ -37,6 +37,36 @@ jobs:
 
       - name: Lint with ruff
         run: ruff check .
+
+  # The leak check's public rules: home paths, addresses, cloud-drive paths, token
+  # shapes and coupling to one person's setup. A private term list never reaches CI;
+  # maintainers apply theirs locally through scripts/pre-push.
+  leaks:
+    name: Leak check
+    runs-on: ubuntu-latest
+    steps:
+      # Full history, so a pull request's own commits can be scanned.
+      - name: Check out the repository with its history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Scan the tracked files
+        run: |
+          echo "Public rules only: the private term list stays on maintainers' machines."
+          python3 scripts/leak_check.py
+
+      # The messages, added lines and author and committer addresses of every commit
+      # the pull request adds, so a line added and later removed is still caught.
+      - name: Scan the pull request's commits
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 scripts/leak_check.py --messages "$BASE_SHA..$HEAD_SHA"
+          python3 scripts/leak_check.py --history "$BASE_SHA..$HEAD_SHA"
 
   test:
     name: Test (py${{ matrix.python-version }}, ${{ matrix.os }})
@@ -92,7 +122,10 @@ jobs:
           brew install pandoc tesseract poppler
           log="$(mktemp)"
           trap 'rm -f "$log"' EXIT
-          checksum_pattern='checksum|sha-?256 mismatch'
+          # Homebrew's own wordings for a download that fails verification:
+          # "SHA-256 mismatch" (ChecksumMismatchError; "SHA256 mismatch" in older
+          # releases) and an older cask's "Checksum for Cask '<token>' does not match".
+          checksum_pattern='SHA-?256 mismatch|Checksum for Cask .+ does not match'
           rc=0
           brew install --cask libreoffice >"$log" 2>&1 || rc=$?
           cat "$log"
@@ -156,14 +189,15 @@ jobs:
   gate:
     name: CI gate
     if: always()
-    needs: [lint, test]
+    needs: [lint, leaks, test]
     runs-on: ubuntu-latest
     permissions: {}
     steps:
-      - name: Fail unless lint and every test job passed
+      - name: Fail unless lint, the leak check and every test job passed
         env:
           LINT: ${{ needs.lint.result }}
+          LEAKS: ${{ needs.leaks.result }}
           TEST: ${{ needs.test.result }}
         run: |
-          echo "lint=$LINT test=$TEST"
-          [ "$LINT" = "success" ] && [ "$TEST" = "success" ]
+          echo "lint=$LINT leaks=$LEAKS test=$TEST"
+          [ "$LINT" = "success" ] && [ "$LEAKS" = "success" ] && [ "$TEST" = "success" ]
