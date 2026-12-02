@@ -798,6 +798,13 @@ owner_name = "Your Name"      # optional
 
 `timezone` sets the zone every date is shown in. A date-only `due` (`2026-10-28`) means midnight at the start of that day in this zone. A bad value falls back to the system zone.
 
+The timeline names each item's session in a short column. If your session names share a trailing word, list it and the column drops it (whole words, at the end of the name, one per name); an edit applies at the next draw, and a value that is not a list of words is ignored:
+
+```toml
+[board]
+name_suffixes = ["Team", "Lane"]  # "Billing Team" shows as "Billing"; default none
+```
+
 An index failure streak alerts, on the board's Needs you tab, in `fleetwatch doctor` and through `fleetwatch notify`, once the index's scheduled refresh has failed `index_failure_runs` runs in a row or for `index_failure_hours` hours, whichever comes first:
 
 ```toml

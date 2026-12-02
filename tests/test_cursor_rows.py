@@ -153,7 +153,7 @@ class CursorRows(unittest.TestCase):
                 await pilot.press("2")
                 lst = app.current
                 node = lst._by_key[next(k for k in lst._order if "Pens down" in lst._by_key[k].head.plain)]
-                self.assertEqual(sorted(node.sessions), ["Asker Development", "Stuck Session"])
+                self.assertEqual(sorted(node.sessions), ["Asker", "Stuck Session"])
                 lst.move_to(node.key)
                 await pilot.press("g")
                 await settle(pilot, lambda: isinstance(app.screen, fapp.SessionPicker), "the session picker")
@@ -169,7 +169,7 @@ class CursorRows(unittest.TestCase):
                 await pilot.press("enter")
                 await settle(pilot, lambda: isinstance(app.screen, fapp.SessionPicker), "the session picker")
                 picker = app.screen
-                picker.query_one("#choices").highlighted = picker.names.index("Asker Development")
+                picker.query_one("#choices").highlighted = picker.names.index("Asker")
                 await pilot.press("enter")
                 await settle(pilot, lambda: "is not running" in (app.status_text or ""), "the toast")
                 self.assertEqual(self.calls, [])
