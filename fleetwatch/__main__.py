@@ -21,7 +21,6 @@ def build_parser():
                "  status              change this session's to-dos, questions, or work\n"
                "  launch record       record a Codex or Antigravity launch from a Claude Code hook\n"
                "  bulletin            add | pending | sent: the fleet lessons bulletin\n"
-               "  persona check       every read a persona firing makes, printing what changed\n"
                "  jump NAME           raise a running session's iTerm2 tab\n"
                "  notify              desktop notifications when something new needs you\n"
                "  watch               run | report | ack | schedule: GitHub watches for stopped sessions\n"
@@ -84,9 +83,6 @@ def main(argv=None):
     if argv[:1] == ["bulletin"]:
         from . import bulletin
         return bulletin.main(argv[1:])
-    if argv[:1] == ["persona"]:
-        from . import persona
-        return persona.main(argv[1:])
     if argv[:1] == ["launch"]:
         from . import launch
         return launch.main(argv[1:])

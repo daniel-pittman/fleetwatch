@@ -493,15 +493,6 @@ def clean(value):
     return _CONTROL.sub("", str(value).replace("\t", " ").replace("\n", " "))
 
 
-# clean() already drops the C0/C1 breaks (CR, VT, FF, FS, GS, RS, NEL); these two are outside its range.
-_SEPARATORS = re.compile("[\u2028\u2029]")
-
-
-def one_line(value):
-    """clean(), with nothing left that str.splitlines() breaks on, so a printed field stays one line."""
-    return _SEPARATORS.sub(" ", clean(value))
-
-
 def day(ts):
     return datetime.fromtimestamp(ts, LOCAL_TZ).strftime("%b %-d") if ts else "unknown"
 
