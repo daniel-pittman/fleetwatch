@@ -8,18 +8,28 @@ The private list is a text file named by FLEETWATCH_LEAK_TERMS: one term per lin
 matched case-insensitively as a substring, `#` starts a comment. It lives outside
 the repository so personal terms never enter it.
 
+When FLEETWATCH_LEAK_TERMS is not set, ~/.config/fleetwatch-leak-terms.txt is used if it
+exists. CI has neither, so it applies the public rules only.
+
 Usage:
     leak_check.py                     scan every tracked file
     leak_check.py --messages RANGE    scan commit messages in a git revision range
     leak_check.py --history RANGE     scan the lines each commit in RANGE adds, the paths it
                                       touches, and its author and committer addresses
+    leak_check.py --text FILE         scan one body (an issue, a pull request, a comment) before
+                                      posting it; FILE "-" reads stdin
+    --root PATH                       the repository to scan; default: the current folder's
+
+Exit status: 0 clean, 1 a hit, 2 a usage error.
 """
+import argparse
 import os
 import re
 import subprocess
 import sys
 
 ENV_TERMS = "FLEETWATCH_LEAK_TERMS"
+DEFAULT_TERMS = os.path.join("~", ".config", "fleetwatch-leak-terms.txt")
 
 # Placeholder user names that may appear in a path.
 FICTIONAL_USERS = {
@@ -215,15 +225,59 @@ def report(found, show_excerpts=True):
             print("%s: %s%s" % (where, cat, " (%s)" % excerpt if show_excerpts and excerpt != "<redacted>" else ""))
 
 
+def report_text(hits):
+    for cat, n, excerpt in hits:
+        print("line %d: %s%s" % (n, cat, " (%s)" % excerpt if excerpt != "<redacted>" else ""))
+
+
+def terms_path():
+    """The private list's file: FLEETWATCH_LEAK_TERMS, else the default file when it exists, else None."""
+    if os.environ.get(ENV_TERMS):
+        return os.environ[ENV_TERMS]
+    default = os.path.expanduser(DEFAULT_TERMS)
+    return default if os.path.isfile(default) else None
+
+
+def git_toplevel(folder):
+    probe = subprocess.run(["git", "-C", folder, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    return probe.stdout.strip() if probe.returncode == 0 else None
+
+
+def parse_args(argv):
+    p = argparse.ArgumentParser(prog="leak_check.py", description=__doc__.split("\n", 1)[0])
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--messages", metavar="RANGE", help="scan commit messages in a revision range")
+    mode.add_argument("--history", metavar="RANGE", help="scan what each commit in a revision range adds")
+    mode.add_argument("--text", metavar="FILE", help="scan one body before posting it; - reads stdin")
+    p.add_argument("--root", metavar="PATH", help="the repository to scan (default: the current folder's)")
+    return p.parse_args(argv)
+
+
 def main(argv):
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    terms = load_terms()
-    if ENV_TERMS not in os.environ:
-        print("note: %s is not set; the private term list was not applied" % ENV_TERMS, file=sys.stderr)
-    if len(argv) == 3 and argv[1] == "--messages":
-        found = scan_messages(root, argv[2], terms)
-    elif len(argv) == 3 and argv[1] == "--history":
-        found = scan_history(root, argv[2], terms)
+    args = parse_args(argv[1:])
+    path = terms_path()
+    terms = load_terms(path) if path else []
+    if not path:
+        print("note: no private term list (%s is not set and %s does not exist); public rules only"
+              % (ENV_TERMS, DEFAULT_TERMS), file=sys.stderr)
+    if args.text is not None:
+        if args.text == "-":
+            text = sys.stdin.read()
+        else:
+            with open(args.text, encoding="utf-8") as fh:
+                text = fh.read()
+        hits = scan_text(text, terms)
+        report_text(hits)
+        return 1 if hits else 0
+    root = git_toplevel(args.root or os.getcwd())
+    if root is None:
+        print("leak_check.py: %s is not inside a git repository; name one with --root"
+              % (args.root or os.getcwd()), file=sys.stderr)
+        return 2
+    if args.messages is not None:
+        found = scan_messages(root, args.messages, terms)
+    elif args.history is not None:
+        found = scan_history(root, args.history, terms)
     else:
         found = scan_tree(root, terms)
     report(found)

@@ -131,5 +131,115 @@ class HistoryIsScanned(unittest.TestCase):
         self.assertIn("commit %s secretname-notes.txt" % sha[:12], found)
 
 
+SCRIPT = os.path.join(ROOT, "scripts", "leak_check.py")
+# Assembled from parts so this file does not trip its own check.
+PLANTED_HOME = "/" + "Users/" + "realperson/notes/plan.md"
+INVENTED_TERM = "zebra" + "finch"
+
+
+class ScriptRun(unittest.TestCase):
+    """Runs leak_check.py as a program, in a temp HOME, so no real term list is read."""
+
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.tmp = t.name
+        self.home = os.path.join(self.tmp, "home")
+        os.makedirs(self.home)
+        self.env = {k: v for k, v in os.environ.items() if k != leak_check.ENV_TERMS}
+        self.env.update(HOME=self.home, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                        GIT_CEILING_DIRECTORIES=self.tmp)
+
+    def run_script(self, *args, stdin=None, cwd=None, env=None):
+        return subprocess.run([sys.executable, SCRIPT] + list(args), input=stdin, cwd=cwd or self.tmp,
+                              env=env or self.env, capture_output=True, text=True)
+
+    def body(self, text):
+        path = os.path.join(self.tmp, "body.md")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        return path
+
+
+class TextMode(ScriptRun):
+    """--text FILE (or - for stdin) scans one body before it is posted."""
+
+    def test_a_clean_body_exits_zero(self):
+        proc = self.run_script("--text", self.body("Steps to reproduce:\n1. Run fleetwatch --demo\n"))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(proc.stdout, "")
+
+    def test_a_home_path_is_reported_by_line_and_category(self):
+        proc = self.run_script("--text", self.body("Hello\nsee %s\n" % PLANTED_HOME))
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("line 2: home path", proc.stdout)
+
+    def test_a_private_term_is_reported_and_redacted(self):
+        terms = os.path.join(self.tmp, "terms.txt")
+        with open(terms, "w") as fh:
+            fh.write(INVENTED_TERM + "\n")
+        env = dict(self.env, FLEETWATCH_LEAK_TERMS=terms)
+        proc = self.run_script("--text", self.body("first\n\nthe %s notes\n" % INVENTED_TERM.upper()), env=env)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("line 3: private term", proc.stdout)
+        self.assertNotIn(INVENTED_TERM, (proc.stdout + proc.stderr).lower())
+
+    def test_stdin_is_read_with_a_dash(self):
+        proc = self.run_script("--text", "-", stdin="ok\n%s\n" % PLANTED_HOME)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("line 2: home path", proc.stdout)
+        clean = self.run_script("--text", "-", stdin="nothing here\n")
+        self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
+
+    def test_the_term_list_default_lives_in_the_home_config_folder(self):
+        os.makedirs(os.path.join(self.home, ".config"))
+        with open(os.path.join(self.home, ".config", "fleetwatch-leak-terms.txt"), "w") as fh:
+            fh.write(INVENTED_TERM + "\n")
+        proc = self.run_script("--text", "-", stdin="a %s here\n" % INVENTED_TERM)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("line 1: private term", proc.stdout)
+
+
+@unittest.skipUnless(shutil.which("git"), "needs git")
+class RootOption(ScriptRun):
+    """The tree, --messages and --history scan the current folder's repository, or --root's."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = os.path.join(self.tmp, "other")
+        os.makedirs(self.repo)
+        self.env.update(GIT_AUTHOR_NAME="Dev", GIT_COMMITTER_NAME="Dev",
+                        GIT_AUTHOR_EMAIL="dev" + "@" + "example.com",
+                        GIT_COMMITTER_EMAIL="dev" + "@" + "example.com")
+        with open(os.path.join(self.repo, "a.txt"), "w") as fh:
+            fh.write("see %s\n" % PLANTED_HOME)
+        for args in (("init", "-q", "-b", "main"), ("add", "-A"), ("commit", "-q", "-m", "first")):
+            subprocess.run(["git", "-C", self.repo] + list(args), check=True, env=self.env)
+        self.sub = os.path.join(self.repo, "deeper")
+        os.makedirs(self.sub)
+
+    def test_the_default_root_is_the_current_folders_repository(self):
+        proc = self.run_script(cwd=self.sub)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("a.txt:1: home path", proc.stdout)
+
+    def test_root_names_another_repository(self):
+        proc = self.run_script("--root", self.repo, cwd=self.tmp)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("a.txt:1: home path", proc.stdout)
+
+    def test_messages_and_history_take_the_range_in_that_repository(self):
+        msgs = self.run_script("--messages", "HEAD", cwd=self.sub)
+        self.assertEqual(msgs.returncode, 0, msgs.stdout + msgs.stderr)
+        hist = self.run_script("--history", "HEAD", cwd=self.sub)
+        self.assertEqual(hist.returncode, 1, hist.stdout + hist.stderr)
+        self.assertIn("a.txt:1: home path", hist.stdout)
+
+    def test_outside_a_repository_it_says_so(self):
+        proc = self.run_script(cwd=self.home)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("--root", proc.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
