@@ -544,27 +544,50 @@ A lookup GitHub refused is its own row (`watch error: lookup failed (HTTP 403)`)
 
 ## The lessons bulletin
 
-Sessions that learn something the whole fleet should know write it to one shared Markdown file, the bulletin, and one session sends a single pointer per batch instead of every session relaying every lesson. The file has dated sections, newest first, grouped by area:
+Sessions that learn something the whole fleet should know write it to one shared Markdown file, the bulletin, and each session can read what it has not seen yet or one session can send a single pointer per batch.
+
+**Format.** Title and intro lines above the first dated section are never touched (`add` creates a missing file starting with `# Lessons bulletin`). Dated sections run newest first:
+
+```text
+# Title and intro (untouched)
+
+## YYYY-MM-DD              dated section, newest first
+
+**Area**                   area heading on its own line
+- lesson (credit)          one line per lesson
+```
 
 ```markdown
+# Lessons bulletin
+
 ## 2026-11-30
 
 **Everyone**
 - **Build every status write from the current file.** A write replaces the whole file. (Docs Site)
 
-**Slack**
+**Chat**
 - **Post a short headline, detail in its thread.** (Support Bot)
+
+**Reviews**
+- **Check the diff against the base branch.** (Release Helper)
 ```
 
 ```sh
 fleetwatch bulletin add --area Everyone "**Lead sentence.** The rule, and the doc that holds it."
-fleetwatch bulletin pending      # the lines no pointer has covered yet; exit 10 when there are some
-fleetwatch bulletin sent         # after sending the pointer: records what `pending` listed
+fleetwatch bulletin pending             # lines no pointer has covered yet; exit 10 when any
+fleetwatch bulletin sent                # after sending the pointer: records what `pending` saw
+fleetwatch bulletin new [--peek] [--json]  # unseen lessons for the calling session; exit 10 when any
 ```
 
-`add` appends one line under today's date and the area, creating either when missing, and changes no other byte. It reuses the file's own spelling of an area (`--area slack` writes under `**Slack**`), puts a new Everyone area first, never writes the same line twice, and credits the calling session unless `--by` names another. Writers take a lock, so sessions adding at once never drop a line. `pending` lists every line no pointer has covered, including lines added by hand, grouped as in the file (`--json` for scripts), and exits 0 when there is nothing new. `sent` records only what that listing showed, so a line added between the two stays pending. With no pointer recorded yet, `pending` shows the newest dated section.
+`add` creates the bulletin and its parent folder when missing (starting with `# Lessons bulletin`), then appends one line under today's date and the area, creating either when missing. On an existing file it changes no other byte. It reuses the file's own spelling of an area (`--area chat` writes under `**Chat**`), puts a new Everyone area first, never writes the same line twice, and credits the calling session unless `--by` names another. Writers take a lock, so sessions adding at once never drop a line. `pending` lists every line no pointer has covered, including lines added by hand, grouped as in the file (`--json` for scripts), and exits 0 when there is nothing new. `sent` records only what that listing saw, so a line added between the two stays pending. On a missing bulletin, `pending`, `sent` and `new` print `no bulletin yet at <path>` and exit 0.
 
-The file is `--file`, else `FLEETWATCH_BULLETIN`, else `~/.claude/methodology/fleet_lessons.md`. The pointer record is one small file per bulletin in fleetwatch's config folder.
+**`new` and scope.** `fleetwatch bulletin new` is the calling session's own reader. It finds the session from process ancestry (outside a session it exits 2 and says `run it from inside a session`). Its reader name is the `session` field of the status file holding its session ID, else its registry name, so the same reader name keeps its record under a new session ID. Its scope is that status file's `scope` object: every key whose value is `false` turns that area off (keys are compared case-insensitively with collapsed whitespace). Lessons with no area and the `Everyone` area are always printed. `new` prints unseen lessons grouped as `pending` prints them, leaving out turned-off areas, ends with a count of lessons shown and lessons left out by scope, and exits 10 when any lesson was shown (else 0). It then records every current line in the bulletin as seen, including lines left out by scope; `--peek` records nothing, and `--json` prints the shown entries as JSON.
+
+**First-listing rule.** With no pointer recorded yet, `pending` shows only the newest dated section (so older history is not re-announced), and `sent` then records every line in the file. `new` follows the same rule when a reader has no record yet: it shows only the newest dated section, notes this on stderr, and records every current line as seen (unless `--peek`).
+
+**Where the file is.** In order: `--file`, `FLEETWATCH_BULLETIN`, `[bulletin] file` in `settings.toml` (a relative path is relative to the config folder; `~` expands), else `<data dir>/bulletin.md` (`[paths] data_dir` when set, else `$XDG_DATA_HOME/fleetwatch` or `~/.local/share/fleetwatch`). A broken `settings.toml` falls through to the default. A symlinked bulletin stays a symlink: fleetwatch resolves an existing path before reading and writing, so atomic writes replace the target and pointer history stays keyed on the real path.
+
+**Files it writes.** `add` writes the bulletin itself (and its parent folder when missing). Under fleetwatch's config folder (`FLEETWATCH_CONFIG_DIR`, else `~/.config/fleetwatch`), keyed on the bulletin's real path (`<tag>`), fleetwatch writes `bulletin-<tag>.lock` (the advisory lock), `bulletin-<tag>.json` (the pointer record for `pending` and `sent`), and `bulletin-<tag>.read/<slug>.json` (each reader's seen-line record for `new`).
 
 ## Session memory and search
 

@@ -37,6 +37,10 @@ it, because a guess could scrub less than you asked for or rename every stored e
     dest = "~/.local/share/claude-session-archive/archive"  # where `fleetwatch archive run` copies
                                       # transcripts; CLAUDE_SESSION_ARCHIVE_DEST overrides it
 
+    [bulletin]
+    file = "bulletin.md"              # where `fleetwatch bulletin` reads and writes; relative to
+                                      # the config folder, ~ expands; default <data_dir>/bulletin.md
+
     [scanner]
     rule_packs = ["education"]        # added to the core rules; a name ending .yaml is a
                                       # pack file, relative to the config folder

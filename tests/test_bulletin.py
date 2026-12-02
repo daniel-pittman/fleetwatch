@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from datetime import date
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from fleetwatch import bulletin  # noqa: E402
@@ -131,12 +132,22 @@ class AddKeepsTheFormat(Base):
             self.assertEqual(code, 2, area)
         self.assertEqual(self.text(), SAMPLE)
 
-    def test_a_missing_bulletin_is_refused_not_created(self):
+    def test_add_creates_a_missing_bulletin_and_its_folder(self):
+        missing = self.root / "nested" / "bulletin.md"
+        out, err = io.StringIO(), io.StringIO()
+        code = bulletin.run(["--file", str(missing), "add", "--area", "Everyone", "Rho.", "--by", "S"],
+                            out, err, today=TODAY, state_dir=str(self.state))
+        self.assertEqual(code, 0, err.getvalue())
+        self.assertEqual(missing.read_text(encoding="utf-8"),
+                         "# Lessons bulletin\n\n## 2031-05-02\n\n**Everyone**\n- Rho. (S)\n")
+
+    def test_pending_and_sent_on_a_missing_file_print_message_and_exit_quiet(self):
         self.file.unlink()
-        code, _, err = self.run_cmd("add", "--area", "Everyone", "Rho.", "--by", "S")
-        self.assertEqual(code, 2)
-        self.assertIn("no bulletin", err)
-        self.assertFalse(self.file.exists())
+        for verb in ("pending", "sent"):
+            code, out, err = self.run_cmd(verb)
+            self.assertEqual(code, 0, (verb, err))
+            self.assertIn("no bulletin yet at %s" % self.file, out)
+        self.assertFalse(self.state.exists())
 
     def test_keeps_the_files_mode(self):
         os.chmod(self.file, 0o600)
@@ -216,15 +227,22 @@ class PendingAndSent(Base):
         self.assertEqual(code, 10)
 
     def test_state_files_live_only_in_the_state_folder(self):
-        self.run_cmd("pending")
-        self.run_cmd("sent")
-        self.assertEqual(sorted(p.name for p in self.root.iterdir()), ["config", "lessons.md"])
-        for p in self.state.rglob("*"):
-            self.assertTrue(str(p.resolve()).startswith(str(self.root.resolve())))
+        decoy_home = self.root / "decoy-home"
+        decoy_cfg = self.root / "decoy-cfg"
+        decoy_home.mkdir()
+        decoy_cfg.mkdir()
+        with mock.patch.dict(os.environ, {"HOME": str(decoy_home), "FLEETWATCH_CONFIG_DIR": str(decoy_cfg)}):
+            self.run_cmd("pending")
+            self.run_cmd("sent")
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()),
+                         ["config", "decoy-cfg", "decoy-home", "lessons.md"])
+        self.assertEqual(sorted(p.suffix for p in self.state.glob("bulletin-*")), [".json", ".lock"])
+        self.assertEqual(list(decoy_home.rglob("*")), [])
+        self.assertEqual(list(decoy_cfg.rglob("*")), [])
 
 
 ESC = "\x1b[2J\x1b]0;owned\x07"
-SEPARATORS = (" ", " ", "\x85", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e")
+SEPARATORS = ("\u2028", "\u2029", "\x85", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e")
 
 
 class SeparatorsAndEscapes(Base):
@@ -240,7 +258,7 @@ class SeparatorsAndEscapes(Base):
         self.assertEqual(self.text(), SAMPLE)
 
     def test_a_separator_in_a_hand_edited_line_cannot_forge_a_section_or_bullet(self):
-        forged = "- **Real.** One line.  ## 2031-06-01 **Forged** - forged bullet (X)"
+        forged = "- **Real.** One line. \u2028## 2031-06-01\u2028**Forged**\u2028- forged bullet (X)"
         self.file.write_text(SAMPLE.replace("- **Gamma.** Tag before you build. (Session C)", forged),
                              encoding="utf-8")
         got = bulletin.entries(self.text())
@@ -255,18 +273,18 @@ class SeparatorsAndEscapes(Base):
         self.run_cmd("pending")
         self.run_cmd("sent")
         self.file.write_text(self.text().replace(
-            "(Session C)\n", "(Session C)\n- Bad %s line two (H)\n\n**Are%sa**\n- Second (H)\n" % (ESC, ESC)),
+            "(Session C)\n", "(Session C)\n- Bad %s line\u2028two (H)\n\n**Are%sa**\n- Second (H)\n" % (ESC, ESC)),
             encoding="utf-8")
         code, out, _ = self.run_cmd("pending")
         self.assertEqual(code, 10)
-        for ch in ("\x1b", "\x07", " "):
+        for ch in ("\x1b", "\x07", "\u2028"):
             self.assertNotIn(ch, out)
         self.assertIn("- Bad", out)
         code, out, _ = self.run_cmd("pending", "--json")
         self.assertTrue(out.isascii())
         for e in json.loads(out):
             for v in e.values():
-                for ch in ("\x1b", "\x07", " "):
+                for ch in ("\x1b", "\x07", "\u2028"):
                     self.assertNotIn(ch, v)
 
 
@@ -295,8 +313,14 @@ class EntryPoint(unittest.TestCase):
             root = Path(tmp).resolve()
             f = root / "lessons.md"
             f.write_text(SAMPLE, encoding="utf-8")
-            env = dict(os.environ, HOME=str(root / "home"), FLEETWATCH_CONFIG_DIR=str(root / "cfg"),
-                       FLEETWATCH_NO_MIGRATE="1", PYTHONPATH=str(ROOT), XDG_STATE_HOME=str(root / "state"))
+            decoy_home = root / "decoy-home"
+            decoy_data = root / "decoy-data"
+            decoy_state = root / "decoy-state"
+            for d in (decoy_home, decoy_data, decoy_state):
+                d.mkdir()
+            env = dict(os.environ, HOME=str(decoy_home), FLEETWATCH_CONFIG_DIR=str(root / "cfg"),
+                       FLEETWATCH_NO_MIGRATE="1", PYTHONPATH=str(ROOT),
+                       XDG_DATA_HOME=str(decoy_data), XDG_STATE_HOME=str(decoy_state))
             env.pop("FLEETWATCH_BULLETIN", None)
 
             def cli(*argv):
@@ -311,11 +335,10 @@ class EntryPoint(unittest.TestCase):
             code, out, _ = cli("pending")
             self.assertEqual(code, 10)
             self.assertIn("- Via the CLI. (CLI Test)", out)
-            written = [p for p in root.rglob("*") if p.is_file()]
-            self.assertTrue(written)
-            for p in written:
-                self.assertTrue(str(p).startswith(str(root)), p)
-            self.assertTrue((root / "cfg").is_dir())
+            self.assertEqual(sorted(p.suffix for p in (root / "cfg").glob("bulletin-*")), [".json", ".lock"])
+            self.assertEqual(list(decoy_home.rglob("*")), [])
+            self.assertEqual(list(decoy_data.rglob("*")), [])
+            self.assertEqual(list(decoy_state.rglob("*")), [])
 
     def test_env_names_the_default_file(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -335,7 +358,9 @@ class EntryPoint(unittest.TestCase):
             root = Path(tmp).resolve()
             f = root / "lessons.md"
             f.write_text(SAMPLE, encoding="utf-8")
-            base = dict(os.environ, HOME=str(root / "home"), FLEETWATCH_CONFIG_DIR=str(root / "cfg"),
+            decoy_home = root / "decoy-home"
+            decoy_home.mkdir()
+            base = dict(os.environ, HOME=str(decoy_home), FLEETWATCH_CONFIG_DIR=str(root / "cfg"),
                         FLEETWATCH_NO_MIGRATE="1", PYTHONPATH=str(ROOT))
             base.pop("FLEETWATCH_BULLETIN", None)
             for flag, env in ((["--file", "lessons.md"], base), ([], dict(base, FLEETWATCH_BULLETIN="lessons.md"))):
@@ -348,30 +373,388 @@ class EntryPoint(unittest.TestCase):
                 p = subprocess.run([sys.executable, "-m", "fleetwatch", "bulletin"] + flag + ["pending"],
                                    capture_output=True, text=True, env=env, cwd=str(root), timeout=60)
                 self.assertEqual(p.returncode, 10, p.stderr)
-            for p in root.rglob("*"):
-                self.assertTrue(str(p).startswith(str(root)), p)
+            self.assertEqual(sorted(p.suffix for p in (root / "cfg").glob("bulletin-*")), [".json", ".lock"])
+            self.assertEqual(list(decoy_home.rglob("*")), [])
 
 
     def test_pointer_and_lock_follow_the_config_folder_never_the_real_one(self):
         """With only HOME moved, and with FLEETWATCH_CONFIG_DIR set, the pointer record and lock land
-        in that folder and nowhere outside the temp tree."""
+        in that folder and leave a decoy home and config folder untouched."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             f = root / "lessons.md"
             f.write_text(SAMPLE, encoding="utf-8")
-            base = dict(os.environ, HOME=str(root / "home"), FLEETWATCH_NO_MIGRATE="1", PYTHONPATH=str(ROOT))
+            home_only = root / "home-only"
+            decoy_home = root / "decoy-home"
+            home_only.mkdir()
+            decoy_home.mkdir()
+            base = dict(os.environ, HOME=str(home_only), FLEETWATCH_NO_MIGRATE="1", PYTHONPATH=str(ROOT))
             for k in ("FLEETWATCH_BULLETIN", "FLEETWATCH_CONFIG_DIR", "XDG_CONFIG_HOME"):
                 base.pop(k, None)
-            for env, folder in ((base, root / "home" / ".config" / "fleetwatch"),
-                                (dict(base, FLEETWATCH_CONFIG_DIR=str(root / "cfg")), root / "cfg")):
+            cases = (
+                (base, home_only / ".config" / "fleetwatch", decoy_home),
+                (dict(base, HOME=str(decoy_home), FLEETWATCH_CONFIG_DIR=str(root / "cfg")), root / "cfg", decoy_home),
+            )
+            for env, folder, untouched in cases:
                 for verb in (["add", "--area", "Everyone", "Kept local.", "--by", "T"], ["pending"], ["sent"]):
                     p = subprocess.run([sys.executable, "-m", "fleetwatch", "bulletin", "--file", str(f)] + verb,
                                        capture_output=True, text=True, env=env, cwd=str(root), timeout=60)
                     self.assertIn(p.returncode, (0, 10), p.stderr)
                 names = sorted(p.suffix for p in folder.glob("bulletin-*"))
                 self.assertEqual(names, [".json", ".lock"], folder)
-            for p in root.rglob("*"):
-                self.assertTrue(str(p).startswith(str(root)), p)
+                self.assertEqual(list(untouched.rglob("*")), [])
+
+    def test_twelve_processes_adding_at_once_keep_every_line_and_parse(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            f = root / "bulletin.md"
+            decoy_home = root / "decoy-home"
+            decoy_home.mkdir()
+            env = dict(os.environ, HOME=str(decoy_home), FLEETWATCH_CONFIG_DIR=str(root / "cfg"),
+                       XDG_DATA_HOME=str(root / "data"), XDG_STATE_HOME=str(root / "state"),
+                       FLEETWATCH_NO_MIGRATE="1", PYTHONPATH=str(ROOT))
+            env.pop("FLEETWATCH_BULLETIN", None)
+            procs = [
+                subprocess.Popen(
+                    [sys.executable, "-P", "-m", "fleetwatch", "bulletin", "--file", str(f),
+                     "add", "--area", "Chat", "Concurrent lesson %02d." % i, "--by", "Worker %02d" % i],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=str(root),
+                )
+                for i in range(12)
+            ]
+            for i, p in enumerate(procs):
+                out, err = p.communicate(timeout=60)
+                self.assertEqual(p.returncode, 0, (i, out, err))
+            text = f.read_text(encoding="utf-8")
+            self.assertTrue(text.startswith("# Lessons bulletin\n"))
+            parsed = bulletin.entries(text)
+            got = {e["line"] for e in parsed}
+            want = {"- Concurrent lesson %02d. (Worker %02d)" % (i, i) for i in range(12)}
+            self.assertEqual(got, want)
+            self.assertEqual(len(parsed), 12)
+            self.assertEqual(list(decoy_home.rglob("*")), [])
+
+
+class SymlinkBulletin(Base):
+    def test_linked_bulletin_stays_a_link_and_keeps_pointer_history(self):
+        target = self.root / "real" / "lessons.md"
+        target.parent.mkdir()
+        target.write_text(SAMPLE, encoding="utf-8")
+        link = self.root / "link.md"
+        os.symlink(target, link)
+
+        def call(*argv):
+            out, err = io.StringIO(), io.StringIO()
+            code = bulletin.run(["--file", str(link)] + list(argv), out, err,
+                                today=TODAY, state_dir=str(self.state))
+            return code, out.getvalue(), err.getvalue()
+
+        self.assertEqual(call("pending")[0], 10)
+        self.assertEqual(call("sent")[0], 0)
+        code, _, err = call("add", "--area", "Reviews", "Via symlink.", "--by", "S")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(os.path.islink(link))
+        self.assertEqual(os.path.realpath(link), os.path.realpath(target))
+        self.assertIn("- Via symlink. (S)", target.read_text(encoding="utf-8"))
+        # Pointer history keyed on the real path survived the add: only the new line is pending.
+        code, out, err = call("pending")
+        self.assertEqual(code, 10, err)
+        self.assertNotIn("no pointer recorded yet", err)
+        self.assertEqual([x for x in out.splitlines() if x.startswith("- ")], ["- Via symlink. (S)"])
+        self.assertEqual(call("sent")[0], 0)
+        code, out, _ = call("pending")
+        self.assertEqual(code, 0)
+        self.assertIn("no new lessons", out)
+
+
+class FilePrecedence(unittest.TestCase):
+    """Four-step file resolution: --file > FLEETWATCH_BULLETIN > [bulletin] file > <data dir>/bulletin.md."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.home = self.root / "home"
+        self.cfg = self.root / "cfg"
+        self.xdg_data = self.root / "xdg-data"
+        for d in (self.home, self.cfg, self.xdg_data):
+            d.mkdir()
+        self.env = {
+            "HOME": str(self.home),
+            "FLEETWATCH_CONFIG_DIR": str(self.cfg),
+            "XDG_DATA_HOME": str(self.xdg_data),
+        }
+
+    def _write_settings(self, text):
+        (self.cfg / "settings.toml").write_text(text, encoding="utf-8")
+
+    def _same(self, a, b):
+        self.assertEqual(os.path.realpath(a), os.path.realpath(b))
+
+    def test_default_file_constant_and_old_path_are_gone(self):
+        self.assertFalse(hasattr(bulletin, "DEFAULT_FILE"))
+        help_text = bulletin.build_parser().format_help()
+        self.assertIn("bulletin.md", help_text)
+        self.assertIn("[bulletin]", help_text)
+        self.assertNotIn(".claude", help_text)
+
+    def test_step4_default_uses_settings_data_dir(self):
+        with mock.patch.dict(os.environ, self.env, clear=False):
+            os.environ.pop("FLEETWATCH_BULLETIN", None)
+            self._same(bulletin.default_file(), self.xdg_data / "fleetwatch" / "bulletin.md")
+
+    def test_step4_paths_data_dir_overrides_xdg_data_home(self):
+        self._write_settings('[paths]\ndata_dir = "~/custom-data"\n')
+        with mock.patch.dict(os.environ, self.env, clear=False):
+            os.environ.pop("FLEETWATCH_BULLETIN", None)
+            self._same(bulletin.default_file(), self.home / "custom-data" / "bulletin.md")
+
+    def test_step3_bulletin_file_beats_paths_data_dir_and_expands_tilde(self):
+        self._write_settings('[paths]\ndata_dir = "~/custom-data"\n[bulletin]\nfile = "~/notes/team.md"\n')
+        with mock.patch.dict(os.environ, self.env, clear=False):
+            os.environ.pop("FLEETWATCH_BULLETIN", None)
+            self._same(bulletin.default_file(), self.home / "notes" / "team.md")
+
+    def test_step3_relative_bulletin_file_is_relative_to_config_folder(self):
+        self._write_settings('[bulletin]\nfile = "sub/team-bulletin.md"\n')
+        with mock.patch.dict(os.environ, self.env, clear=False):
+            os.environ.pop("FLEETWATCH_BULLETIN", None)
+            self._same(bulletin.default_file(), self.cfg / "sub" / "team-bulletin.md")
+
+    def test_step2_env_beats_settings_bulletin_file(self):
+        self._write_settings('[bulletin]\nfile = "from-settings.md"\n')
+        env_path = self.root / "from-env.md"
+        with mock.patch.dict(os.environ, dict(self.env, FLEETWATCH_BULLETIN=str(env_path)), clear=False):
+            self._same(bulletin.default_file(), env_path)
+
+    def test_step1_flag_beats_env_and_settings(self):
+        self._write_settings('[bulletin]\nfile = "from-settings.md"\n')
+        env_file = self.root / "from-env.md"
+        flag_file = self.root / "from-flag.md"
+        env_file.write_text(SAMPLE, encoding="utf-8")
+        flag_file.write_text(SAMPLE, encoding="utf-8")
+        with mock.patch.dict(os.environ, dict(self.env, FLEETWATCH_BULLETIN=str(env_file)), clear=False):
+            out, err = io.StringIO(), io.StringIO()
+            code = bulletin.run(["--file", str(flag_file), "add", "--area", "Chat", "Flag wins.", "--by", "S"],
+                                out, err, today=TODAY, state_dir=str(self.cfg))
+            self.assertEqual(code, 0, err.getvalue())
+        self.assertIn("- Flag wins. (S)", flag_file.read_text(encoding="utf-8"))
+        self.assertNotIn("Flag wins.", env_file.read_text(encoding="utf-8"))
+
+    def test_broken_settings_file_falls_through_to_default(self):
+        self._write_settings("[bulletin\nfile = 'broken\n")
+        with mock.patch.dict(os.environ, self.env, clear=False):
+            os.environ.pop("FLEETWATCH_BULLETIN", None)
+            self._same(bulletin.default_file(), self.xdg_data / "fleetwatch" / "bulletin.md")
+
+    def test_add_with_no_file_anywhere_creates_default_bulletin_in_data_dir(self):
+        with mock.patch.dict(os.environ, self.env, clear=False):
+            os.environ.pop("FLEETWATCH_BULLETIN", None)
+            out, err = io.StringIO(), io.StringIO()
+            code = bulletin.run(["add", "--area", "Chat", "First lesson.", "--by", "S"],
+                                out, err, today=TODAY, state_dir=str(self.cfg))
+            self.assertEqual(code, 0, err.getvalue())
+        expected = self.xdg_data / "fleetwatch" / "bulletin.md"
+        self.assertTrue(expected.is_file())
+        self.assertEqual(expected.read_text(encoding="utf-8"),
+                         "# Lessons bulletin\n\n## 2031-05-02\n\n**Chat**\n- First lesson. (S)\n")
+        self.assertEqual(list(self.home.rglob("*")), [])
+
+
+class NewReader(Base):
+    """`fleetwatch bulletin new [--peek] [--json]`: per-reader tracking and scope filtering."""
+
+    def setUp(self):
+        super().setUp()
+        self.sessions = self.root / "sessions"
+        self.status = self.root / "status"
+        self.sessions.mkdir()
+        self.status.mkdir()
+        self.paths = {"sessions": str(self.sessions), "status": str(self.status)}
+        self.ppids = {4200: 4100, 4100: 1}
+
+    def _register(self, pid, name, sid):
+        (self.sessions / ("%d.json" % pid)).write_text(
+            json.dumps({"pid": pid, "name": name, "sessionId": sid}), encoding="utf-8")
+
+    def _write_status(self, filename, doc):
+        (self.status / filename).write_text(json.dumps(doc), encoding="utf-8")
+
+    def run_new(self, *argv, start_pid=4200, file_path=None):
+        out, err = io.StringIO(), io.StringIO()
+        target = self.file if file_path is None else file_path
+        code = bulletin.run(["--file", str(target), "new"] + list(argv), out, err,
+                            today=TODAY, state_dir=str(self.state),
+                            paths=self.paths, ppids=self.ppids, start_pid=start_pid)
+        return code, out.getvalue(), err.getvalue()
+
+    def _bullets(self, out):
+        return [x for x in out.splitlines() if x.startswith("- ")]
+
+    def test_outside_a_session_exits_2(self):
+        code, _, err = self.run_new()
+        self.assertEqual(code, 2)
+        self.assertIn("run it from inside a session", err)
+
+    def test_missing_bulletin_prints_message_and_exits_0(self):
+        self._register(4100, "Docs Site", "sid-1")
+        self.file.unlink()
+        code, out, err = self.run_new()
+        self.assertEqual(code, 0, err)
+        self.assertIn("no bulletin yet at %s" % self.file, out)
+        self.assertFalse(self.state.exists())
+
+    def test_first_run_shows_newest_section_records_all_and_second_run_is_quiet(self):
+        self._register(4100, "Docs Site", "sid-1")
+        code, out, err = self.run_new()
+        self.assertEqual(code, 10, err)
+        self.assertIn("newest dated section", err)
+        self.assertEqual(self._bullets(out), [
+            "- **Alpha.** First lesson of the day. (Session A)",
+            "- **Beta.** Second lesson. (Session B)",
+            "- **Gamma.** Tag before you build. (Session C)",
+        ])
+        self.assertEqual(out.strip().splitlines()[-1], "3 lessons shown, 0 left out by scope")
+        read_files = list(self.state.glob("bulletin-*.read/docs-site.json"))
+        self.assertEqual(len(read_files), 1)
+        record = json.loads(read_files[0].read_text(encoding="utf-8"))
+        self.assertEqual(len(record["seen"]), 6)
+
+        code, out, err = self.run_new()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self._bullets(out), [])
+        self.assertEqual(out.strip().splitlines()[-1], "0 lessons shown, 0 left out by scope")
+
+    def test_line_added_between_runs_appears_once(self):
+        self._register(4100, "Docs Site", "sid-1")
+        self.assertEqual(self.run_new()[0], 10)
+        self.assertEqual(self.run_cmd("add", "--area", "Reviews", "Check the diff.", "--by", "S")[0], 0)
+        code, out, err = self.run_new()
+        self.assertEqual(code, 10, err)
+        self.assertEqual(self._bullets(out), ["- Check the diff. (S)"])
+        self.assertIn("**Reviews**", out)
+        self.assertEqual(out.strip().splitlines()[-1], "1 lesson shown, 0 left out by scope")
+        code, out, _ = self.run_new()
+        self.assertEqual(code, 0)
+        self.assertEqual(self._bullets(out), [])
+
+    def test_scope_hides_turned_off_area_and_still_records_it(self):
+        self.file.write_text(
+            "# Lessons bulletin\n\n## 2031-05-02\n\n**Everyone**\n- Keep status fresh. (A)\n\n"
+            "**Chat**\n- Post headlines first. (B)\n\n**Reviews**\n- Check tests. (C)\n",
+            encoding="utf-8",
+        )
+        self._register(4100, "registry-name", "sid-chat")
+        self._write_status("billing-api.json", {
+            "session": "Billing API", "sessionId": "sid-chat",
+            "updated": "2031-05-02T10:00:00-06:00",
+            "scope": {"Chat": False, "reviews": True},
+        })
+        code, out, err = self.run_new()
+        self.assertEqual(code, 10, err)
+        self.assertEqual(self._bullets(out), ["- Keep status fresh. (A)", "- Check tests. (C)"])
+        self.assertNotIn("Post headlines first", out)
+        self.assertEqual(out.strip().splitlines()[-1], "2 lessons shown, 1 left out by scope")
+        # Record is keyed on the status file's session name, not the registry name.
+        self.assertEqual(len(list(self.state.glob("bulletin-*.read/billing-api.json"))), 1)
+
+        # Turning Chat back on does not replay the hidden line because it was recorded as seen.
+        self._write_status("billing-api.json", {
+            "session": "Billing API", "sessionId": "sid-chat",
+            "updated": "2031-05-02T10:05:00-06:00",
+            "scope": {"chat": True},
+        })
+        code, out, _ = self.run_new()
+        self.assertEqual(code, 0)
+        self.assertEqual(self._bullets(out), [])
+        self.assertEqual(out.strip().splitlines()[-1], "0 lessons shown, 0 left out by scope")
+
+        # When only a hidden area has a new lesson, exit 0 and still record it.
+        self._write_status("billing-api.json", {
+            "session": "Billing API", "sessionId": "sid-chat",
+            "updated": "2031-05-02T10:10:00-06:00",
+            "scope": {"chat": False},
+        })
+        self.assertEqual(self.run_cmd("add", "--area", "Chat", "Thread details.", "--by", "B")[0], 0)
+        code, out, _ = self.run_new()
+        self.assertEqual(code, 0)
+        self.assertEqual(self._bullets(out), [])
+        self.assertEqual(out.strip().splitlines()[-1], "0 lessons shown, 1 left out by scope")
+
+    def test_everyone_and_no_area_are_never_hidden(self):
+        self.file.write_text(
+            "# Lessons bulletin\n\n## 2031-05-02\n\n- Bare lesson with no area. (A)\n\n"
+            "**Everyone**\n- For everyone. (B)\n\n**Chat**\n- Chat only. (C)\n",
+            encoding="utf-8",
+        )
+        self._register(4100, "Docs Site", "sid-ev")
+        self._write_status("docs-site.json", {
+            "session": "Docs Site", "sessionId": "sid-ev",
+            "updated": "2031-05-02T10:00:00-06:00",
+            "scope": {"everyone": False, "chat": False, "": False},
+        })
+        code, out, err = self.run_new()
+        self.assertEqual(code, 10, err)
+        self.assertEqual(self._bullets(out), ["- Bare lesson with no area. (A)", "- For everyone. (B)"])
+        self.assertEqual(out.strip().splitlines()[-1], "2 lessons shown, 1 left out by scope")
+
+    def test_same_reader_name_under_new_session_id_keeps_its_record(self):
+        self._register(4100, "old-reg", "sid-old")
+        self._write_status("release-notes.json", {
+            "session": "Release Notes", "sessionId": "sid-old",
+            "updated": "2031-05-02T10:00:00-06:00",
+        })
+        self.assertEqual(self.run_new()[0], 10)
+
+        # New session id with the same reader name (even with no status file yet) keeps the record.
+        self._register(4100, "Release Notes", "sid-new")
+        code, out, err = self.run_new()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self._bullets(out), [])
+        self.assertNotIn("no read record yet", err)
+
+    def test_peek_records_nothing(self):
+        self._register(4100, "Docs Site", "sid-peek")
+        code, out, err = self.run_new("--peek")
+        self.assertEqual(code, 10, err)
+        self.assertIn("newest dated section", err)
+        self.assertEqual(len(self._bullets(out)), 3)
+        self.assertEqual(list(self.state.glob("bulletin-*.read")), [])
+
+        # Without --peek, it still sees the newest section and now records it.
+        code, out, err = self.run_new()
+        self.assertEqual(code, 10, err)
+        self.assertEqual(len(self._bullets(out)), 3)
+        self.assertEqual(len(list(self.state.glob("bulletin-*.read/docs-site.json"))), 1)
+
+        # Adding a lesson then peeking leaves it unseen for the next real run.
+        self.assertEqual(self.run_cmd("add", "--area", "Reviews", "Peeked once.", "--by", "S")[0], 0)
+        code, out, _ = self.run_new("--peek")
+        self.assertEqual(code, 10)
+        self.assertEqual(self._bullets(out), ["- Peeked once. (S)"])
+        code, out, _ = self.run_new()
+        self.assertEqual(code, 10)
+        self.assertEqual(self._bullets(out), ["- Peeked once. (S)"])
+        self.assertEqual(self.run_new()[0], 0)
+
+    def test_new_json_respects_scope(self):
+        self.file.write_text(
+            "# Lessons bulletin\n\n## 2031-05-02\n\n**Everyone**\n- Keep it short. (A)\n\n"
+            "**Chat**\n- Hidden line. (B)\n",
+            encoding="utf-8",
+        )
+        self._register(4100, "Docs Site", "sid-json")
+        self._write_status("docs-site.json", {
+            "session": "Docs Site", "sessionId": "sid-json",
+            "updated": "2031-05-02T10:00:00-06:00",
+            "scope": {"chat": False},
+        })
+        code, out, err = self.run_new("--json")
+        self.assertEqual(code, 10, err)
+        self.assertEqual(json.loads(out), [{"date": "2031-05-02", "area": "Everyone", "line": "- Keep it short. (A)"}])
+        code, out, _ = self.run_new("--json")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out), [])
 
 
 if __name__ == "__main__":
