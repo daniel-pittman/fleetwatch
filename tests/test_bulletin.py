@@ -681,6 +681,33 @@ class NewReader(Base):
         self.assertEqual(self._bullets(out), [])
         self.assertEqual(out.strip().splitlines()[-1], "0 lessons shown, 1 left out by scope")
 
+    def test_scope_carries_to_a_new_session_id_before_its_first_status_write(self):
+        """A /clear keeps the name but starts a new session id; the stopped file's scope still applies."""
+        self.file.write_text(
+            "# Lessons bulletin\n\n## 2031-05-02\n\n**Everyone**\n- Keep status fresh. (A)\n\n"
+            "**Chat**\n- Post headlines first. (B)\n", encoding="utf-8")
+        self._register(4100, "Billing", "sid-s1")
+        self._write_status("billing.json", {"session": "Billing", "sessionId": "sid-s1",
+                                             "updated": "2031-05-02T10:00:00-06:00", "scope": {"chat": False}})
+        self.assertEqual(self.run_new()[0], 10)
+        self.assertEqual(self.run_cmd("add", "--area", "Chat", "Second chat lesson.", "--by", "B")[0], 0)
+        self._register(4100, "Billing", "sid-s2")
+        code, out, err = self.run_new()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self._bullets(out), [])
+        self.assertEqual(out.strip().splitlines()[-1], "0 lessons shown, 1 left out by scope")
+
+    def test_scope_of_another_live_session_under_the_name_is_not_used(self):
+        self.file.write_text(
+            "# Lessons bulletin\n\n## 2031-05-02\n\n**Chat**\n- Post headlines first. (B)\n", encoding="utf-8")
+        self._register(4100, "Billing", "sid-s2")
+        self._register(os.getpid(), "Billing elsewhere", "sid-s1")
+        self._write_status("billing.json", {"session": "Billing", "sessionId": "sid-s1",
+                                             "updated": "2031-05-02T10:00:00-06:00", "scope": {"chat": False}})
+        code, out, err = self.run_new()
+        self.assertEqual(code, 10, err)
+        self.assertEqual(self._bullets(out), ["- Post headlines first. (B)"])
+
     def test_everyone_and_no_area_are_never_hidden(self):
         self.file.write_text(
             "# Lessons bulletin\n\n## 2031-05-02\n\n- Bare lesson with no area. (A)\n\n"
