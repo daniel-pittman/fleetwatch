@@ -1401,8 +1401,10 @@ def _resolve_and_log_routing(reg, opts, names=None):
             n_routed = len(plan.by_index.get(idx_name, ()))
             print("[%s] routing: %d sessions in %.2fs"
                   % (idx_name, n_routed, plan.index_durations[idx_name]), flush=True)
+        total_sessions = (sum(len(plan.by_index.get(idx_name, ())) for idx_name in allowed)
+                          if allowed is not None else len(plan.placements))
         print("[routing] finished %s: %d sessions in %.1fs (cache hits %d, misses %d, unplaced %d)" % (
-            now_iso(), len(plan.placements), routing_s,
+            now_iso(), total_sessions, routing_s,
             plan.cache_hits, plan.cache_misses, len(plan.unplaced)), flush=True)
     else:
         print("[routing] finished %s: in %.1fs" % (now_iso(), routing_s), flush=True)
