@@ -98,6 +98,16 @@ def _strings(value, what, limit, size):
     return value
 
 
+def _expand_home(path):
+    if path == "~" or path.startswith("~/"):
+        try:
+            home = pwd.getpwuid(os.getuid()).pw_dir
+        except KeyError:
+            raise PersonaError("user has no password database entry") from None
+        return home + path[1:]
+    return path
+
+
 def load_config(name):
     if not NAME.fullmatch(name):
         raise PersonaError("invalid persona name")
@@ -118,7 +128,7 @@ def load_config(name):
     if set(raw) - {"timeout_s", "path", "module"}:
         raise PersonaError("unknown top-level key: " + ", ".join(sorted(set(raw) - {"timeout_s", "path", "module"})))
     timeout = _timeout(raw.get("timeout_s", 60), "timeout_s")
-    paths = _strings(raw.get("path", DEFAULT_PATH), "path", 256, 4096)
+    paths = [_expand_home(x) for x in _strings(raw.get("path", DEFAULT_PATH), "path", 256, 4096)]
     if any(not x or not os.path.isabs(x) or os.pathsep in x or "~" in x or "$" in x for x in paths):
         raise PersonaError("path entries must be absolute literal directories")
     modules = raw.get("module")
@@ -134,6 +144,8 @@ def load_config(name):
             raise PersonaError("invalid or duplicate module id")
         seen.add(ident.casefold())
         target = mod.get("path")
+        if isinstance(target, str):
+            target = _expand_home(target)
         if not isinstance(target, str) or "\0" in target or not os.path.isabs(target) or "~" in target or "$" in target:
             raise PersonaError(f"{ident}: path must be absolute and literal")
         args = _strings(mod.get("args", []), "args", 32, 1024)

@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from fleetwatch import persona
@@ -81,7 +82,7 @@ class PersonaTests(unittest.TestCase):
             ("surprise = true", "", None), ("", "surprise = true", None),
             ("", "id = \"other\"", None), ("", "env_pass = [\"PATH\"]", None),
             ("", "env_pass = [\"LD_PRELOAD\"]", None), ("", "env_pass = [\"PYTHONPATH\"]", None),
-            ("", "", "relative.py"), ("", "", "~/module.py"), ("", "", "$HOME/module.py")]:
+            ("", "", "relative.py"), ("", "", "$HOME/module.py")]:
             self.write_config(top=top, module_extra=extra, path=path)
             code, output, _ = self.call("check", "daily")
             self.assertEqual(2, code)
@@ -475,6 +476,38 @@ class PersonaTests(unittest.TestCase):
         decoy.mkdir()
         self.assertEqual(10, self.call("check", "daily")[0])
         self.assertEqual([], list(decoy.iterdir()))
+
+    def test_tilde_path_uses_password_home_once(self):
+        actual_home = self.root / "account-home"
+        actual_home.mkdir(mode=0o700)
+        module = actual_home / "x.py"
+        shutil.copyfile(self.module, module)
+        module.chmod(0o700)
+        (actual_home / "bin").mkdir(mode=0o700)
+        self.write_config(top='path = ["~/bin"]', path="~/x.py")
+        record = SimpleNamespace(pw_dir=str(actual_home), pw_name="test-user")
+        with patch("fleetwatch.persona.pwd.getpwuid", return_value=record):
+            cfg = persona.load_config("daily")
+            self.assertEqual([str(actual_home / "bin")], cfg["path"])
+            self.assertEqual(str(module), cfg["modules"][0]["path"])
+            code, output, _ = self.call("show", "daily")
+            self.assertEqual(0, code)
+            self.assertIn(str(module), output)
+            code, output, _ = self.call("check", "daily")
+            self.assertEqual(10, code, output)
+            self.write_config(top='path = ["~"]', path="~")
+            cfg = persona.load_config("daily")
+            self.assertEqual([str(actual_home)], cfg["path"])
+            self.assertEqual(str(actual_home), cfg["modules"][0]["path"])
+        self.assertNotIn(str(self.root / "home"), output)
+
+    def test_other_path_expansions_stay_refused(self):
+        for path in ("$HOME/x.py", "~other/x.py", "x.py"):
+            with self.subTest(path=path):
+                self.write_config(path=path)
+                code, output, _ = self.call("check", "daily")
+                self.assertEqual(2, code)
+                self.assertIn("FAIL config", output)
 
 
 if __name__ == "__main__":

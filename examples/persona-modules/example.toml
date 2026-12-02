@@ -6,17 +6,17 @@ path = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]   # must cont
 
 [[module]]
 id = "prs"
-path = "/Users/alex/.config/fleetwatch/persona-modules/gh_prs.py"
+path = "~/.config/fleetwatch/persona-modules/gh_prs.py"
 args = ["example-org/widget"]
 timeout_s = 120              # one call per open pull request
 
 [[module]]
 id = "runs"
-path = "/Users/alex/.config/fleetwatch/persona-modules/gh_ci_runs.py"
+path = "~/.config/fleetwatch/persona-modules/gh_ci_runs.py"
 args = ["example-org/widget", "--hours", "24"]
 report_gone = false          # runs age out of the window; that is not news
 
 [[module]]
 id = "outside"
-path = "/Users/alex/.config/fleetwatch/persona-modules/gh_outside_issues.py"
+path = "~/.config/fleetwatch/persona-modules/gh_outside_issues.py"
 args = ["example-org/widget"]
