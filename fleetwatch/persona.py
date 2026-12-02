@@ -48,8 +48,9 @@ def emit(out, verb, module, *fields):
     print(" ".join([verb, clean(module)] + [clean(x) for x in fields])[:500].rstrip(), file=out)
 
 
-def fail(out, kind, message):
-    emit(out, "FAIL", kind, "(" + clean(message)[:120] + ")")
+def fail(out, kind, message, limit=None):
+    reason = clean(message)
+    emit(out, "FAIL", kind, "(" + (reason[:limit] if limit is not None else reason) + ")")
     return 2
 
 

@@ -320,6 +320,17 @@ class PersonaTests(unittest.TestCase):
         self.assertEqual(2, self.call("check", "daily")[0])
         self.assertFalse(log.exists())
 
+    def test_trust_reason_keeps_resolved_path(self):
+        long_parent = self.root / ("a" * 110)
+        long_parent.mkdir(mode=0o700)
+        alias = long_parent / "config"
+        alias.symlink_to(self.config, target_is_directory=True)
+        with patch.dict(os.environ, {"FLEETWATCH_CONFIG_DIR": str(alias)}):
+            code, output, _ = self.call("check", "daily")
+        self.assertEqual(2, code)
+        self.assertIn("FAIL trust config (", output)
+        self.assertIn("; use " + str(self.config / "persona" / "daily.toml"), output)
+
     def test_file_owner_and_directory_modes(self):
         second = self.root / "second.py"
         shutil.copyfile(self.module, second)
