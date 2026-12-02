@@ -1082,6 +1082,22 @@ class Add(unittest.TestCase):
             self.assertIn("Codex", err)
         self.assertFalse((self.cfg / "indexes" / "registry.d" / "codex-sessions.yaml").exists())
 
+    def test_all_sources_refuse_empty_session_flags(self):
+        folder = self.cfg.parent / "transcripts"
+        folder.mkdir()
+        before = tree_digest(self.cfg)
+        with mock.patch.object(indexes, "calling_session", return_value=("Alex", SID)):
+            for source in ("claude", "codex", "antigravity"):
+                args = ["--source", source, "--group", "research"]
+                if source != "claude":
+                    args += ["--path", str(folder)]
+                for flag in ("--session", "--session-id"):
+                    with self.subTest(source=source, flag=flag):
+                        code, _, err = self.add(*args, flag, "")
+                        self.assertEqual((code, err.strip()),
+                                         (2, "fleetwatch index: %s must not be empty" % flag))
+        self.assertEqual(tree_digest(self.cfg), before)
+
     def test_a_relative_codex_path_is_stored_absolute(self):
         codex = self.cfg.parent / "rollouts"
         codex.mkdir()
