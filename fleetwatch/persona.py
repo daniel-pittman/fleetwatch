@@ -211,7 +211,10 @@ def _digest(key):
 
 
 def build_env(cfg, mod, action, folder, since="", mark=None):
-    pw = pwd.getpwuid(os.geteuid())
+    try:
+        pw = pwd.getpwuid(os.geteuid())
+    except KeyError:
+        raise PersonaError("effective user has no password database entry") from None
     env = {"PATH": os.pathsep.join(cfg["path"]), "HOME": pw.pw_dir, "USER": pw.pw_name, "LOGNAME": pw.pw_name}
     for key in ("LANG", "LC_ALL", "LC_CTYPE", "TZ"):
         value = os.environ.get(key)
@@ -489,6 +492,8 @@ def cmd_show(name, out):
             names = sorted(x[:-5] for x in os.listdir(folder) if x.endswith(".toml") and NAME.fullmatch(x[:-5]))
         except FileNotFoundError:
             names = []
+        except OSError as exc:
+            return fail(out, "config", str(exc))
         for item in names:
             emit(out, "PERSONA", item)
         return 0

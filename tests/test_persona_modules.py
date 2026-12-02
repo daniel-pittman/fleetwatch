@@ -242,6 +242,18 @@ class PersonaTests(unittest.TestCase):
         self.assertEqual(2, code)
         self.assertIn("FAIL trust", output)
 
+    def test_show_directory_error_is_loud(self):
+        with patch("fleetwatch.persona.os.listdir", side_effect=PermissionError("denied")):
+            code, output, _ = self.call("show")
+        self.assertEqual(2, code)
+        self.assertIn("FAIL config", output)
+
+    def test_missing_password_record_is_failed_read(self):
+        with patch("fleetwatch.persona.pwd.getpwuid", side_effect=KeyError("missing user")):
+            code, output, _ = self.call("check", "daily")
+        self.assertEqual(2, code)
+        self.assertIn("FAIL one", output)
+
     def test_bad_module_prevents_second_module_running(self):
         second = self.root / "second.py"
         shutil.copyfile(self.module, second)
