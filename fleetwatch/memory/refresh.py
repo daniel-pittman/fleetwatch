@@ -1489,7 +1489,7 @@ def last_error(name):
 
 def record_streak(name, error):
     """logs/streaks/NAME holds "RUNS SINCE": the failed runs in a row and the epoch second the streak began.
-    fleetwatch.index_health.read_streak reads it (a file holding RUNS alone has no start)."""
+    fleetwatch.index_health.read_streak reads it (a count-only file gets a start time on the next failure)."""
     streak_file = ROOT / "logs" / "streaks" / name
     try:
         parts = streak_file.read_text().split() if streak_file.exists() else []
@@ -1503,11 +1503,11 @@ def record_streak(name, error):
                 f.write("%s %s recovered after %d failed run(s)\n" % (now_iso(), name, streak))
             streak_file.unlink()
         return
-    if not streak:
+    if not streak or since is None:
         since = int(time.time())
     streak += 1
     streak_file.parent.mkdir(parents=True, exist_ok=True)
-    streak_file.write_text(str(streak) if since is None else "%d %d" % (streak, since))
+    streak_file.write_text("%d %d" % (streak, since))
     with open(FAILURES_LOG, "a") as f:
         f.write("%s %s FAILED (%d in a row): %s\n" % (now_iso(), name, streak, error))
 
