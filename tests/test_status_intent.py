@@ -154,6 +154,20 @@ class StatusIntent(Tree):
                     self.assertIn("helper sessions don't write status; the session that started you does", err)
                 self.assertEqual(os.listdir(self.paths["status"]), [])
 
+    def test_forced_derived_helper_keeps_its_registry_name(self):
+        self.reg("wt-docs", "abcdef01-2345", pid=300,
+                 extra={"nameSource": "derived", "cwd": "/Users/alex/docs"})
+        target = os.path.join(self.paths["status"], "wt-docs.json")
+        self.assertEqual(self.write_status({}, "--print-path"), (0, target + "\n", ""))
+        code, _, err = self.write_status({"working_on": "Reviewing docs"}, "--force")
+        self.assertEqual(code, 0, err)
+        code, out, err = self.command("--force", "show", "--json")
+        self.assertEqual(code, 0, err)
+        doc = json.loads(out)
+        self.assertEqual(doc["session"], "wt-docs")
+        self.assertEqual(doc["working_on"], "Reviewing docs")
+        self.assertNotIn("unnamed", doc)
+
     def test_unnamed_rename_keeps_items_and_ids(self):
         sid = "abcdef01-2345"
         extra = {"nameSource": "derived", "cwd": "/Users/alex/docs"}

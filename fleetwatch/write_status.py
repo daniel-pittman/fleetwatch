@@ -71,7 +71,7 @@ def helper_reason(rec):
 def status_name(rec):
     """The status name and whether it was assigned to an unnamed session."""
     source = rec.get("nameSource")
-    if isinstance(source, str) and source and source != "user":
+    if isinstance(source, str) and source and source != "user" and not helper_reason(rec):
         cwd = rec.get("cwd")
         folder = data.clean(os.path.basename(os.path.normpath(cwd))).strip() if isinstance(cwd, str) and cwd else ""
         return "%s %s" % (folder or "session", rec["sessionId"][:8]), True
