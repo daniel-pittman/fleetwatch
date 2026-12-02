@@ -18,7 +18,8 @@ from textual.strip import Strip
 from textual.widgets import ContentSwitcher, Input, OptionList, Static
 from textual.widgets.option_list import Option
 
-from . import config, data, find, hangup, holds, index_health, iterm, park, prune, radar, resume, views, watches
+from . import (config, data, find, hangup, holds, index_health, iterm, park, prune, radar, resume, send, views,
+               watches)
 
 STATUS_SECONDS = 10.0
 RESCAN_SECONDS = 60.0
@@ -42,6 +43,9 @@ HELP_KEYS = [
     ("up/down, j/k", "move the cursor; PgUp/PgDn and the wheel scroll"),
     ("Enter, g", "jump to the row's session in iTerm2 (helpers: their own tab, else the parent's); on a "
                  "section header, fold it; on a row tagged 'not running', offer to reopen it"),
+    ("t", "tell: type one line into the Claude Code prompt of the session the row is about, in its iTerm2 "
+          "tab, without leaving the board; refused when the row cannot name one running session, or that "
+          "session is at a prompt or its tab is not running Claude Code alone"),
     ("click", "select the row; click a tab to switch to it; click the ▸ or ▾ arrow to fold"),
     ("double click", "jump like Enter"),
     ("/", "find a row on this tab by part of its text; Enter does what Enter does on that row"),
@@ -192,6 +196,15 @@ class Snapshot:
             self.helpers.setdefault(data.clean(r["name"]), r)
             if r.get("sessionId"):
                 self.helpers_by_sid.setdefault(r["sessionId"], r)
+        # Every record the board was built from, by its own session ID: sessions, helpers, running or not.
+        # A send finds its target here and nowhere else (send_target). The maps above are for jumping: by
+        # name the first of two wins, and a helper falls back to its parent.
+        self.send_records = {}
+        for rows in list(self.sections.values()) + [stale]:
+            for r in rows:
+                found = self.send_records.setdefault(r.get("sessionId"), [])
+                if not any(r is x for x in found):
+                    found.append(r)
         self.grouping = views.Grouping(
             {x["name"]: self.groups.of(x["name"], x["r"]["cwd"], x["r"]["sessionId"]) for x in self.view["rows"]},
             self.groups.names(), fallback=lambda name: self.groups.of(
@@ -226,6 +239,44 @@ class Snapshot:
         if sid:
             return self.by_sid.get(sid) or self.gone_by_sid.get(sid)
         return self.records.get(name) or self.gone.get(name)
+
+    def send_target(self, sid, name, running=True):
+        """(tty, None, record) for the one running session whose own ID is `sid`, else (None, reason, None).
+
+        `t` types where this points, so it is not target(): it goes by one session ID and nothing else.
+        There is no lookup by name, so a session that is not running refuses even when a running one has
+        its name; no parent, so a helper resolves to its own tab or refuses; and no ID means no target.
+        `name` and `running` are what the row said (views.Node.tell): the name words a refusal, and a row
+        drawn as not running refuses whatever the records say."""
+        name = name or "an unnamed session"
+        if not running:
+            return None, "%s is not running" % name, None
+        if not isinstance(sid, str) or not sid:
+            return None, "cannot tell which session this row is", None
+        found = self.send_records.get(sid, [])
+        if not found:
+            return None, "%s is not running" % name, None
+        if len(found) != 1:
+            return None, "cannot tell which session this row is", None
+        rec = found[0]
+        shown = data.clean(rec["name"]) or "an unnamed session"
+        tty, reason = self._tty(rec, shown)
+        return (tty, None, rec) if tty is not None else (None, reason, None)
+
+    def send_choices(self, node):
+        """What `t` on a row would do, from the row's `tell` alone: one {"sid", "name", "tty", "rec",
+        "reason"} per session its data names. tty and rec are None when that session cannot be typed
+        into, and reason says why. An empty list is a row about no session."""
+        out = []
+        for sid, name, running in dict.fromkeys(node.tell):
+            tty, reason, rec = self.send_target(sid, name, running)
+            shown = data.clean(rec["name"]) if rec is not None else name
+            out.append({"sid": sid, "name": shown or "an unnamed session", "tty": tty, "rec": rec, "reason": reason})
+        return out
+
+    def asks(self, question):
+        """True while a running session's row still lists that question (a views.Node.question)."""
+        return any(question in x["q_keys"] for x in self.view["rows"])
 
     def target(self, session, helper=None, sid=None, helper_sid=None):
         """(tty, None, name raised) or (None, reason, None). A helper's own tab comes first,
@@ -266,6 +317,10 @@ class FoldList(ScrollView, can_focus=True):
         self.nodes = []
         self.overrides = {}        # key -> bool, the user's own open/closed choices
         self.cursor = None         # key of the highlighted node
+        # True from the moment the list itself moves the cursor, because the highlighted row went away in
+        # a refresh or was folded out of sight, until the user moves it: the row now highlighted is not
+        # one the user picked.
+        self.displaced = False
         self.loaded = False
         self._order = []           # visible cursor keys, top to bottom
         self._by_key = {}
@@ -344,6 +399,7 @@ class FoldList(ScrollView, can_focus=True):
         if not lines:
             lines.append((None, Text(self.empty if self.loaded else "Loading…", style="dim")))
         if self.cursor not in self._by_key:
+            self.displaced = self.cursor is not None
             self.cursor = self._order[0] if self._order else None
         self._lines = lines
         self.virtual_size = Size(width, len(lines))
@@ -391,7 +447,7 @@ class FoldList(ScrollView, can_focus=True):
     def move_to(self, key):
         if key is None:
             return
-        self.cursor = key
+        self.cursor, self.displaced = key, False
         self._layout()
         self._repaint()
         self._reveal()
@@ -409,6 +465,7 @@ class FoldList(ScrollView, can_focus=True):
         top = max(0, int(self.scroll_y) + direction * height)
         self.scroll_to(y=top, animate=False, immediate=True)
         keys = [k for k in self._order if self._spans[k][0] >= top] or self._order[-1:]
+        self.displaced = False
         self.cursor = keys[0] if direction > 0 else (
             [k for k in self._order if self._spans[k][0] <= top + height][-1:] or keys)[-1]
         self._layout()
@@ -988,7 +1045,8 @@ class GroupPicker(ModalScreen):
 
 
 class SessionPicker(ModalScreen):
-    """Pick which of several sessions holding the same item to jump to."""
+    """Pick which of several sessions holding the same item to jump to, or to tell. Dismisses with the
+    value at the chosen label's place, the label itself when no values are given."""
 
     DEFAULT_CSS = """
     SessionPicker { align: center middle; }
@@ -998,13 +1056,14 @@ class SessionPicker(ModalScreen):
     """
     BINDINGS = [Binding("escape", "cancel", show=False)]
 
-    def __init__(self, names):
+    def __init__(self, names, title="Go to which session?", values=None):
         super().__init__()
-        self.names = names
+        self.names, self.title_text = names, title
+        self.values = values if values is not None else names
 
     def compose(self):
         with Vertical(id="picker"):
-            yield Static(Text("Go to which session?", style="bold", no_wrap=True))
+            yield Static(Text(self.title_text, style="bold", no_wrap=True))
             yield OptionList(*[Option(Text(n, no_wrap=True, overflow="ellipsis"), id="s:%d" % i)
                                for i, n in enumerate(self.names)], id="choices")
 
@@ -1013,10 +1072,108 @@ class SessionPicker(ModalScreen):
 
     def on_option_list_option_selected(self, event):
         event.stop()
-        self.dismiss(self.names[int(event.option.id.split(":")[1])])
+        self.dismiss(self.values[int(event.option.id.split(":")[1])])
 
     def action_cancel(self):
         self.dismiss(None)
+
+
+def send_where(tty, sid, others=()):
+    """Where a send would go, for the eye: the terminal and the start of the session ID, as in
+    "ttys012 · 3fa9c1d2". The name and folder can be the same for two running sessions; this cannot, since
+    the ID is shown far enough to differ from every session in `others`."""
+    sid = data.clean(sid)
+    n = 8
+    while n < len(sid) and any(o != sid and o[:n] == sid[:n] for o in map(data.clean, others)):
+        n += 1
+    return "%s · %s" % (tty[len("/dev/"):], sid[:n])
+
+
+class OneLineInput(Input):
+    """A box that refuses a paste holding a line break or control character, so nothing is cut or
+    changed without saying so: Input's own paste keeps only the first line."""
+
+    def _on_paste(self, event):
+        if send.has_break(event.text or ""):
+            event.stop()
+            event.prevent_default()
+            self.screen.problem(send.ONE_LINE)
+
+
+class SendScreen(ModalScreen):
+    """Type one line for a session. `where` (send_where) has a line of its own, never cut, so two sessions
+    with one name and folder read differently here. Enter runs `check()`, which returns a reason when the
+    row the box was opened on no longer stands, and then `deliver(text) -> (ok, reason)` off the UI
+    thread; a refusal shows here and keeps the text. Dismisses True once it was sent."""
+
+    DEFAULT_CSS = """
+    SendScreen { align: center middle; }
+    SendScreen #sender { width: 76; max-width: 96%; height: auto; border: round $primary;
+                         padding: 0 1; background: $surface; }
+    SendScreen Input { margin-top: 1; }
+    """
+    BINDINGS = [Binding("escape", "cancel", show=False, priority=True)]
+
+    def __init__(self, name, where, folder, deliver, about=None, check=None):
+        super().__init__()
+        self.session_name, self.where, self.folder, self.about = name, where, folder, about
+        self.deliver, self.check = deliver, check
+        self.sending = False
+
+    def compose(self):
+        with Vertical(id="sender"):
+            yield Static(Text("Tell %s" % self.session_name, style="bold", no_wrap=True, overflow="ellipsis"),
+                         id="to-name")
+            yield Static(Text("to %s" % self.where, no_wrap=True, overflow="ellipsis"), id="to-where")
+            yield Static(Text(self.folder, style="dim", no_wrap=True, overflow="ellipsis"), id="to-folder")
+            if self.about:
+                yield Static(Text("re: %s" % self.about, style="dim", no_wrap=True, overflow="ellipsis"),
+                             id="to-about")
+            yield OneLineInput(placeholder="Message for its Claude Code prompt", id="message")
+            yield Static("", id="problem")
+            yield Static(Text("Enter sends, Esc cancels. One line, up to %s characters." % format(send.MAX_LEN, ","),
+                              style="dim"))
+
+    def on_mount(self):
+        self.query_one("#message", Input).focus()
+
+    def problem(self, text):
+        self.query_one("#problem", Static).update(Text(text or "", style="bold"))
+
+    def on_input_submitted(self, event):
+        event.stop()
+        if self.sending:
+            return
+        text = event.value
+        reason = send.check_text(text) or (self.check() if self.check else None)
+        if reason:
+            self.problem(reason)
+            return
+        self.sending = True
+        self.problem("sending…")
+        self.run_worker(lambda: self._deliver(text), thread=True, group="send")
+
+    def _deliver(self, text):
+        try:
+            ok, reason = self.deliver(text)
+        except Exception as exc:
+            # The type only: an exception's text can quote the command line, which holds the message.
+            ok, reason = False, "could not send (%s)" % type(exc).__name__
+        self.app.call_from_thread(self._delivered, ok, reason)
+
+    def _delivered(self, ok, reason):
+        self.sending = False
+        if ok:
+            self.dismiss(True)
+            return
+        if reason.startswith(send.TYPED):
+            # The text is in the session's box already; a second Enter would type it twice.
+            self.query_one("#message", Input).value = ""
+        self.problem(reason)
+
+    def action_cancel(self):
+        if not self.sending:
+            self.dismiss(False)
 
 
 class FleetwatchApp(App):
@@ -1050,6 +1207,7 @@ class FleetwatchApp(App):
         Binding("pagedown", "page(1)", show=False),
         Binding("enter", "enter", show=False),
         Binding("g", "jump", show=False),
+        Binding("t", "tell", show=False),
         Binding("slash", "find", show=False),
         Binding("ctrl+k", "find_sessions", show=False),
         Binding("space", "toggle", show=False),
@@ -1651,6 +1809,71 @@ class FleetwatchApp(App):
             self.say(reason)
             return
         self.run_worker(lambda: self._do_jump(name, tty), thread=True, group="jump")
+
+    def action_tell(self):
+        """Type a message into the Claude Code prompt of the session the highlighted row is about.
+
+        Which session that is comes from the row's `tell` and from nothing else on the row or around it
+        (Snapshot.send_choices): the row's own session, a helper line's helper, a question's asker, an
+        item's reporters, with a picker when there are several. A row that names no session by its ID
+        refuses, and so does a row the list itself put under the cursor in place of one that went away.
+        What is running in the tab is checked again when the message is sent (send.deliver)."""
+        lst = self.current
+        node = lst.current()
+        if self.snapshot is None:
+            self.say("still loading")
+        elif node is None or not node.tell:
+            self.say("t works on a session, question or to-do row")
+        elif lst.displaced:
+            lst.displaced = False
+            self.say("the highlighted row changed; check it, then press t again")
+        else:
+            choices = self.snapshot.send_choices(node)
+            if os.environ.get("FLEETWATCH_DEMO"):
+                self.say("; ".join(c["reason"] or "demo: t would send to %s" % c["name"] for c in choices))
+            elif len(choices) == 1:
+                self._tell(choices[0], node)
+            else:
+                sids = [c["sid"] for c in choices if c["tty"] is not None]
+                labels = [self._choice_label(c, sids) for c in choices]
+                self.push_screen(SessionPicker(labels, "Tell which session?", [c["sid"] for c in choices]),
+                                 lambda sid: self._tell_picked(sid, node))
+
+    def _choice_label(self, choice, sids):
+        """A picker line. Where the text would go comes first, so it stays in view when the line is cut."""
+        if choice["tty"] is None:
+            return "no send · %s" % choice["reason"]
+        return "%s  %s  %s" % (send_where(choice["tty"], choice["sid"], sids), choice["name"],
+                               resume.short_folder(choice["rec"].get("cwd"), 40))
+
+    def _tell_picked(self, sid, node):
+        """The picker's answer: the session ID of one of the row's own choices, resolved again."""
+        if sid is None or self.snapshot is None:
+            return
+        for choice in self.snapshot.send_choices(node):
+            if choice["sid"] == sid:
+                self._tell(choice, node)
+                return
+
+    def _tell(self, choice, node):
+        if choice["tty"] is None:
+            self.say(choice["reason"] + ("; Enter resumes it" if node.resume and "not running" in choice["reason"] else ""))
+            return
+        rec, tty, name = choice["rec"], choice["tty"], choice["name"]
+        pid, sid, question = rec["pid"], rec["sessionId"], node.question
+        paths = self.paths or data.default_paths()
+
+        def check():
+            # The box answers one question; if that question has been answered or withdrawn since the
+            # box opened, the text no longer has the subject the user saw.
+            if question is not None and (self.snapshot is None or not self.snapshot.asks(question)):
+                return "that question is no longer asked; Esc closes this, then pick a row again"
+            return None
+        about = " ".join(node.head.plain[node.hang:].split()) if question is not None else None
+        self.push_screen(
+            SendScreen(name, send_where(tty, sid), resume.short_folder(rec.get("cwd"), 70),
+                       lambda text: send.deliver(name, pid, sid, tty, text, paths), about, check),
+            lambda sent: self.say("sent to %s" % name) if sent else None)
 
     def offer_reopen(self, name, sid):
         """Enter on a session that has ended: confirm, then open it as `o` does on the Resume tab.

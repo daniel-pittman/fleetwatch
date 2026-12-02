@@ -58,7 +58,7 @@ Reference folders with PDF, Office or scanned files also use `pdftotext`, `pando
 
 | Program | Used for | Without it |
 |---|---|---|
-| iTerm2 (macOS) | the hotkey window, and Enter jumping to a session's tab | the board runs in any terminal; Enter says it cannot reach iTerm2 |
+| iTerm2 (macOS) | the hotkey window, Enter jumping to a session's tab, and `t` typing into it | the board runs in any terminal; Enter and `t` say they cannot reach iTerm2 |
 | `claude` (the Claude Code CLI) | Resume reopening a session; the session tagger during an index refresh | Resume cannot reopen; run refresh with `--no-tag` |
 | `gh`, logged in (`gh auth login`) | watches (read-only GitHub calls with your login) | watches report a lookup error |
 | `terminal-notifier` (macOS, `brew install terminal-notifier`) | a click on a notification raising that session's tab | banners still appear through `osascript`; a click does nothing |
@@ -177,7 +177,7 @@ Tabs (switch with `1` to `5`, Tab, Shift-Tab or the mouse; each label carries a 
 
 Mouse: a single click selects a row, a double click does what Enter does (a section header folds, a session row jumps), a click on a row's fold arrow (`▸` or `▾`) folds or unfolds it, and a click on a tab label switches to that tab.
 
-Keys: up/down or `j`/`k` move, PgUp/PgDn and the wheel scroll, Enter (or `g`) jumps to the row's session in iTerm2 (an item shared by several sessions first asks which one), Space toggles a row open or closed (right arrow opens, left arrow closes), `e` and `c` open and close every row in the tab, `z` flips between all open and all closed, `s` changes the tab's sort order, `G` groups every tab by project folder (on Your to-dos it cycles by day, by project folder and no groups), `m` moves the highlighted session to another group, `/` finds a row on the current tab and Ctrl-K finds a live session from any tab (see Find a row), `P` prunes finished sessions' status files (see Prune), `p` parks the highlighted session and `u` unparks it, `S` snoozes and `x` marks done the highlighted to-do (and on a to-do `u` shows or hides the snoozed and done items instead, see Snooze and done), `i` shows a Resume row's details, `r` refreshes now, `y` copies a command on the Indexes tab (the row's next step, or a search command for a healthy index), `?` shows help, `q` or Ctrl-C quits. In the hotkey window, Control-Shift-F hides the window and `q` quits fleetwatch (Ctrl-C quits too, and the next hotkey press opens a fresh window). Closing the board's window ends it, and so do SIGTERM and SIGHUP.
+Keys: up/down or `j`/`k` move, PgUp/PgDn and the wheel scroll, Enter (or `g`) jumps to the row's session in iTerm2 (an item shared by several sessions first asks which one), `t` types a message into the Claude Code prompt of the session the row is about (see Send a message to a session), Space toggles a row open or closed (right arrow opens, left arrow closes), `e` and `c` open and close every row in the tab, `z` flips between all open and all closed, `s` changes the tab's sort order, `G` groups every tab by project folder (on Your to-dos it cycles by day, by project folder and no groups), `m` moves the highlighted session to another group, `/` finds a row on the current tab and Ctrl-K finds a live session from any tab (see Find a row), `P` prunes finished sessions' status files (see Prune), `p` parks the highlighted session and `u` unparks it, `S` snoozes and `x` marks done the highlighted to-do (and on a to-do `u` shows or hides the snoozed and done items instead, see Snooze and done), `i` shows a Resume row's details, `r` refreshes now, `y` copies a command on the Indexes tab (the row's next step, or a search command for a healthy index), `?` shows help, `q` or Ctrl-C quits. In the hotkey window, Control-Shift-F hides the window and `q` quits fleetwatch (Ctrl-C quits too, and the next hotkey press opens a fresh window). Closing the board's window ends it, and so do SIGTERM and SIGHUP.
 
 `?` opens the key list reflowed to the terminal: it wraps each description under its key and scrolls (arrows, `j`/`k`, PgUp/PgDn, Home/End), so every line is reachable at 80 by 24. Esc, `q` or `?` closes it.
 
@@ -257,6 +257,55 @@ Press Enter (or `g`), or double click, on any row in any tab: a session, a quest
 - `FLEETWATCH_OSASCRIPT` and `FLEETWATCH_TTY_CMD` override the two commands (used by the tests).
 
 On a Resume row, Enter resumes instead (see Resume and park); `g` jumps when that session is running.
+
+### Send a message to a session
+
+Press `t` on a row to type one line into that session's Claude Code prompt without leaving the board. A box names the session, the terminal and the start of the session ID the text will go to (`to ttys012 · 3fa9c1d2`), and its folder; Enter sends and Esc cancels. The text arrives as input typed at the session's own terminal, so it carries your authority ("yes, go ahead with the merge", "move this to-do to tomorrow"); a message passed between sessions never does. The tab is not raised, so the board keeps focus, and the status line says `sent to <name>`. fleetwatch never stores or logs the message. A session that is working receives it as a message typed mid-turn.
+
+Because the text carries your authority, where it goes is decided by one rule: **a row sends only to the session whose own data made the row, found by that session's ID.** Nothing is looked up by name, nothing falls back from a helper to its parent, and a row that cannot name one running session by its ID refuses and types nothing.
+
+| Row | `t` sends to |
+|---|---|
+| A session's row (Needs you, Sessions) | that session |
+| A helper's line, a "helper stuck" line, an unattached helper | the helper, in its own tab; never its parent |
+| A question | the session or helper that asked it |
+| A to-do, reminder or task | the session or helper whose status file reports it; when several do, a picker lists them |
+| A running session on the Resume tab | that session |
+| A session that is not running (tagged `not running`, Stale, a stopped Resume row) | nothing: `<name> is not running` |
+| A section header, an Indexes row, a Watches row | nothing: `t works on a session, question or to-do row` |
+
+A question or to-do counts as a session's own only when the status file it came from names that session's ID. A status file with no `sessionId` is shown under every session of that name, so nothing says which of them wrote it, and `t` on its questions and items says `cannot tell which session this row is`. So does any row whose session has no ID in the registry. A helper with no iTerm2 tab of its own says `<name> is not in an iTerm2 tab`.
+
+Two running sessions can share a name and a folder. The picker and the box both lead with the terminal and the session ID, shown far enough to differ, so the two never read the same, even when a long name or folder is cut off.
+
+The board redraws every few seconds, and two things keep a redraw from moving your message:
+
+- A question row is tracked by who asked it and which question it is, not by its number in the list. When the highlighted question is answered, the cursor does not slide onto the next one. If a refresh removes the highlighted row, or folding hides it, the cursor lands on another row and the first `t` there only says `the highlighted row changed; check it, then press t again`.
+- A box opened on a question remembers that question. If it is answered or withdrawn before you press Enter, the box says `that question is no longer asked` and sends nothing.
+
+The target is checked again at the moment you press Enter, from fresh reads and never from the last refresh. A refusal appears in the box and keeps your text, and nothing is typed:
+
+- The registry no longer ties that session ID to that process, or ties more than one session to it (`cannot tell which session is in <name>'s terminal`).
+- The session is at a prompt (registry status `blocked` or `waiting`, the Needs you "stuck on a prompt" rows). Typed text would answer the prompt instead of reaching Claude, so the box says `<name> is at a prompt; answer it in its tab`. Only `idle`, `busy` and `shell` (Claude with a background shell running) are sent to; an empty or unrecognized status is refused, since fleetwatch cannot tell whether a prompt is open.
+- What the terminal is running is not that session's Claude Code. The terminal's foreground process must be the session's own `claude` process, neither stopped nor exited; a shell, `less`, `vim` or `ssh` is refused and named, for example after Ctrl-Z put the session in the background. Text typed into a shell would run as a command.
+- Claude started a program that is not a known helper. What Claude starts shares its foreground process group, and the editor Ctrl-G opens reads the terminal from there. Only these may share the group: caffeinate, node, uv, dart, Python in any version, and an executable whose name contains `mcp`. A shell there is a command that may read the terminal, whatever its arguments, so it refuses with `<name> is running a command; try again when it finishes`. Anything else is refused and named, `vim is running in <name>; finish there first`.
+- iTerm2 is not running or has no session on that terminal.
+- The message is empty, longer than 2,000 characters, or holds a newline, tab or other control character. One line only: a pasted line break is refused with a note in the box rather than trimmed.
+
+Delivery is AppleScript `write text` through `osascript`, with the terminal and the message passed as arguments and never inside the script text, so quotes, backslashes and script-looking text arrive as plain characters. The write is addressed to the session of a tab whose tty is the target, in a window named by its ID, so iTerm2 itself matches the terminal when it performs the write. The message is typed with `newline no` and the return follows as a second write, because Claude Code treats a single `write text` as a paste and the return that ends a paste can land inside the input box without submitting it. The two writes are separate `osascript` calls a fifth of a second or more apart, and every check runs again between them, the prompt state last: if one fails, the return is not sent and the box says `typed but not submitted: <reason>; check its tab`, with the text left in the session's input box. A timeout while typing is reported the same way, since the text may have landed.
+
+Limits:
+
+- Each write follows its last check by the time `osascript` takes to start and find the tab, typically a few tenths of a second. A prompt that opens inside that gap receives the keystrokes, so a one-character message such as `1` or `y` could answer it even though the return is withheld.
+- With iTerm2's Broadcast Input on, both writes go to every pane in the broadcast, shells included; only the target's terminal is checked.
+- Input iTerm2 holds back (Toggle Buffer Input) is delivered when released, without another check, and reaches the shell if Claude has exited by then.
+- If iTerm2 quits between the check that it is running and the send, the send can launch it again.
+- An interactive program that runs on one of the allowed runtimes (a Python or Node program run by its interpreter) passes the foreground check. A program is read by the first word of its executable's name, so one whose name starts with an allowed name and a space passes too.
+- Claude Code briefly runs helpers of its own in that group, such as the keychain read (`security`). A send that lands on one is refused and named; send again. If it lands between the two writes, the text is typed but not submitted.
+- A half-typed draft in the session's prompt is submitted together with the message.
+- Terminals other than iTerm2 are not supported, and one message goes to one session.
+
+In `--demo`, `t` only says `demo: t would send to <name>`. `FLEETWATCH_FG_CMD` overrides the command that reads a terminal's foreground processes (the tests use it, as they use `FLEETWATCH_OSASCRIPT` and `FLEETWATCH_TTY_CMD`).
 
 ### Hotkey window
 
