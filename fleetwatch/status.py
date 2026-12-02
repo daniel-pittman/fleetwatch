@@ -31,6 +31,9 @@ def parser():
     subs.add_parser("working-on").add_argument("text")
     show = subs.add_parser("show")
     show.add_argument("--json", action="store_true")
+    scope = subs.add_parser("scope", help="show or change which fleet lesson areas are off")
+    scope.add_argument("area", nargs="?")
+    scope.add_argument("setting", nargs="?", choices=("off", "on"))
     clear = subs.add_parser("clear")
     group = clear.add_mutually_exclusive_group(required=True)
     group.add_argument("--upcoming", action="store_true")
@@ -59,11 +62,19 @@ def _match(entries, query, field):
         "ambiguous" if choices else "no", query, listing), 2)
 
 
+def _show_scope(doc, out):
+    scope = doc.get("scope")
+    keys = sorted(data.clean(key) for key, enabled in scope.items() if enabled is False) if isinstance(scope, dict) else []
+    print("Scope off: %s" % ", ".join(keys) if keys else "Scope: all areas on", file=out)
+
+
 def _show(doc, out, as_json):
     if as_json:
         print(json.dumps(doc, indent=1, ensure_ascii=False), file=out)
         return
     print("%s: %s" % (doc["session"], doc.get("working_on") or "(no working-on)"), file=out)
+    if "scope" in doc:
+        _show_scope(doc, out)
     for field, label in (("upcoming", "To-dos"), ("questions", "Questions")):
         print("%s:" % label, file=out)
         for item in doc.get(field, []):
@@ -90,7 +101,8 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
         reason = None if args.force else write_status.helper_reason(rec)
         if reason:
             raise write_status.StatusError("%s (--force writes anyway)" % reason, 3)
-        name, sid = data.clean(rec["name"]).strip(), rec["sessionId"]
+        name, unnamed = write_status.status_name(rec)
+        sid = rec["sessionId"]
         with write_status.locked(paths["status"]):
             taken, aside = [], []
             doc = write_status.current(paths["status"], name, sid, paths["sessions"], taken, aside)
@@ -98,9 +110,16 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
                 raise write_status.StatusError("status file is not an object", 2)
             doc = dict(doc)
             doc["session"], doc["sessionId"] = name, sid
+            if unnamed:
+                doc["unnamed"] = True
+            else:
+                doc.pop("unnamed", None)
             doc.setdefault("updated", (now or datetime.now().astimezone()).isoformat(timespec="seconds"))
             if args.command == "show":
                 _show(doc, out, args.json)
+                return 0
+            if args.command == "scope" and args.area is None:
+                _show_scope(doc, out)
                 return 0
             write_status.ensure_ids(doc)
             if args.command == "todo":
@@ -133,6 +152,20 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
             elif args.command == "working-on":
                 doc["working_on"] = write_status.validate({"working_on": args.text})["working_on"]
                 message = "working on: %s" % doc["working_on"]
+            elif args.command == "scope":
+                if args.setting is None:
+                    raise write_status.StatusError("use fleetwatch status scope AREA off or on", 2)
+                key = write_status.scope_key(args.area)
+                scope = write_status.validate_scope(doc.get("scope", {}))
+                if args.setting == "off":
+                    scope[key] = False
+                else:
+                    scope.pop(key, None)
+                if scope:
+                    doc["scope"] = write_status.validate_scope(scope)
+                else:
+                    doc.pop("scope", None)
+                message = "scope: %s %s" % (key, args.setting)
             else:
                 field = "upcoming" if args.upcoming else "questions"
                 count = len(doc.get(field, []))
