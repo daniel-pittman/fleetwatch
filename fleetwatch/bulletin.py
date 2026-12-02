@@ -7,10 +7,12 @@
     **Everyone**             an area: a bold line on its own
     - One lesson per line. (Session that found it)
 
-`add` appends one line under today's date and the named area, creating either when missing and changing
-no other byte. `pending` lists the lines no pointer has covered yet and remembers what it listed;
-`sent` records that a pointer for that listing went out. Lines are told apart by their text, so a line
-added by hand is pending too, and a line added after `pending` stays pending after `sent`.
+`add` creates the bulletin when missing and appends one line under today's date and the named area,
+creating either when missing and changing no other byte. `pending` lists the lines no pointer has covered
+yet and remembers what it listed; `sent` records that a pointer for that listing went out. `new` lists
+unseen lessons for the calling session, respecting its status file's `scope`, and records all current
+lines as seen unless `--peek` is passed. Lines are told apart by their text, so a line added by hand is
+pending too, and a line added after `pending` stays pending after `sent`.
 """
 import argparse
 import fcntl
@@ -184,10 +186,19 @@ def _join(lines, original):
 
 # ------------------------------------------------------------------ state: one file per bulletin
 
-def _state_paths(state_dir, path):
+def _state_base(state_dir, path):
     tag = hashlib.sha256(os.path.realpath(path).encode("utf-8")).hexdigest()[:16]
-    base = os.path.join(state_dir, "bulletin-" + tag)
+    return os.path.join(state_dir, "bulletin-" + tag)
+
+
+def _state_paths(state_dir, path):
+    base = _state_base(state_dir, path)
     return base + ".json", base + ".lock"
+
+
+def _reader_path(state_dir, path, reader_name):
+    from . import write_status
+    return os.path.join(_state_base(state_dir, path) + ".read", write_status.slug(reader_name) + ".json")
 
 
 @contextmanager
@@ -202,15 +213,15 @@ def _locked(lock_path):
             fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
-def _load_state(path):
+def _load_state(path, label="pointer record"):
     try:
         with open(path, encoding="utf-8") as fh:
             d = json.load(fh)
     except FileNotFoundError:
         return {}
     except (OSError, ValueError) as exc:
-        raise BulletinError("cannot read the pointer record %s (%s); fix or remove it"
-                            % (path, data.clean(exc)[:80])) from None
+        raise BulletinError("cannot read the %s %s (%s); fix or remove it"
+                            % (label, path, data.clean(exc)[:80])) from None
     return d if isinstance(d, dict) else {}
 
 
@@ -325,6 +336,72 @@ def cmd_sent(path, state_dir, now, out):
     return 0
 
 
+def _caller_reader(paths=None, ppids=None, start_pid=None):
+    """(reader_name, turned_off_area_keys) for the calling session; BulletinError outside a session."""
+    from . import write_status
+    paths = paths or data.default_paths()
+    if ppids is None:
+        ppids = data.Ancestry(paths.get("ps"))
+    try:
+        rec = write_status.find_record(paths["sessions"], ppids,
+                                       os.getpid() if start_pid is None else start_pid)
+    except write_status.StatusError as exc:
+        raise BulletinError(str(exc)) from None
+    reg_name = data.clean(rec["name"]).strip()
+    doc = write_status._own_file(paths["status"], rec["sessionId"])
+    status_name = doc.get("session") if isinstance(doc, dict) else None
+    cleaned = data.clean(status_name).strip() if isinstance(status_name, str) else ""
+    name = cleaned or reg_name
+    raw_scope = doc.get("scope") if isinstance(doc, dict) else None
+    off = {_key(k) for k, v in raw_scope.items() if isinstance(k, str) and v is False} if isinstance(raw_scope, dict) else set()
+    return name, off
+
+
+def _area_off(area, off):
+    key = _key(area)
+    return bool(key) and key != EVERYONE and key in off
+
+
+def cmd_new(args, path, state_dir, now, out, err, paths=None, ppids=None, start_pid=None):
+    reader_name, off = _caller_reader(paths=paths, ppids=ppids, start_pid=start_pid)
+    if not os.path.exists(path):
+        return _report_missing(path, out, err, as_json=args.json)
+    _, lock = _state_paths(state_dir, path)
+    reader_path = _reader_path(state_dir, path, reader_name)
+    with _locked(lock):
+        text = _read_or_none(path)
+        if text is None:
+            return _report_missing(path, out, err, as_json=args.json)
+        items = entries(text)
+        state = _load_state(reader_path, label="read record")
+        if isinstance(state.get("seen"), list):
+            seen = set(state["seen"])
+            unseen = [e for e in items if _line_id(e["line"]) not in seen]
+        else:
+            newest = items[0]["date"] if items else None
+            unseen = [e for e in items if e["date"] == newest]
+            print("fleetwatch bulletin: no read record yet for %s on %s; showing the newest dated section"
+                  % (_show(reader_name), _show(path)), file=err)
+        shown = [e for e in unseen if not _area_off(e["area"], off)]
+        skipped = len(unseen) - len(shown)
+        if not args.peek:
+            state["file"] = os.path.realpath(path)
+            state["reader"] = reader_name
+            state["seen"] = sorted({_line_id(e["line"]) for e in items})
+            state["seen_at"] = now.isoformat(timespec="seconds")
+            atomic_write(reader_path, json.dumps(state, indent=1) + "\n")
+    if args.json:
+        cleaned = [{k: _show(v) for k, v in e.items()} for e in shown]
+        print(json.dumps(cleaned, ensure_ascii=True, indent=1), file=out)
+    elif shown:
+        _print_grouped(shown, out)
+        print("\n%s shown, %d left out by scope" % (data.plural(len(shown), "lesson", "lessons"), skipped),
+              file=out)
+    else:
+        print("0 lessons shown, %d left out by scope" % skipped, file=out)
+    return PENDING if shown else QUIET
+
+
 def _session_name():
     """The calling Claude session's name, or None outside one."""
     from . import write_status
@@ -339,9 +416,9 @@ def build_parser():
     p = argparse.ArgumentParser(
         prog="fleetwatch bulletin",
         description="The fleet lessons bulletin: add a lesson under today's date, list what no pointer has "
-                    "covered yet, and record that a pointer went out. File order: --file, "
-                    "FLEETWATCH_BULLETIN, [bulletin] file in settings.toml (relative to the config folder), "
-                    "else <data dir>/bulletin.md.")
+                    "covered yet, record that a pointer went out, or read unseen lessons for this session. "
+                    "File order: --file, FLEETWATCH_BULLETIN, [bulletin] file in settings.toml (relative to "
+                    "the config folder), else <data dir>/bulletin.md.")
     p.add_argument("--file", help="the bulletin to read and write")
     sub = p.add_subparsers(dest="verb", required=True)
     a = sub.add_parser("add", help="append one lesson under today's date and an area")
@@ -357,10 +434,17 @@ def build_parser():
         "sent",
         help="record that the pointer for the last `pending` listing went out (records every line in the "
              "file after the first `pending`)")
+    nw = sub.add_parser(
+        "new",
+        help="list unseen lessons for the calling session, respecting its scope (exit 10 when any); with no "
+             "record yet, shows only the newest dated section and records every line")
+    nw.add_argument("--peek", action="store_true", help="show unseen lessons without recording them as seen")
+    nw.add_argument("--json", action="store_true")
     return p
 
 
-def run(argv, out, err, today=None, now=None, state_dir=None, session_name=None):
+def run(argv, out, err, today=None, now=None, state_dir=None, session_name=None,
+        paths=None, ppids=None, start_pid=None):
     args = build_parser().parse_args(argv)
     path = _resolve(args.file) if args.file else default_file()
     now = now or datetime.now(settings.LOCAL_TZ)
@@ -371,6 +455,9 @@ def run(argv, out, err, today=None, now=None, state_dir=None, session_name=None)
             return cmd_add(args, path, state_dir, today, session_name or _session_name, out)
         if args.verb == "pending":
             return cmd_pending(args, path, state_dir, now, out, err)
+        if args.verb == "new":
+            return cmd_new(args, path, state_dir, now, out, err,
+                           paths=paths, ppids=ppids, start_pid=start_pid)
         return cmd_sent(path, state_dir, now, out)
     except BulletinError as exc:
         print("fleetwatch bulletin: %s" % exc, file=err)

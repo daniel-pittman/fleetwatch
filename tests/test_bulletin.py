@@ -494,8 +494,9 @@ class FilePrecedence(unittest.TestCase):
     def test_default_file_constant_and_old_path_are_gone(self):
         self.assertFalse(hasattr(bulletin, "DEFAULT_FILE"))
         help_text = bulletin.build_parser().format_help()
-        self.assertNotIn("fleet_lessons.md", help_text)
-        self.assertNotIn("methodology", help_text)
+        self.assertIn("bulletin.md", help_text)
+        self.assertIn("[bulletin]", help_text)
+        self.assertNotIn(".claude", help_text)
 
     def test_step4_default_uses_settings_data_dir(self):
         with mock.patch.dict(os.environ, self.env, clear=False):
@@ -558,6 +559,202 @@ class FilePrecedence(unittest.TestCase):
         self.assertEqual(expected.read_text(encoding="utf-8"),
                          "# Lessons bulletin\n\n## 2031-05-02\n\n**Chat**\n- First lesson. (S)\n")
         self.assertEqual(list(self.home.rglob("*")), [])
+
+
+class NewReader(Base):
+    """`fleetwatch bulletin new [--peek] [--json]`: per-reader tracking and scope filtering."""
+
+    def setUp(self):
+        super().setUp()
+        self.sessions = self.root / "sessions"
+        self.status = self.root / "status"
+        self.sessions.mkdir()
+        self.status.mkdir()
+        self.paths = {"sessions": str(self.sessions), "status": str(self.status)}
+        self.ppids = {4200: 4100, 4100: 1}
+
+    def _register(self, pid, name, sid):
+        (self.sessions / ("%d.json" % pid)).write_text(
+            json.dumps({"pid": pid, "name": name, "sessionId": sid}), encoding="utf-8")
+
+    def _write_status(self, filename, doc):
+        (self.status / filename).write_text(json.dumps(doc), encoding="utf-8")
+
+    def run_new(self, *argv, start_pid=4200, file_path=None):
+        out, err = io.StringIO(), io.StringIO()
+        target = self.file if file_path is None else file_path
+        code = bulletin.run(["--file", str(target), "new"] + list(argv), out, err,
+                            today=TODAY, state_dir=str(self.state),
+                            paths=self.paths, ppids=self.ppids, start_pid=start_pid)
+        return code, out.getvalue(), err.getvalue()
+
+    def _bullets(self, out):
+        return [x for x in out.splitlines() if x.startswith("- ")]
+
+    def test_outside_a_session_exits_2(self):
+        code, _, err = self.run_new()
+        self.assertEqual(code, 2)
+        self.assertIn("run it from inside a session", err)
+
+    def test_missing_bulletin_prints_message_and_exits_0(self):
+        self._register(4100, "Docs Site", "sid-1")
+        self.file.unlink()
+        code, out, err = self.run_new()
+        self.assertEqual(code, 0, err)
+        self.assertIn("no bulletin yet at %s" % self.file, out)
+        self.assertFalse(self.state.exists())
+
+    def test_first_run_shows_newest_section_records_all_and_second_run_is_quiet(self):
+        self._register(4100, "Docs Site", "sid-1")
+        code, out, err = self.run_new()
+        self.assertEqual(code, 10, err)
+        self.assertIn("newest dated section", err)
+        self.assertEqual(self._bullets(out), [
+            "- **Alpha.** First lesson of the day. (Session A)",
+            "- **Beta.** Second lesson. (Session B)",
+            "- **Gamma.** Tag before you build. (Session C)",
+        ])
+        self.assertEqual(out.strip().splitlines()[-1], "3 lessons shown, 0 left out by scope")
+        read_files = list(self.state.glob("bulletin-*.read/docs-site.json"))
+        self.assertEqual(len(read_files), 1)
+        record = json.loads(read_files[0].read_text(encoding="utf-8"))
+        self.assertEqual(len(record["seen"]), 6)
+
+        code, out, err = self.run_new()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self._bullets(out), [])
+        self.assertEqual(out.strip().splitlines()[-1], "0 lessons shown, 0 left out by scope")
+
+    def test_line_added_between_runs_appears_once(self):
+        self._register(4100, "Docs Site", "sid-1")
+        self.assertEqual(self.run_new()[0], 10)
+        self.assertEqual(self.run_cmd("add", "--area", "Reviews", "Check the diff.", "--by", "S")[0], 0)
+        code, out, err = self.run_new()
+        self.assertEqual(code, 10, err)
+        self.assertEqual(self._bullets(out), ["- Check the diff. (S)"])
+        self.assertIn("**Reviews**", out)
+        self.assertEqual(out.strip().splitlines()[-1], "1 lesson shown, 0 left out by scope")
+        code, out, _ = self.run_new()
+        self.assertEqual(code, 0)
+        self.assertEqual(self._bullets(out), [])
+
+    def test_scope_hides_turned_off_area_and_still_records_it(self):
+        self.file.write_text(
+            "# Lessons bulletin\n\n## 2031-05-02\n\n**Everyone**\n- Keep status fresh. (A)\n\n"
+            "**Chat**\n- Post headlines first. (B)\n\n**Reviews**\n- Check tests. (C)\n",
+            encoding="utf-8",
+        )
+        self._register(4100, "registry-name", "sid-chat")
+        self._write_status("billing-api.json", {
+            "session": "Billing API", "sessionId": "sid-chat",
+            "updated": "2031-05-02T10:00:00-06:00",
+            "scope": {"Chat": False, "reviews": True},
+        })
+        code, out, err = self.run_new()
+        self.assertEqual(code, 10, err)
+        self.assertEqual(self._bullets(out), ["- Keep status fresh. (A)", "- Check tests. (C)"])
+        self.assertNotIn("Post headlines first", out)
+        self.assertEqual(out.strip().splitlines()[-1], "2 lessons shown, 1 left out by scope")
+        # Record is keyed on the status file's session name, not the registry name.
+        self.assertEqual(len(list(self.state.glob("bulletin-*.read/billing-api.json"))), 1)
+
+        # Turning Chat back on does not replay the hidden line because it was recorded as seen.
+        self._write_status("billing-api.json", {
+            "session": "Billing API", "sessionId": "sid-chat",
+            "updated": "2031-05-02T10:05:00-06:00",
+            "scope": {"chat": True},
+        })
+        code, out, _ = self.run_new()
+        self.assertEqual(code, 0)
+        self.assertEqual(self._bullets(out), [])
+        self.assertEqual(out.strip().splitlines()[-1], "0 lessons shown, 0 left out by scope")
+
+        # When only a hidden area has a new lesson, exit 0 and still record it.
+        self._write_status("billing-api.json", {
+            "session": "Billing API", "sessionId": "sid-chat",
+            "updated": "2031-05-02T10:10:00-06:00",
+            "scope": {"chat": False},
+        })
+        self.assertEqual(self.run_cmd("add", "--area", "Chat", "Thread details.", "--by", "B")[0], 0)
+        code, out, _ = self.run_new()
+        self.assertEqual(code, 0)
+        self.assertEqual(self._bullets(out), [])
+        self.assertEqual(out.strip().splitlines()[-1], "0 lessons shown, 1 left out by scope")
+
+    def test_everyone_and_no_area_are_never_hidden(self):
+        self.file.write_text(
+            "# Lessons bulletin\n\n## 2031-05-02\n\n- Bare lesson with no area. (A)\n\n"
+            "**Everyone**\n- For everyone. (B)\n\n**Chat**\n- Chat only. (C)\n",
+            encoding="utf-8",
+        )
+        self._register(4100, "Docs Site", "sid-ev")
+        self._write_status("docs-site.json", {
+            "session": "Docs Site", "sessionId": "sid-ev",
+            "updated": "2031-05-02T10:00:00-06:00",
+            "scope": {"everyone": False, "chat": False, "": False},
+        })
+        code, out, err = self.run_new()
+        self.assertEqual(code, 10, err)
+        self.assertEqual(self._bullets(out), ["- Bare lesson with no area. (A)", "- For everyone. (B)"])
+        self.assertEqual(out.strip().splitlines()[-1], "2 lessons shown, 1 left out by scope")
+
+    def test_same_reader_name_under_new_session_id_keeps_its_record(self):
+        self._register(4100, "old-reg", "sid-old")
+        self._write_status("release-notes.json", {
+            "session": "Release Notes", "sessionId": "sid-old",
+            "updated": "2031-05-02T10:00:00-06:00",
+        })
+        self.assertEqual(self.run_new()[0], 10)
+
+        # New session id with the same reader name (even with no status file yet) keeps the record.
+        self._register(4100, "Release Notes", "sid-new")
+        code, out, err = self.run_new()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self._bullets(out), [])
+        self.assertNotIn("no read record yet", err)
+
+    def test_peek_records_nothing(self):
+        self._register(4100, "Docs Site", "sid-peek")
+        code, out, err = self.run_new("--peek")
+        self.assertEqual(code, 10, err)
+        self.assertIn("newest dated section", err)
+        self.assertEqual(len(self._bullets(out)), 3)
+        self.assertEqual(list(self.state.glob("bulletin-*.read")), [])
+
+        # Without --peek, it still sees the newest section and now records it.
+        code, out, err = self.run_new()
+        self.assertEqual(code, 10, err)
+        self.assertEqual(len(self._bullets(out)), 3)
+        self.assertEqual(len(list(self.state.glob("bulletin-*.read/docs-site.json"))), 1)
+
+        # Adding a lesson then peeking leaves it unseen for the next real run.
+        self.assertEqual(self.run_cmd("add", "--area", "Reviews", "Peeked once.", "--by", "S")[0], 0)
+        code, out, _ = self.run_new("--peek")
+        self.assertEqual(code, 10)
+        self.assertEqual(self._bullets(out), ["- Peeked once. (S)"])
+        code, out, _ = self.run_new()
+        self.assertEqual(code, 10)
+        self.assertEqual(self._bullets(out), ["- Peeked once. (S)"])
+        self.assertEqual(self.run_new()[0], 0)
+
+    def test_new_json_respects_scope(self):
+        self.file.write_text(
+            "# Lessons bulletin\n\n## 2031-05-02\n\n**Everyone**\n- Keep it short. (A)\n\n"
+            "**Chat**\n- Hidden line. (B)\n",
+            encoding="utf-8",
+        )
+        self._register(4100, "Docs Site", "sid-json")
+        self._write_status("docs-site.json", {
+            "session": "Docs Site", "sessionId": "sid-json",
+            "updated": "2031-05-02T10:00:00-06:00",
+            "scope": {"chat": False},
+        })
+        code, out, err = self.run_new("--json")
+        self.assertEqual(code, 10, err)
+        self.assertEqual(json.loads(out), [{"date": "2031-05-02", "area": "Everyone", "line": "- Keep it short. (A)"}])
+        code, out, _ = self.run_new("--json")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out), [])
 
 
 if __name__ == "__main__":
