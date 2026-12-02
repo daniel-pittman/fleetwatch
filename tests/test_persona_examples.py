@@ -154,7 +154,8 @@ class GhCiRuns(Base):
         self.assertEqual(len(self.items(self.read(routes))), 103)
 
     def test_total_count_larger_than_read_is_a_failed_read(self):
-        routes = {self.path: {"total_count": 150, "workflow_runs": [run_entry(i) for i in range(100)]}}
+        routes = {self.path: {"total_count": 150, "workflow_runs": [run_entry(i) for i in range(100)]},
+                  self.path + " page=2": {"total_count": 150, "workflow_runs": []}}
         self.assertFailed(self.read(routes))
 
     def test_over_500_is_a_failed_read(self):
