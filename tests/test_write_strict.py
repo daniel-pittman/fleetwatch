@@ -1,4 +1,5 @@
 """fleetwatch write-status refuses upcoming items a reader would misread."""
+import json
 import os
 import sys
 import unittest
@@ -101,9 +102,15 @@ class HelperSessionsAreRefused(Tree):
         err = self.refused("Billing API", extra={"entrypoint": "sdk-cli"})
         self.assertIn("helper sessions don't write status", err)
 
-    def test_a_session_nobody_named_is_refused_and_told_how_to_name_it(self):
-        err = self.refused("quick-fox", extra={"nameSource": "derived"})
-        self.assertIn("name this session with /rename to report status", err)
+    def test_a_session_nobody_named_writes_under_a_derived_name_marked_unnamed(self):
+        # An unnamed session reports status under its folder name and a short id, and the board asks for /rename.
+        self.reg("quick-fox", "sid-d", pid=300, extra={"nameSource": "derived", "entrypoint": "cli"})
+        code, out, err = self.run_ws([])
+        self.assertEqual(code, 0, err)
+        files = os.listdir(self.paths["status"])
+        self.assertEqual(len(files), 1, files)
+        with open(os.path.join(self.paths["status"], files[0]), encoding="utf-8") as fh:
+            self.assertTrue(json.load(fh).get("unnamed"), files[0])
 
     def test_force_writes_anyway(self):
         self.reg("wt-board-polish", "sid-h", pid=300)
