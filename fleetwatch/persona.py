@@ -105,7 +105,7 @@ def load_config(name):
         raise PersonaError(f"no persona config at {path}")
     problem = trust_problem(path)
     if problem:
-        raise PersonaError("trust " + problem)
+        raise PersonaError("trust config " + problem)
     try:
         with open(path, "rb") as fh:
             content = fh.read(65537)
@@ -150,11 +150,11 @@ def load_config(name):
 
 def _trust_all(cfg):
     if os.geteuid() == 0:
-        return "refusing to run modules as root"
+        return None, "refusing to run modules as root"
     for mod in cfg["modules"]:
         problem = trust_problem(mod["path"], True)
         if problem:
-            return mod["id"] + " (" + problem + ")"
+            return mod["id"], problem
     return None
 
 
@@ -503,7 +503,10 @@ def cmd_show(name, out):
     try:
         cfg = load_config(name)
     except PersonaError as exc:
-        return fail(out, "trust" if str(exc).startswith("trust ") else "config", str(exc).removeprefix("trust "))
+        message = str(exc)
+        if message.startswith("trust config "):
+            return fail(out, "trust config", message.removeprefix("trust config "))
+        return fail(out, "config", message)
     emit(out, "CONFIG", name, cfg["config_path"])
     failed = False
     for mod in cfg["modules"]:
@@ -553,7 +556,8 @@ def main(argv, out=None, err=None):
         cfg = load_config(args.name)
         problem = _trust_all(cfg)
         if problem:
-            return fail(out, "trust", problem)
+            ident, reason = problem
+            return fail(out, "trust " + ident if ident else "trust", reason)
         old_int = signal.signal(signal.SIGINT, _interrupt)
         old_term = signal.signal(signal.SIGTERM, _interrupt)
         try:
@@ -563,7 +567,10 @@ def main(argv, out=None, err=None):
             signal.signal(signal.SIGTERM, old_term)
     except PersonaError as exc:
         message = str(exc)
-        return fail(out, "trust" if message.startswith("trust ") else "lock" if message.startswith("lock ") else "config",
-                    message.removeprefix("trust ").removeprefix("lock "))
+        if message.startswith("trust config "):
+            return fail(out, "trust config", message.removeprefix("trust config "))
+        if message.startswith("lock "):
+            return fail(out, "lock", message.removeprefix("lock "))
+        return fail(out, "config", message)
     except OSError as exc:
         return fail(out, "state", str(exc))

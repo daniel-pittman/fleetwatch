@@ -264,7 +264,7 @@ class PersonaTests(unittest.TestCase):
         self.write_config(second=second)
         code, output, _ = self.call("check", "daily")
         self.assertEqual(2, code)
-        self.assertIn("FAIL trust", output)
+        self.assertIn("FAIL trust one (", output)
         self.assertFalse(log.exists())
 
     def test_config_link_and_ancestor_refused(self):
@@ -278,7 +278,7 @@ class PersonaTests(unittest.TestCase):
         target = self.root / "saved.toml"
         config.rename(target)
         config.symlink_to(target)
-        self.assertIn("FAIL trust", self.call("check", "daily")[1])
+        self.assertIn("FAIL trust config (", self.call("check", "daily")[1])
         self.assertFalse(log.exists())
         config.unlink()
         target.rename(config)
