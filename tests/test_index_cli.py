@@ -1098,6 +1098,20 @@ class Add(unittest.TestCase):
                                          (2, "fleetwatch index: %s must not be empty" % flag))
         self.assertEqual(tree_digest(self.cfg), before)
 
+    def test_folder_source_descriptions_name_the_providers_sessions(self):
+        folder = self.cfg.parent / "transcripts"
+        folder.mkdir()
+        for source, label in (("codex", "Codex"), ("antigravity", "Antigravity")):
+            with self.subTest(source=source):
+                name = source + "-widget"
+                code, _, err = self.add("--source", source, "--path", str(folder),
+                                        "--group", "research", "--name", name)
+                self.assertEqual(code, 0, err)
+                loc = indexes.locate(indexes.load_registry(), name)
+                self.assertEqual(indexes.search_config(loc)["labels"]["description"],
+                                 "Search transcript exchanges and reference documents across %s sessions."
+                                 % label)
+
     def test_a_relative_codex_path_is_stored_absolute(self):
         codex = self.cfg.parent / "rollouts"
         codex.mkdir()

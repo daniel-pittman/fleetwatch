@@ -341,7 +341,13 @@ def session_config(name, entry, settings):
     labels = [str(doc_corpus.migrate_label(d["label"])) for d in entry.get("docs") or [] if d.get("label")]
     rules = [{"field": "filename", "pattern": "\\.%s\\.md$" % k, "kind": k} for k in names]
     rules += [{"field": "folder", "pattern": "^%s$" % re.escape(lb), "kind": lb} for lb in labels]
-    who = entry.get("owner_session") or name
+    owner_session = entry.get("owner_session")
+    provider = {"codex": "Codex", "antigravity": "Antigravity"}.get(t.get("source"))
+    if not owner_session and provider:
+        description = "Search transcript exchanges and reference documents across %s sessions." % provider
+    else:
+        description = "Search the %s session: transcript exchanges and reference documents." % (
+            owner_session or name)
     return {
         "corpus_root": "",
         "index_path": "index/%s.sqlite" % name,
@@ -362,8 +368,7 @@ def session_config(name, entry, settings):
         "level_folder_pattern": "^(\\d{8})()$",
         "exact_heading_pattern": "\\bS[0-9a-f]{6,12}-(?:EX|AQ)-\\d{4,}\\b",
         "labels": {
-            "description": "Search the %s session: transcript exchanges and reference documents."
-                           % who,
+            "description": description,
             "level": "day",
             "level_help": "local day as YYYYMMDD, for example 20261008 (transcript entries)",
             "kinds": "%s (who sent the incoming message)%s"
