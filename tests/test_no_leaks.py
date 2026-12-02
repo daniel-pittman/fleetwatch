@@ -23,12 +23,9 @@ def _in_git_checkout():
 
 
 # Coupling the coupling rules find in the tree whose fixes belong to other changes. Each entry
-# is (path, excerpt); the tree test tolerates these and nothing else, and stays green when one
-# is fixed. Delete an entry once its fix lands.
-PENDING_COUPLING = {
-    ("fleetwatch/bulletin.py", "~/" + ".claude/" + "methodology"),
-    ("README.md", "~/" + ".claude/" + "methodology"),
-}
+# is (path, excerpt); the tree test tolerates these and nothing else. Keep it empty: an entry
+# hides that coupling in that file from every later change too.
+PENDING_COUPLING = set()
 
 
 class TreeIsClean(unittest.TestCase):
@@ -45,6 +42,17 @@ class TreeIsClean(unittest.TestCase):
         found = leak_check.scan_tree(ROOT)
         coupling = {(path, e) for path, hits in found.items() for cat, _, e in hits if cat == "coupling"}
         self.assertLessEqual(coupling, PENDING_COUPLING)
+
+
+class NothingTolerated(unittest.TestCase):
+    def test_a_methodology_path_planted_in_a_source_file_is_reported(self):
+        planted = "~/" + ".claude/" + "methodology"
+        for path in ("fleetwatch/bulletin.py", "README.md"):
+            with self.subTest(path=path):
+                hits = leak_check.scan_text("see %s/notes.md\n" % planted, path=path)
+                self.assertIn(("coupling", 1, planted), hits)
+                kept = [h for h in hits if not (h[0] == "coupling" and (path, h[2]) in PENDING_COUPLING)]
+                self.assertEqual(kept, hits)
 
 
 class DetectorCatchesEachCategory(unittest.TestCase):
