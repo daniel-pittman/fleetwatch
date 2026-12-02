@@ -1,16 +1,22 @@
 """`fleetwatch write-status`: a session writes its own status file, keyed by its stable sessionId."""
 import argparse
+import contextlib
+import fcntl
 import glob
 import json
 import os
 import re
 import sys
-from datetime import datetime
+import time
+import unicodedata
+from datetime import datetime, timedelta
+import uuid
 
-from . import data, watches
+from . import data, prune, watches
 from .config import atomic_write
 
-FIELDS = ("persona", "cadence_min", "working_on", "questions", "upcoming", "remind", "watches")
+FIELDS = ("persona", "cadence_min", "working_on", "questions", "upcoming", "remind", "watches", "scope")
+STAMPED = ("session", "sessionId", "updated", "unnamed")
 MAX_INPUT = 256 * 1024
 HELPER_ENTRYPOINT = "sdk-"   # Claude Code records this for -p and SDK runs (resume.HELPER_ENTRYPOINT)
 
@@ -55,15 +61,22 @@ def find_record(sessions_dir, ppids, start_pid):
 def helper_reason(rec):
     """Why this registry record is a helper session (a message naming the fix), or None.
 
-    Helpers are worktree lanes and run ids (data.HELPER_NAME), headless `-p` and SDK runs, and a session
-    whose name Claude Code derived itself. The session that started a helper reports for it."""
+    Helpers are worktree lanes and run ids (data.HELPER_NAME), headless `-p` and SDK runs.
+    The session that started a helper reports for it."""
     name = data.clean(rec["name"]).strip()
     if data.HELPER_NAME.search(name) or str(rec.get("entrypoint") or "").startswith(HELPER_ENTRYPOINT):
         return "helper sessions don't write status; the session that started you does"
-    source = rec.get("nameSource")
-    if isinstance(source, str) and source and source != "user":
-        return "name this session with /rename to report status (only named sessions write status)"
     return None
+
+
+def status_name(rec):
+    """The status name and whether it was assigned to an unnamed session."""
+    source = rec.get("nameSource")
+    if isinstance(source, str) and source and source != "user" and not helper_reason(rec):
+        cwd = rec.get("cwd")
+        folder = data.clean(os.path.basename(os.path.normpath(cwd))).strip() if isinstance(cwd, str) and cwd else ""
+        return "%s %s" % (folder or "session", rec["sessionId"][:8]), True
+    return data.clean(rec["name"]).strip(), False
 
 
 def _text(value, field):
@@ -78,7 +91,33 @@ def _when(value, field):
     return value
 
 
-UPCOMING_KEYS = ("what", "due", "kind", "yours")
+def scope_key(name):
+    key = " ".join(name.split()).casefold()
+    if not 1 <= len(key) <= 40:
+        raise StatusError("a scope area key must be 1 to 40 characters")
+    if data.clean(key) != key:
+        raise StatusError("a scope area key cannot contain control characters")
+    if key == "everyone":
+        raise StatusError("the everyone area reaches every session and cannot be turned off")
+    return key
+
+
+def validate_scope(value):
+    if not isinstance(value, dict):
+        raise StatusError("scope must be an object")
+    scope = {}
+    for name, enabled in value.items():
+        key = scope_key(name)
+        if not isinstance(enabled, bool):
+            raise StatusError("a scope value must be a boolean")
+        if not enabled:
+            scope[key] = False
+    if len(scope) > 20:
+        raise StatusError("scope can turn off at most 20 areas")
+    return scope
+
+
+UPCOMING_KEYS = ("what", "due", "kind", "yours", "id", "done")
 # Keys sessions reach for when they mean `due`; naming the fix teaches the session at once
 DUE_SYNONYMS = ("when", "date", "by", "deadline", "due_date", "on")
 
@@ -89,6 +128,10 @@ def _check_upcoming_shape(x):
     Every item of theirs carries a date."""
     if not isinstance(x, dict):
         return  # parse_upcoming_item names this one
+    if x.get("done") is not None and not isinstance(x["done"], bool):
+        raise StatusError("bad upcoming item: done must be a boolean")
+    if "id" in x:
+        _check_id(x["id"])
     for key in sorted(set(x) - set(UPCOMING_KEYS)):
         hint = "; did you mean due?" if key in DUE_SYNONYMS else ""
         raise StatusError("bad upcoming item: unknown key %r (allowed: %s)%s"
@@ -108,11 +151,13 @@ def validate(payload):
     """The cleaned fields from stdin; StatusError when the payload is malformed."""
     if not isinstance(payload, dict):
         raise StatusError("the payload must be a JSON object")
-    extra = sorted(set(payload) - set(FIELDS))
+    extra = sorted(set(payload) - set(FIELDS) - set(STAMPED))
     if extra:
         raise StatusError("unknown field(s): %s" % ", ".join(data.clean(k) for k in extra))
     out = {}
     for key, val in payload.items():
+        if key in STAMPED:
+            continue
         if key in ("persona", "working_on"):
             out[key] = _text(val, key)
         elif key == "cadence_min":
@@ -129,11 +174,13 @@ def validate(payload):
             qs = []
             for x in val:
                 if isinstance(x, dict):
-                    if set(x) - {"q", "since"}:
-                        raise StatusError("a question object takes only q and since")
+                    if set(x) - {"q", "since", "id"}:
+                        raise StatusError("a question object takes only q, since and id")
                     q = {"q": _text(x.get("q"), "question")}
                     if x.get("since") is not None:
                         q["since"] = _when(x["since"], "since")
+                    if "id" in x:
+                        q["id"] = _check_id(x["id"])
                     qs.append(q)
                 else:
                     qs.append(_text(x, "question"))
@@ -147,10 +194,15 @@ def validate(payload):
                 try:
                     item = data.parse_upcoming_item(x)
                 except (ValueError, TypeError) as exc:
-                    raise StatusError("bad upcoming item (%s)" % data.clean(exc)) from None
+                    label = data.clean(x.get("what", "?")) if isinstance(x, dict) else "?"
+                    raise StatusError("bad upcoming item %r (%s)" % (label, data.clean(exc))) from None
                 clean_item = {"what": item["what"], "kind": item["kind"], "yours": item["yours"]}
                 if x.get("due") is not None:
                     clean_item["due"] = x["due"]
+                if "id" in x:
+                    clean_item["id"] = x["id"]
+                if x.get("done"):
+                    clean_item["done"] = True
                 items.append(clean_item)
             out[key] = items
         elif key == "watches":
@@ -158,16 +210,313 @@ def validate(payload):
                 out[key] = watches.validate(val)
             except watches.WatchError as exc:
                 raise StatusError(str(exc)) from None
+        elif key == "scope":
+            out[key] = validate_scope(val)
     return out
 
 
-def dropped_watches(target, doc):
-    """How many watches the file at target declares that doc leaves out (each write replaces the file)."""
-    if "watches" in doc:
-        return 0
+def _check_id(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{8}", value):
+        raise StatusError("item id must be eight lowercase hex digits")
+    return value
+
+
+def new_id(used):
+    while True:
+        value = uuid.uuid4().hex[:8]
+        if value not in used:
+            used.add(value)
+            return value
+
+
+@contextlib.contextmanager
+def locked(folder):
+    """Lock the directory so atomic replacements cannot invalidate the lock inode."""
+    os.makedirs(folder, exist_ok=True)
+    fd = os.open(folder, os.O_RDONLY)
     try:
-        old = data.load_json(target)
-    except (OSError, ValueError):
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _own_file(folder, sid):
+    for path in sorted(glob.glob(os.path.join(folder, "*.json"))):
+        try:
+            doc = data.load_json(path)
+        except (OSError, ValueError):
+            continue
+        if isinstance(doc, dict) and doc.get("sessionId") == sid:
+            return doc
+    return None
+
+
+def current(folder, name, sid, sessions_dir=None, taken=None, aside=None):
+    """The caller's status document: the file at its name, else a file holding its sessionId.
+
+    When the name's file belongs to a stopped session and the caller already has a file of its
+    own (a /rename onto that name), the caller's own document wins, with the stopped file's open
+    upcoming items, questions and watches carried into it (carry()), and (sessionId, path,
+    carried) goes on `aside`; the caller must move the file with set_aside() before writing, or
+    the write overwrites it. Without a file of its own, the caller takes over the stopped file
+    (`taken`).
+    """
+    target = os.path.join(folder, slug(name) + ".json")
+    try:
+        doc = data.load_json(target)
+        if isinstance(doc, dict) and doc.get("sessionId") not in (None, sid):
+            old_sid = doc["sessionId"]
+            if sessions_dir is None or prune.live_now({"sessions": sessions_dir}, time.time(), old_sid, ""):
+                raise StatusError("status file belongs to another live session; /rename one of the two sessions", 2)
+            own = _own_file(folder, sid)
+            if own is not None and aside is not None:
+                carried = carry(doc, own)
+                aside.append((old_sid, target, carried))
+                return own
+            if taken is not None:
+                taken.append(old_sid)
+        return doc
+    except FileNotFoundError:
+        pass
+    except ValueError as exc:
+        raise StatusError("status file %s is malformed (%s); move it aside" %
+                          (target, data.clean(exc)[:80]), 2) from None
+    own = _own_file(folder, sid)
+    return {} if own is None else own
+
+
+def _watch_ident(w):
+    return (w.get("kind"), w.get("repo").lower() if isinstance(w.get("repo"), str) else w.get("repo"))
+
+
+def carry(stopped, doc):
+    """Append the stopped document's open upcoming items, questions and watches to doc, in place.
+
+    Items keep their ids; one whose id (or, with no id, whose text) doc already holds is skipped, as
+    is a done item, a watch doc already declares, and any watch past watches.MAX_WATCHES. Returns
+    {field: [carried entries]} for the fields that gained any."""
+    carried = {}
+
+    def present(entries, entry, text_key):
+        if isinstance(entry, dict) and entry.get("id"):
+            return any(isinstance(x, dict) and x.get("id") == entry["id"] for x in entries)
+        text = entry.get(text_key) if isinstance(entry, dict) else entry
+        return any((x.get(text_key) if isinstance(x, dict) else x) == text for x in entries)
+
+    for field, text_key in (("upcoming", "what"), ("questions", "q")):
+        theirs = stopped.get(field)
+        if not isinstance(theirs, list):
+            continue
+        mine = doc.get(field) if isinstance(doc.get(field), list) else []
+        for entry in theirs:
+            if field == "upcoming" and (not isinstance(entry, dict) or entry.get("done")):
+                continue
+            if not isinstance(entry, (dict, str)) or present(mine, entry, text_key):
+                continue
+            mine.append(entry)
+            carried.setdefault(field, []).append(entry)
+        if field in carried:
+            doc[field] = mine
+    theirs = stopped.get("watches")
+    if isinstance(theirs, list):
+        mine = doc.get("watches") if isinstance(doc.get("watches"), list) else []
+        seen = {_watch_ident(w) for w in mine if isinstance(w, dict)}
+        for w in theirs:
+            if not isinstance(w, dict) or _watch_ident(w) in seen or len(mine) >= watches.MAX_WATCHES:
+                continue
+            seen.add(_watch_ident(w))
+            mine.append(w)
+            carried.setdefault("watches", []).append(w)
+        if "watches" in carried:
+            doc["watches"] = mine
+    return carried
+
+
+def shown(value, limit=40):
+    """A value from a status file, which another session may have written, safe on one terminal line:
+    data.clean() drops C0 and C1 controls (escape sequences included), and this also drops line and
+    paragraph separators and format characters (bidirectional overrides), then caps the length
+    (None keeps it whole, for item text)."""
+    text = "".join(c for c in data.clean(value) if unicodedata.category(c) not in ("Zl", "Zp", "Cf"))
+    return text if limit is None else text[:limit]
+
+
+def carried_note(old_sid, carried):
+    """One line naming what carry() moved from a stopped session, or None when it moved nothing."""
+    parts = []
+    for field, one, many in (("upcoming", "upcoming item", "upcoming items"), ("questions", "question", "questions"),
+                             ("watches", "watch", "watches")):
+        entries = carried.get(field)
+        if not entries:
+            continue
+        if field == "watches":
+            names = ["%s %s" % (shown(w.get("kind")), shown(w.get("repo"), 140)) for w in entries]
+        else:
+            names = [shown(x.get("id")) if isinstance(x, dict) and x.get("id") else "(no id)" for x in entries]
+        parts.append("%s (%s)" % (data.plural(len(entries), one, many), ", ".join(names)))
+    return "carried from session %s: %s" % (shown(old_sid), ", ".join(parts)) if parts else None
+
+
+def set_aside(folder, aside):
+    """Park each stopped session's file from current() in .pruned/; returns (sessionId, new path, carried)."""
+    return [(old_sid, prune.park(folder, path, time.time()), carried) for old_sid, path, carried in aside]
+
+
+def ensure_ids(doc):
+    """Give legacy entries IDs while preserving IDs and all reader-visible fields."""
+    used = {x.get("id") for field in ("upcoming", "questions") for x in doc.get(field, [])
+            if isinstance(x, dict) and isinstance(x.get("id"), str)}
+    for field in ("upcoming", "questions"):
+        if field not in doc:
+            continue
+        entries = []
+        for entry in doc[field]:
+            if field == "questions" and isinstance(entry, str):
+                entry = {"q": entry}
+            if isinstance(entry, dict) and not entry.get("id"):
+                entry["id"] = new_id(used)
+            entries.append(entry)
+        doc[field] = entries
+    return doc
+
+
+def item_label(item):
+    return data.clean(item.get("what", "")) if isinstance(item, dict) else ""
+
+
+def _matches_selector(item, selector):
+    return selector == item.get("id") or selector.casefold() == item_label(item).casefold()
+
+
+def _named_items(before, selectors, flag):
+    named = set()
+    for selector in selectors:
+        matches = [(i, x) for i, x in enumerate(before) if isinstance(x, dict) and
+                   _matches_selector(x, selector)]
+        if len(matches) != 1:
+            candidates = matches if matches else [(i, x) for i, x in enumerate(before)
+                                                  if isinstance(x, dict)]
+            listing = "; ".join("%s %s" % (x.get("id", "(no id)"), item_label(x))
+                                for _, x in candidates) or "(none)"
+            raise StatusError("--%s %r matches %d items; candidates: %s" %
+                              (flag, selector, len(matches), listing), 2)
+        named.add(matches[0][0])
+    return named
+
+
+def guard_changes(old, doc, drops, changes, now):
+    """Refuse silent removal or weakening of protected upcoming items."""
+    before = old.get("upcoming", []) if isinstance(old, dict) else []
+    after = doc.get("upcoming", [])
+    if not isinstance(before, list):
+        return []
+    removed = []
+    named_drops = _named_items(before, drops, "drop")
+    named_changes = _named_items(before, changes, "change")
+    old_ids = {x.get("id") for x in before if isinstance(x, dict) and x.get("id")}
+    reserved_after = {i for i, x in enumerate(after) if isinstance(x, dict) and x.get("id") in old_ids}
+    used_after = set()
+    for old_index, item in enumerate(before):
+        if not isinstance(item, dict):
+            continue
+        matches = [(i, x) for i, x in enumerate(after) if i not in used_after and isinstance(x, dict) and
+                   item.get("id") and x.get("id") == item["id"]]
+        if not matches:
+            matches = [(i, x) for i, x in enumerate(after) if i not in used_after and i not in reserved_after and
+                       isinstance(x, dict) and
+                       item_label(x).casefold() == item_label(item).casefold()]
+        replacement = matches[0][1] if matches else None
+        if matches:
+            used_after.add(matches[0][0])
+        named_drop = old_index in named_drops
+        named_change = old_index in named_changes
+        done = bool(replacement and replacement.get("done"))
+        if replacement is None or done:
+            removed.append(item)
+        due = item.get("due")
+        if due is not None and data.to_epoch(due) is None:
+            if named_drop and (replacement is None or done):
+                continue
+            selector = item.get("id") or repr(item_label(item))
+            raise StatusError("invalid due for stored item %r. Use fleetwatch status todo done %s to remove it"
+                              % (item_label(item), selector), 2)
+        if replacement and replacement.get("due") is not None and data.to_epoch(replacement["due"]) is None:
+            raise StatusError("invalid due for item %r" % item_label(replacement), 2)
+        try:
+            due_date = data.parse_due(due)[0].date() if due is not None else None
+        except (ValueError, TypeError):
+            due_date = None
+        today = (now or datetime.now().astimezone()).date()
+        protected = item.get("yours") is True or (due_date is not None and due_date <= today + timedelta(days=7))
+        weakened = bool(replacement and not done and
+                        ((item.get("yours") is True and replacement.get("yours") is not True) or
+                         (item.get("yours") is True and item.get("id") and
+                          replacement.get("id") == item["id"] and
+                          (item.get("what") != replacement.get("what") or
+                           item.get("kind", "milestone") != replacement.get("kind", "milestone"))) or
+                         (due is not None and (replacement.get("due") is None or
+                          data.to_epoch(replacement["due"]) > data.to_epoch(due)))))
+        if protected and not done and ((replacement is None and not named_drop) or
+                                       (weakened and not named_change)):
+            action = "change" if weakened else "drop"
+            raise StatusError("refusing to %s protected item %r; use --%s %r or fleetwatch status todo %s"
+                              % (action, item_label(item), action, item.get("id") or item_label(item),
+                                 "done" if action == "drop" else "remove"), 2)
+    return removed
+
+
+def carry_ids(old, doc):
+    """A full write keeps IDs when the caller supplies the same item without its ID."""
+    for field, text_key in (("upcoming", "what"), ("questions", "q")):
+        prior = old.get(field, []) if isinstance(old, dict) else []
+        for index, entry in enumerate(doc.get(field, [])):
+            if field == "questions" and isinstance(entry, str):
+                same = [x for x in prior if isinstance(x, dict) and x.get("q") == entry and x.get("id")]
+                if len(same) == 1:
+                    doc[field][index] = {"q": entry, "id": same[0]["id"]}
+                continue
+            if not isinstance(entry, dict) or entry.get("id"):
+                continue
+            text = entry.get(text_key)
+            same = [x for x in prior if isinstance(x, dict) and x.get(text_key) == text and x.get("id")]
+            if len(same) == 1:
+                entry["id"] = same[0]["id"]
+    return doc
+
+
+def _holds(entries, entry):
+    """True when entries already hold this upcoming item, question or watch (by id, else by content)."""
+    if isinstance(entry, dict) and entry.get("id"):
+        return any(isinstance(x, dict) and x.get("id") == entry["id"] for x in entries)
+    if isinstance(entry, dict) and "kind" in entry and "repo" in entry and "what" not in entry:
+        return any(isinstance(x, dict) and _watch_ident(x) == _watch_ident(entry) for x in entries)
+    return entry in entries
+
+
+def removed_questions(old, doc):
+    """Questions absent from a full replacement, including duplicate legacy questions."""
+    before = old.get("questions", []) if isinstance(old, dict) else []
+    after = doc.get("questions", [])
+    remaining = list(after) if isinstance(after, list) else []
+    removed = []
+    for entry in before if isinstance(before, list) else []:
+        text = entry.get("q", "") if isinstance(entry, dict) else entry
+        ident = entry.get("id") if isinstance(entry, dict) else None
+        match = next((i for i, candidate in enumerate(remaining)
+                      if (ident and isinstance(candidate, dict) and candidate.get("id") == ident) or
+                      (not ident and (candidate.get("q", "") if isinstance(candidate, dict) else candidate) == text)),
+                     None)
+        if match is None:
+            removed.append((ident or "(no id)", text))
+        else:
+            remaining.pop(match)
+    return removed
+
+
+def dropped_watches(old, doc):
+    """How many watches the prior file declares that this replacement leaves out."""
+    if "watches" in doc:
         return 0
     return len(old["watches"]) if isinstance(old, dict) and isinstance(old.get("watches"), list) else 0
 
@@ -201,11 +550,18 @@ def build_parser():
     p = argparse.ArgumentParser(
         prog="fleetwatch write-status",
         description="Write this session's status file from JSON on stdin (persona, cadence_min, "
-                    "working_on, questions, upcoming, remind, watches). Absent fields are not written.")
+                    "working_on, questions, upcoming, remind, watches, scope). "
+                    "A takeover carries the old file forward. A write that omits upcoming is refused "
+                    "while a protected item is stored unless you explicitly drop it. "
+                    "For single changes use fleetwatch status.")
     p.add_argument("--print-path", action="store_true", help="print the file it would write and exit")
     p.add_argument("--dry-run", action="store_true", help="print the JSON it would write and exit")
     p.add_argument("--force", action="store_true",
-                   help="write even when this session looks like a helper (worktree lane, headless run, unnamed)")
+                   help="write even when this session looks like a helper (worktree lane or headless run)")
+    p.add_argument("--drop", action="append", default=[], metavar="ID-OR-TEXT",
+                   help="allow removal of this protected upcoming item")
+    p.add_argument("--change", action="append", default=[], metavar="ID-OR-TEXT",
+                   help="allow changing ownership or delaying this protected upcoming item")
     p.add_argument("--sessions-dir")
     p.add_argument("--status-dir")
     return p
@@ -221,7 +577,8 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
         if ppids is None:
             ppids = data.Ancestry(paths.get("ps"))
         rec = find_record(paths["sessions"], ppids, os.getpid() if start_pid is None else start_pid)
-        name, sid = data.clean(rec["name"]).strip(), rec["sessionId"]
+        name, unnamed = status_name(rec)
+        sid = rec["sessionId"]
         target = os.path.join(paths["status"], slug(name) + ".json")
         if args.print_path:
             print(target, file=out)
@@ -237,18 +594,64 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
         except ValueError as exc:
             raise StatusError("stdin is not valid JSON (%s)" % data.clean(exc)[:60]) from None
         doc = build_document(validate(payload), name, sid, now)
-        if args.dry_run:
-            print(json.dumps(doc, indent=1, ensure_ascii=False), file=out)
-            return 0
         if "cadence_min" in payload and "working_on" not in payload:
             print("fleetwatch write-status: note: a looping session should write working_on every firing",
                   file=err)
-        dropped = dropped_watches(target, doc)
-        target, _ = write_document(paths["status"], doc)
+        with locked(paths["status"]):
+            taken, aside = [], []
+            old = current(paths["status"], name, sid, paths["sessions"], taken, aside)
+            if taken:
+                doc = {**old, **doc}
+            if unnamed:
+                doc["unnamed"] = True
+            else:
+                doc.pop("unnamed", None)
+            carry_ids(old, doc)
+            # A rename onto a stopped session's name carries that session's open items: they are
+            # already in `old` (current() merged them), and go into this write whatever its payload
+            # holds, since the caller has never seen them. A watch the payload omits is still noted.
+            carried = {}
+            for _sid, _path, items in aside:
+                for field, entries in items.items():
+                    carried.setdefault(field, []).extend(entries)
+            dropped = max(0, dropped_watches(old, doc) - len(carried.get("watches", [])))
+            for field, entries in carried.items():
+                doc[field] = list(doc.get(field, [])) + [x for x in entries if not _holds(doc.get(field, []), x)]
+            removed_q = removed_questions(old, doc)
+            removed = guard_changes(old, doc, args.drop, args.change, now)
+            doc["upcoming"] = [x for x in doc.get("upcoming", []) if not x.get("done")] if "upcoming" in doc else doc.get("upcoming", [])
+            if "upcoming" not in payload and not taken and not carried.get("upcoming"):
+                doc.pop("upcoming", None)
+            dropped_scope = "scope" not in doc and isinstance(old, dict) and bool(old.get("scope"))
+            if not doc.get("scope"):
+                doc.pop("scope", None)
+            if args.dry_run:
+                print(json.dumps(doc, indent=1, ensure_ascii=False), file=out)
+                return 0
+            parked = set_aside(paths["status"], aside)
+            target, _ = write_document(paths["status"], doc)
         print("wrote %s" % target, file=out)
+        for old_sid, path, items in parked:
+            print("moved the stopped session %s's status file aside to %s" % (shown(old_sid), shown(path, 500)),
+                  file=out)
+            note = carried_note(old_sid, items)
+            if note:
+                print(note, file=out)
+        if taken:
+            print("took over status file from session %s (no longer running)" % shown(taken[0]), file=out)
+        for item in removed:
+            print("fleetwatch write-status: removed %s: %s" % (shown(item.get("id", "(no id)")),
+                                                              shown(item_label(item), None)), file=err)
+        for ident, question in removed_q:
+            print("fleetwatch write-status: removed question %s: %s" %
+                  (shown(ident), shown(question, None)), file=err)
+        print("fleetwatch write-status: note: use fleetwatch status for single changes", file=err)
         if dropped:
             print("fleetwatch write-status: note: this write drops the %s the last status declared; send "
                   "\"watches\" on every write to keep them" % data.plural(dropped, "watch", "watches"), file=err)
+        if dropped_scope:
+            print('fleetwatch write-status: note: this write drops the scope the last status declared; send '
+                  '"scope" on every write to keep it', file=err)
         return 0
     except StatusError as exc:
         print("fleetwatch write-status: %s" % exc, file=err)

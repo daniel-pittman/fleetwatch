@@ -26,9 +26,10 @@ and fails if any is missing.
 ```bash
 ruff check .
 FLEETWATCH_NO_MIGRATE=1 python -m unittest discover -s tests
+python scripts/leak_check.py
 ```
 
-Both must pass; CI runs the same two commands on Python 3.11 to 3.14, on Linux and macOS.
+All three must pass; CI runs the same commands, the suite on Python 3.11 to 3.14, on Linux and macOS.
 Add tests for new behavior and bug fixes.
 
 ## Keep the docs current
@@ -38,6 +39,38 @@ everything the change affects: the README, command help and usage text, this fil
 SECURITY.md, and `docs/` (`docs/how-it-works.md`). If the change alters a screen, retake
 its screenshots with `scripts/capture_screenshots.py` (it runs the board in `--demo` mode, so
 only fictional data appears).
+
+## Nothing personal in the design
+
+fleetwatch has users other than its maintainer. Nothing specific to one person's tools, paths,
+names, sessions or workflows enters the repository:
+
+- no default that points into a private folder (a notes folder, a methodology library, a folder
+  under the home `.claude/` that Claude Code itself does not write);
+- no program run by name unless `fleetwatch/dependencies.py` declares it as a `Tool`, so
+  `fleetwatch doctor` can report it missing;
+- no behavior keyed to one team's naming habits or one repository's workflow.
+
+Extend instead: a persona module the user opts into for a read of their own tools
+(`examples/persona-modules/`), a `settings.toml` key or an environment override for a path or a
+preference, and an example with public tools and fictional names for a workflow.
+
+The test for any line you add: would a stranger with a different chat tool, tracker and folder
+layout get correct behavior with no edits? Reviewers treat a miss as a design defect, not a
+style note.
+
+The leak check's `coupling` category catches two shapes of it: a path under the home `.claude/`
+outside Claude Code's own folders and files, and a program a `fleetwatch/` module runs that is
+neither a declared `Tool` nor an operating-system basic.
+
+**Before you post** an issue, a pull request body or a comment, write it to a file and scan it,
+then post from the file only when the check exits 0:
+
+```bash
+python scripts/leak_check.py --text body.md     # or: ... --text - < body.md
+```
+
+It prints `line N: <category>` for each hit, with private terms redacted.
 
 ## No personal data
 
@@ -55,18 +88,24 @@ repository, write them one per line in a text file outside the repo and point
 ### Pre-push hook
 
 The hook runs the same check, with your private list, over the tracked files and the
-messages of the commits you are pushing:
+messages, added lines and author and committer addresses of the commits you are pushing:
 
 ```bash
 ln -sf ../../scripts/pre-push .git/hooks/pre-push
 ```
 
-It reads the private list from `FLEETWATCH_LEAK_TERMS`, or from
-`~/.config/fleetwatch-leak-terms.txt` when that file exists.
+`scripts/leak_check.py` reads the private list from `FLEETWATCH_LEAK_TERMS`, or from
+`~/.config/fleetwatch-leak-terms.txt` when that file exists, in every mode. The list stays
+on your machine: CI never sees it and applies the public rules only. The script scans the
+repository of the current folder, or the one `--root PATH` names.
 
 ## What runs on a pull request
 
-- **CI** runs ruff and the full test suite. The `CI gate` check summarizes it.
+- **CI** runs ruff, the leak check and the full test suite. The `CI gate` check summarizes
+  it. The leak check scans the tracked files and, on a pull request, the messages and author and
+  committer addresses of its commits. Commit with your GitHub `noreply` address (GitHub's email
+  settings) so your own address does not fail it. The pre-push hook also scans each commit's
+  added lines, so a line added and later removed is caught before it is published.
 - **Code review**: a Semgrep (OSS) scan and the CI result are posted as comments, then
   Claude reviews the diff and comments with findings. It flags source changes that
   arrive without tests. Treat its findings like any reviewer's. The review is advisory

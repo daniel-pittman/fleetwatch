@@ -12,6 +12,7 @@ Generated from `fleetwatch/dependencies.py` by `fleetwatch doctor --inventory`; 
 | watch run | checks GitHub for stopped sessions' watches (`fleetwatch watch run`) | every 15 minutes | `local.fleetwatch.watch-run` | `fleetwatch-watch-run.timer` | `fleetwatch watch schedule install` |  |
 | notify | desktop notifications when something new needs you (`fleetwatch notify`) | kept running | `local.fleetwatch.notify` | `fleetwatch-notify.service` | `fleetwatch notify schedule install` |  |
 | archive | copies Claude Code transcripts into the archive before the retention sweep removes them (`fleetwatch archive run`) | every 60 minutes | `local.fleetwatch.archive` | `fleetwatch-archive.timer` | `fleetwatch archive install` | `local.claude-session-archive` |
+| plugins sweep | removes the plugin updater's leftover temp clones from the plugin cache (`fleetwatch plugins sweep`) | every day | `local.fleetwatch.plugins-sweep` | `fleetwatch-plugins-sweep.timer` | `fleetwatch plugins schedule install` |  |
 
 Doctor checks each job: installed, loaded (a kept-running job: running), the last run no older than 2 times its interval, no older job it replaces still installed or loaded, and no two loaded jobs running the same fleetwatch command.
 
@@ -38,7 +39,10 @@ All optional: a missing one is a warning, and doctor still exits 0.
 | `osascript` | iTerm2 jumps and notification banners | Enter cannot reach iTerm2 and no banner shows | macOS |
 | `terminal-notifier` | a click on a notification raising its session | banners still show through osascript; a click does nothing | macOS |
 | `notify-send` | desktop notifications | notifications print one line instead | Linux |
+| `git` | routing a worktree session's transcript to its repository's index during an index refresh | a session in a worktree is not matched to its main checkout, so it routes by folder alone | all |
 | `pdftotext` | reading PDF files in reference folders | those files are skipped | all |
+| `pdftoppm` | reading scanned PDF files in reference folders (pages are rendered for tesseract) | a scanned PDF fails to convert and is skipped; PDFs with a text layer still read | all |
+| `zstd` | reading compressed Codex sessions (.jsonl.zst) during an index refresh | compressed Codex sessions are skipped; uncompressed ones still read | all |
 | `pandoc` | reading Office files in reference folders | those files are skipped | all |
 | `soffice` | reading older Office files in reference folders | those files are skipped | all |
 | `tesseract` | reading scanned files in reference folders | those files are skipped | all |

@@ -333,14 +333,21 @@ def locate(reg, name):
 def session_config(name, entry, settings):
     """The engine config of a session index, generated from its registry entry: sender kinds
     from the entry's `kinds` map and the owner kind, one folder kind per docs label."""
+    from .memory import doc_corpus
     t = entry.get("transcripts") or {}
     kinds = dict(t.get("kinds") or {})
     owner = kinds.get("owner") or kinds.get(settings.owner_kind) or settings.owner_kind
     names = [owner] + [kinds.get(k, k) for k in OWNER_KINDS_FIXED]
-    labels = [str(d["label"]) for d in entry.get("docs") or [] if d.get("label")]
+    labels = [str(doc_corpus.migrate_label(d["label"])) for d in entry.get("docs") or [] if d.get("label")]
     rules = [{"field": "filename", "pattern": "\\.%s\\.md$" % k, "kind": k} for k in names]
     rules += [{"field": "folder", "pattern": "^%s$" % re.escape(lb), "kind": lb} for lb in labels]
-    who = entry.get("owner_session") or name
+    owner_session = entry.get("owner_session")
+    provider = {"codex": "Codex", "antigravity": "Antigravity"}.get(t.get("source"))
+    if not owner_session and provider:
+        description = "Search transcript exchanges and reference documents across %s sessions." % provider
+    else:
+        description = "Search the %s session: transcript exchanges and reference documents." % (
+            owner_session or name)
     return {
         "corpus_root": "",
         "index_path": "index/%s.sqlite" % name,
@@ -361,8 +368,7 @@ def session_config(name, entry, settings):
         "level_folder_pattern": "^(\\d{8})()$",
         "exact_heading_pattern": "\\bS[0-9a-f]{6,12}-(?:EX|AQ)-\\d{4,}\\b",
         "labels": {
-            "description": "Search the %s session: transcript exchanges and reference documents."
-                           % who,
+            "description": description,
             "level": "day",
             "level_help": "local day as YYYYMMDD, for example 20261008 (transcript entries)",
             "kinds": "%s (who sent the incoming message)%s"
@@ -426,6 +432,43 @@ def slug(text):
 # `private_paths` (rule packs) are applied as well. Both `index add --docs` and `index docs add`
 # call docs_path_problem.
 
+CLASS_RE = re.compile(r"\[(!?)(\]?[^\]]*)\]")
+CLASS_EXPANSION_CAP = 256
+
+
+def expand_classes(glob):
+    """Every literal a glob's character classes can spell, or None if expansion is refused."""
+    spellings, _ = _expand_classes(glob)
+    return spellings
+
+
+def _expand_classes(glob):
+    """Expand literals for the never-index check, or give its reason for refusing."""
+    out = [""]
+    pos = 0
+    for m in CLASS_RE.finditer(glob):
+        if m.group(1):
+            return None, "a negated character class"
+        chars, body, i = [], m.group(2), 0
+        while i < len(body):
+            if i + 2 < len(body) and body[i + 1] == "-":
+                lo, hi = ord(body[i]), ord(body[i + 2])
+                if lo > hi:
+                    return None, "a reversed range in a character class"
+                chars += [chr(c) for c in range(lo, hi + 1)]
+                i += 3
+            else:
+                chars.append(body[i])
+                i += 1
+        if not chars:
+            return None, "an empty character class"
+        out = [o + glob[pos:m.start()] + c for o in out for c in dict.fromkeys(chars)]
+        pos = m.end()
+        if len(out) > CLASS_EXPANSION_CAP:
+            return None, "too many character class spellings"
+    return [o + glob[pos:] for o in out], None
+
+
 def docs_path_problem(path, include=()):
     """Why a docs entry may not select `path` (a folder) with these include globs, or None.
     The folder is checked as given and as it resolves, and each glob joined to it. Refuses when
@@ -434,7 +477,12 @@ def docs_path_problem(path, include=()):
     given = os.path.abspath(os.path.expanduser(str(path)))
     checks = [(given, Path(given).parts, False),
               (os.path.realpath(given), Path(os.path.realpath(given)).parts, False)]
-    checks += [(str(g), Path(given).parts + Path(str(g)).parts, True) for g in include]
+    for g in include:
+        spellings, problem = _expand_classes(str(g))
+        if problem:
+            return ("refused: --include glob %r has %s. Write the folder and file names out."
+                    % (g, problem))
+        checks += [(t, Path(given).parts + Path(t).parts, True) for t in spellings]
     try:
         from .memory.privacy_scan import RuleSet
         rx = RuleSet(refresh().SETTINGS.rule_packs).private_path_re

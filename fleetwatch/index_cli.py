@@ -236,6 +236,9 @@ def cmd_add(reg, args):
                     help="label of a --docs folder (default docs for one folder, else the folder's "
                          "name); give one per --docs, in order")
     a = ap.parse_args(args)
+    for flag, value in (("--session", a.session), ("--session-id", a.session_id)):
+        if value == "":
+            return _fail("%s must not be empty" % flag)
     r = indexes.refresh()
     paths = data.default_paths()
     whole = FOLDER_SOURCES.get(a.source)
@@ -362,6 +365,7 @@ def _docs_entries(paths, include, labels, single_label="docs"):
         why = indexes.docs_path_problem(folder, include)
         if why:
             raise Refused(why)
+        given = bool(labels)
         if labels:
             label = labels[i]
         elif single_label and len(paths) == 1:
@@ -371,7 +375,9 @@ def _docs_entries(paths, include, labels, single_label="docs"):
         if not LABEL_RE.fullmatch(label) or ".." in label:
             raise IndexesError("docs label %r is not allowed: a label becomes a folder name in the "
                                "corpus, so use letters, digits, '.', '_', '-' and spaces, starting "
-                               "with a letter or digit, with no '..' or separator" % label)
+                               "with a letter or digit, with no '..' or separator%s"
+                               % (label, "" if given else "; the folder's name gave this one, "
+                                  "so pass --label to name it"))
         out.append({"label": label, "path": tilde(folder), "include": list(include)})
     seen_paths = [os.path.realpath(os.path.expanduser(d["path"])) for d in out]
     # Labels are compared without case: each is a corpus folder, one folder on macOS.
@@ -380,14 +386,27 @@ def _docs_entries(paths, include, labels, single_label="docs"):
     return out
 
 
+def _docs_label(d):
+    """Effective label of a docs entry: its `label` field when set, else its folder's name."""
+    return str(d.get("label") or Path(os.path.expanduser(str(d.get("path")))).name)
+
+
+def _docs_report_lines(entries):
+    """The glob warning and match count lines for docs entries."""
+    lines = []
+    for d in entries:
+        warn = indexes.include_warning(os.path.expanduser(d["path"]), d.get("include") or ["**/*.md"])
+        if warn:
+            lines.append(warn)
+        matched, total = indexes.match_counts(d)
+        lines.append("docs %s: %d of %d files match" % (_docs_label(d), matched, total))
+    return lines
+
+
 def _print_docs_report(entries):
     """After a docs entry is written: the glob warning, and how many documents it selects."""
-    for d in entries:
-        warn = indexes.include_warning(os.path.expanduser(d["path"]), d["include"])
-        if warn:
-            print(warn)
-        matched, total = indexes.match_counts(d)
-        print("docs %s: %d docs matched of %d files" % (d["label"], matched, total))
+    for line in _docs_report_lines(entries):
+        print(line)
 
 
 def _entry_file(name):
@@ -465,6 +484,38 @@ def _docs_text(text, name, docs):
     return "".join(lines[:after + 1] + add + lines[after + 1:])
 
 
+def _include_text(text, name, pos, globs, have):
+    """`text` with `globs` added to the include list of docs entry number `pos` of index `name`,
+    by inserting lines only. `have` is the entry's effective globs: an entry with no `include`
+    key selects `**/*.md`, so the new key lists that default first. Returns None when the entry
+    or its include list is not in a block layout this can extend."""
+    root = yaml.compose(text)
+    ents = next(v for k, v in root.value if k.value == "indexes")
+    entry = next(v for k, v in ents.value if k.value == name)
+    seq = next((v for k, v in entry.value if k.value == "docs"), None)
+    if (not isinstance(seq, yaml.SequenceNode) or seq.flow_style or pos >= len(seq.value)
+            or not isinstance(seq.value[pos], yaml.MappingNode) or seq.value[pos].flow_style):
+        return None
+    item = seq.value[pos]
+    inc = next((v for k, v in item.value if k.value == "include"), None)
+    if inc is None:
+        col = item.value[0][0].start_mark.column
+        block = yaml.safe_dump({"include": list(have) + list(globs)}, sort_keys=False,
+                               default_flow_style=False)
+        after = _last_line(item)
+    elif isinstance(inc, yaml.SequenceNode) and not inc.flow_style and inc.value:
+        col = inc.start_mark.column
+        block = yaml.safe_dump(list(globs), sort_keys=False, default_flow_style=False)
+        after = _last_line(inc)
+    else:
+        return None
+    lines = text.splitlines(keepends=True)
+    if lines and not lines[-1].endswith("\n"):
+        lines[-1] += "\n"
+    add = ["%s%s\n" % (" " * col, ln) for ln in block.splitlines()]
+    return "".join(lines[:after + 1] + add + lines[after + 1:])
+
+
 def _lock(folder):
     """An exclusive lock on folder/.docs-add.lock, opened without following a link and never
     truncated, so a lock file linked to another file cannot change that file."""
@@ -487,8 +538,10 @@ def _lock(folder):
 def _append_docs(name, docs):
     """Append docs entries to index `name` in its registry.d file, under a lock and through a
     temp file. The file must hold only that entry; the new entries are inserted as lines, so
-    every comment stays where it was. A docs entry already there for the same folder or label
-    (labels compared without case) refuses the whole change."""
+    every comment stays where it was. A folder the index already lists gets the new include globs
+    appended to its entry, and a glob already there refuses the whole change; so does a new
+    entry whose label matches one already there (labels compared without case). Returns the file,
+    the summary lines, and the report lines (all formatted before the write)."""
     import copy
     from . import config
     entry_file = _entry_file(name)
@@ -500,26 +553,51 @@ def _append_docs(name, docs):
         if not isinstance(have, list) or not all(isinstance(d, dict) for d in have):
             raise IndexesError("the docs list of %s in %s is not a list of entries; edit it by hand"
                                % (name, entry_file.name))
-        real = {os.path.realpath(os.path.expanduser(str(d.get("path")))) for d in have}
-        labels = {str(d.get("label") or Path(os.path.expanduser(str(d.get("path")))).name).casefold()
-                  for d in have}
+        real = [os.path.realpath(os.path.expanduser(str(d.get("path")))) for d in have]
+        labels = {_docs_label(d).casefold() for d in have}
+        widen, fresh, widened_labels = {}, [], {}
         for d in docs:
-            if os.path.realpath(os.path.expanduser(d["path"])) in real:
-                raise IndexesError("index %s already has a docs entry for %s; nothing was changed"
-                                   % (name, d["path"]))
+            where = os.path.realpath(os.path.expanduser(d["path"]))
+            if where in real:
+                pos = real.index(where)
+                now = have[pos].get("include") or ["**/*.md"]
+                for g in d["include"]:
+                    if g in now:
+                        raise IndexesError("index %s already has the include glob %r for %s; nothing "
+                                           "was changed" % (name, g, d["path"]))
+                widen[pos] = widen.get(pos, []) + list(d["include"])
+                widened_labels[id(d)] = _docs_label(have[pos])
+                continue
             if d["label"].casefold() in labels:
                 raise IndexesError("index %s already has a docs entry labeled %r; pass --label "
                                    "to name this one differently. Nothing was changed"
                                    % (name, d["label"]))
+            fresh.append(d)
         want = copy.deepcopy(part)
-        want["indexes"][name]["docs"] = list(have) + docs
-        new = _docs_text(text, name, docs)
+        grown = copy.deepcopy(have)
+        new = text
+        for pos, globs in widen.items():
+            effective = list(have[pos].get("include") or ["**/*.md"])
+            grown[pos]["include"] = effective + globs
+            new = _include_text(new, name, pos, globs, effective) if new is not None else None
+        if fresh and new is not None:
+            new = _docs_text(new, name, fresh)
+        want["indexes"][name]["docs"] = grown + fresh
         if new is None or yaml.safe_load(new) != want:
             raise IndexesError("the entry for %s in %s is not in a layout this command can extend "
                                "line by line, so nothing was changed; edit its docs list by hand"
                                % (name, entry_file.name))
+        specs = [grown[p] for p in widen] + fresh
+        summary = [
+            ("widened docs entry %s (%s) of index %s with %s"
+             % (widened_labels[id(d)], d["path"], name, ", ".join(d["include"])))
+            if id(d) in widened_labels else
+            ("added docs entry %s (%s) to index %s" % (d["label"], d["path"], name))
+            for d in docs
+        ]
+        report = _docs_report_lines(specs)
         config.atomic_write(str(entry_file), new)
-    return entry_file
+    return entry_file, summary, report
 
 
 def cmd_docs(reg, args):
@@ -572,11 +650,12 @@ def cmd_docs(reg, args):
     for d in docs:
         if not os.path.isdir(os.path.expanduser(d["path"])):
             raise IndexesError("the docs folder %s does not exist" % d["path"])
-    entry_file = _append_docs(name, docs)
-    for d in docs:
-        print("added docs entry %s (%s) to index %s" % (d["label"], d["path"], name))
+    entry_file, summary, report = _append_docs(name, docs)
+    for line in summary:
+        print(line)
     print("registry entry: %s" % tilde(entry_file))
-    _print_docs_report(docs)
+    for line in report:
+        print(line)
     print("next: fleetwatch index refresh %s" % name)
     return 0
 

@@ -169,6 +169,17 @@ def safe_corpus_path(corpus_dir, rel, root=None):
     return dest
 
 
+def migrate_label(label):
+    """A label registered before check_label required one path part, such as `notes/2026`, keeps
+    refreshing: each separator becomes `-`. A label that is not a plain name even then (`..`, an
+    absolute path) is left for check_label to refuse."""
+    if not label:
+        return label
+    text = str(label)
+    migrated = text.replace("/", "-").replace("\\", "-")
+    return migrated if migrated.strip("-") and not os.path.isabs(text) and ".." not in text else text
+
+
 def check_label(label):
     """A docs label becomes the first folder of its corpus paths, so it is one plain path
     part: not empty, not . or .., no separator, not absolute."""
@@ -185,6 +196,10 @@ class Skip(Exception):
 
 class NotSelected(ValueError):
     """convert_docs(only=PATH) named a file no docs entry of the index selects."""
+
+
+class NeverIndexed(NotSelected):
+    """convert_docs(only=PATH) named a file the never-index rule skips; no docs entry can add it."""
 
 
 def sha1_file(p):
@@ -796,7 +811,7 @@ def discover(spec, opts=None, skipped=None, private_path_re=None, never=None):
     opts = dict(DEFAULT_OPTS, **(opts or {}))
     exts = supported_exts(opts)
     base = Path(os.path.expanduser(spec["path"]))
-    label = check_label(spec.get("label") or base.name)
+    label = check_label(migrate_label(spec.get("label")) or base.name)
     seen = set()
     if not base.exists():
         return
@@ -894,9 +909,18 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
                dropped=[], never_index=len(never))
     targets = files
     if only:
-        want = str(Path(os.path.expanduser(only)).resolve())
+        only_path = Path(os.path.expanduser(only))
+        want_path = only_path.resolve()
+        want = str(want_path)
         targets = {k: v for k, v in files.items() if str(v[0].resolve()) == want}
         if not targets:
+            is_file = not want_path.is_dir()
+            if (any(str(Path(n).resolve()) == want for n in never)
+                    or never_index_hit(only_path.absolute().parts, private_re, is_file=is_file)
+                    or never_index_hit(want_path.parts, private_re, is_file=is_file)):
+                raise NeverIndexed("%s is skipped by the never-index rule (a folder or file name that "
+                                   "marks roster, grade, identity or instructor material), so it "
+                                   "is never indexed" % only)
             raise NotSelected("%s is not selected by any docs entry of this index" % only)
     todo = []
     for key, (p, label, rel) in targets.items():

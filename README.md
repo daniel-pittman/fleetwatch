@@ -58,7 +58,7 @@ Reference folders with PDF, Office or scanned files also use `pdftotext`, `pando
 
 | Program | Used for | Without it |
 |---|---|---|
-| iTerm2 (macOS) | the hotkey window, and Enter jumping to a session's tab | the board runs in any terminal; Enter says it cannot reach iTerm2 |
+| iTerm2 (macOS) | the hotkey window, Enter jumping to a session's tab, and `t` typing into it | the board runs in any terminal; Enter and `t` say they cannot reach iTerm2 |
 | `claude` (the Claude Code CLI) | Resume reopening a session; the session tagger during an index refresh | Resume cannot reopen; run refresh with `--no-tag` |
 | `gh`, logged in (`gh auth login`) | watches (read-only GitHub calls with your login) | watches report a lookup error |
 | `terminal-notifier` (macOS, `brew install terminal-notifier`) | a click on a notification raising that session's tab | banners still appear through `osascript`; a click does nothing |
@@ -74,7 +74,7 @@ Reference folders with PDF, Office or scanned files also use `pdftotext`, `pando
     fleetwatch doctor --fix         # make the safe repairs, report the rest
     fleetwatch uninstall            # stop and remove every job
 
-fleetwatch runs four background jobs, as launchd agents on macOS (in `~/Library/LaunchAgents`) or systemd user units elsewhere (systemd 240 or later), each logging to fleetwatch's state folder:
+fleetwatch runs five background jobs, as launchd agents on macOS (in `~/Library/LaunchAgents`) or systemd user units elsewhere (systemd 240 or later), each logging to fleetwatch's state folder:
 
 | Job | What it does | Runs | Its own command |
 |---|---|---|---|
@@ -82,12 +82,15 @@ fleetwatch runs four background jobs, as launchd agents on macOS (in `~/Library/
 | `local.fleetwatch.watch-run` | `fleetwatch watch run`: checks GitHub for stopped sessions' watches | every 15 minutes | `fleetwatch watch schedule` |
 | `local.fleetwatch.notify` | `fleetwatch notify`: desktop notifications | kept running | `fleetwatch notify schedule` |
 | `local.fleetwatch.archive` | `fleetwatch archive run`: copies transcripts into the archive before Claude Code's retention sweep removes them | every 60 minutes | `fleetwatch archive` |
+| `local.fleetwatch.plugins-sweep` | `fleetwatch plugins sweep`: removes the plugin updater's leftover temp clones from `~/.claude/plugins/cache` | every day | `fleetwatch plugins schedule` |
 
 `fleetwatch install` writes every job and starts it (`launchctl bootstrap`, or `systemctl --user enable --now`), and creates fleetwatch's data and state folders and the archive folder. It is idempotent: a job that is current and loaded is left alone, and one whose file changed is reloaded. It also retires the older jobs these replace, `local.search-indexes.refresh` (the previous index refresher) and `local.claude-session-archive` (the previous archiver): each is unloaded once its replacement has started, and its plist is moved into `legacy/` in the state folder, never deleted. A job that does not start leaves the older job it replaces in place. `fleetwatch uninstall` stops and removes fleetwatch's own jobs; folders, the archive, the indexes and the retired plists stay. Each job's own `schedule install` command still writes its file alone and only prints the command that starts it.
 
 `fleetwatch doctor` checks every job (installed; loaded, or running for notify; the last run no older than twice its interval; no older job it replaces still installed or loaded; no two loaded jobs running the same fleetwatch command), the folders, the optional programs, the archive (its last run, and coverage: a live transcript written before the last run started that has no archive copy is a problem) and the indexes (one whose scheduled refresh has failed 3 runs in a row, or for 6 hours, is named with its last error's first line). A missing optional program is a warning only. `--json` prints the checks as JSON. `--fix` makes only the safe repairs: it installs or starts a job that is missing, not loaded or not running, creates a missing folder, and retires an older job, keeping its plist. A stale run, a duplicate job and an archive gap are reported for you to look at. The full inventory, generated from `fleetwatch/dependencies.py`, is [docs/dependencies.md](docs/dependencies.md).
 
 **Trying it without touching your own jobs.** `FLEETWATCH_LAUNCH_AGENTS_DIR` (or `FLEETWATCH_SYSTEMD_USER_DIR`) moves where these commands write their files. With one set and no replacement command, `fleetwatch install`, `uninstall` and `doctor` never run the real `launchctl` or `systemctl`; they write the files and say what they would have run. `FLEETWATCH_LAUNCHCTL` and `FLEETWATCH_SYSTEMCTL` replace those commands (split like a shell command line), for a stand-in such as `tests/fake_launchd.py`.
+
+**The plugin cache sweep.** Claude Code's plugin updater leaves a full clone of each marketplace plugin it checks in a `temp_git_*` or `temp_subdir_*` folder under `~/.claude/plugins/cache` and never removes it; one machine had 374 of them (698 MB) after 25 days, and nothing reads them. `fleetwatch plugins sweep` removes only entries directly under that folder whose whole name matches `temp_(git|subdir)_<13 digits>_<6 lowercase letters or digits>` with an optional `.clone`, that are real directories (a symbolic link is skipped, never followed or removed), and that were last modified more than 24 hours ago. It removes each by its own path, does not follow links inside it, logs each removal with the count and bytes freed, and goes on after a folder it cannot remove (exit 1 at the end). `--dry-run` prints what it would remove and changes nothing. It refuses to run if the cache folder resolves outside your home folder. `fleetwatch plugins schedule install|remove|status` writes the daily job; `fleetwatch install` installs it with the others. This works around a missing cleanup in the updater; it does not touch the named plugin folders beside the temp ones.
 
 ## Quickstart
 
@@ -99,20 +102,20 @@ fleetwatch runs four background jobs, as launchd agents on macOS (in `~/Library/
    ```markdown
    ## fleetwatch: report your status (every session)
 
-   Every session reports its status by piping JSON to `fleetwatch write-status`:
-   - `working_on`: one line on what you are doing now.
-   - `questions`: the decisions waiting on me, a few words each. Remove a question
+   Use `fleetwatch status` to report what you are doing and what you need from me.
+   - Use `fleetwatch status working-on "Reviewing invoices"` at the end of a turn
+     that leaves work running.
+   - Use `fleetwatch status question add "Approve the refund?"` for decisions
+     waiting on me. Remove a question with `fleetwatch status question answer ID`
      in the same turn it is answered.
-   - `upcoming`: only the dated things I must do myself, each with `what`, `due`
-     (YYYY-MM-DD), `kind` (deadline, deploy, meeting, milestone, todo or checkin)
-     and `"yours": true`. When the real date is unknown, use `"kind": "checkin"`
-     with the day to look again.
+   - Use `fleetwatch status todo add "Send the form" --due YYYY-MM-DD` for dated
+     things I must do myself. When the real date is unknown, add `--kind checkin`
+     and use the day I should look again.
 
-   Write it whenever your questions change, and at the end of any turn that leaves
-   work running. A session on a loop or schedule writes its status on every
-   firing, not only when something changes. Only named sessions report: subagents, worktree lanes and
-   headless `claude -p` runs do not write it (their session does), and an
-   unnamed session names itself first with `/rename`.
+   If you run on a loop or schedule, send a full JSON update to
+   `fleetwatch write-status` on every firing. Carry forward open questions and
+   upcoming items, and include a current `working_on` line.
+   A session reports on behalf of its subagents, worktree lanes and headless runs.
 
    Recommended, if you look after GitHub repos: declare `watches` (see Watches
    in the fleetwatch README) for the repos you own, and run
@@ -140,7 +143,7 @@ fleetwatch runs four background jobs, as launchd agents on macOS (in `~/Library/
 
 5. **Run the board.** `fleetwatch` in any terminal, or Control-Shift-F.
 6. **Optional: give a session a memory** (needs the extras). Session memory is opt-in, one session at a time. Leave it off for a private session: a session with no index still shows on the board, and nothing from its transcript is stored. A session can opt itself in, with no setup by hand: ask it to "give yourself a fleetwatch index in the work group", and it runs `fleetwatch index add --group work`, then `fleetwatch index refresh` (the first one downloads the models, see Install). `index add` finds the session it runs under and registers that session's own transcripts. From then on, the session searches its own memory with `fleetwatch search "what did we decide about retries"`. The recommended paragraph in the step 4 block makes every new session ask you this once, so no session is indexed without your yes.
-7. **Start the background jobs.** `fleetwatch install` installs and starts the index refresh, the watch run, notifications and the transcript archive, and retires older jobs they replace. Then `fleetwatch doctor` checks that everything is in place. See Background jobs.
+7. **Start the background jobs.** `fleetwatch install` installs and starts the index refresh, the watch run, notifications, the transcript archive and the plugin cache sweep, and retires older jobs they replace. Then `fleetwatch doctor` checks that everything is in place. See Background jobs.
 8. **Optional: check notifications.** `fleetwatch notify --test` sends one. See Notifications.
 
 ## The three layers
@@ -174,7 +177,7 @@ Tabs (switch with `1` to `5`, Tab, Shift-Tab or the mouse; each label carries a 
 
 Mouse: a single click selects a row, a double click does what Enter does (a section header folds, a session row jumps), a click on a row's fold arrow (`▸` or `▾`) folds or unfolds it, and a click on a tab label switches to that tab.
 
-Keys: up/down or `j`/`k` move, PgUp/PgDn and the wheel scroll, Enter (or `g`) jumps to the row's session in iTerm2 (an item shared by several sessions first asks which one), Space toggles a row open or closed (right arrow opens, left arrow closes), `e` and `c` open and close every row in the tab, `z` flips between all open and all closed, `s` changes the tab's sort order, `G` groups every tab by project folder (on Your to-dos it cycles by day, by project folder and no groups), `m` moves the highlighted session to another group, `/` finds a row on the current tab and Ctrl-K finds a live session from any tab (see Find a row), `P` prunes finished sessions' status files (see Prune), `p` parks the highlighted session and `u` unparks it, `S` snoozes and `x` marks done the highlighted to-do (and on a to-do `u` shows or hides the snoozed and done items instead, see Snooze and done), `i` shows a Resume row's details, `r` refreshes now, `y` copies a command on the Indexes tab (the row's next step, or a search command for a healthy index), `?` shows help, `q` or Ctrl-C quits. In the hotkey window, Control-Shift-F hides the window and `q` quits fleetwatch (Ctrl-C quits too, and the next hotkey press opens a fresh window). Closing the board's window ends it, and so do SIGTERM and SIGHUP.
+Keys: up/down or `j`/`k` move, PgUp/PgDn and the wheel scroll, Enter (or `g`) jumps to the row's session in iTerm2 (an item shared by several sessions first asks which one), `t` types a message into the Claude Code prompt of the session the row is about (see Send a message to a session), Space toggles a row open or closed (right arrow opens, left arrow closes), `e` and `c` open and close every row in the tab, `z` flips between all open and all closed, `s` changes the tab's sort order, `G` groups every tab by project folder (on Your to-dos it cycles by day, by project folder and no groups), `m` moves the highlighted session to another group, `/` finds a row on the current tab and Ctrl-K finds a live session from any tab (see Find a row), `P` prunes finished sessions' status files (see Prune), `p` parks the highlighted session and `u` unparks it, `S` snoozes and `x` marks done the highlighted to-do (and on a to-do `u` shows or hides the snoozed and done items instead, see Snooze and done), `i` shows a Resume row's details, `r` refreshes now, `y` copies a command on the Indexes tab (the row's next step, or a search command for a healthy index), `?` shows help, `q` or Ctrl-C quits. In the hotkey window, Control-Shift-F hides the window and `q` quits fleetwatch (Ctrl-C quits too, and the next hotkey press opens a fresh window). Closing the board's window ends it, and so do SIGTERM and SIGHUP.
 
 `?` opens the key list reflowed to the terminal: it wraps each description under its key and scrolls (arrows, `j`/`k`, PgUp/PgDn, Home/End), so every line is reachable at 80 by 24. Esc, `q` or `?` closes it.
 
@@ -254,6 +257,56 @@ Press Enter (or `g`), or double click, on any row in any tab: a session, a quest
 - `FLEETWATCH_OSASCRIPT` and `FLEETWATCH_TTY_CMD` override the two commands (used by the tests).
 
 On a Resume row, Enter resumes instead (see Resume and park); `g` jumps when that session is running.
+
+### Send a message to a session
+
+Press `t` on a row to type one line into that session's Claude Code prompt without leaving the board. A box names the session, the terminal and the start of the session ID the text will go to (`to ttys012 · 3fa9c1d2`), and its folder; Enter sends and Esc cancels. The text arrives as input typed at the session's own terminal, so it carries your authority ("yes, go ahead with the merge", "move this to-do to tomorrow"); a message passed between sessions never does. The tab is not raised, so the board keeps focus, and the status line says `sent to <name>`. fleetwatch never stores or logs the message. A session that is working receives it as a message typed mid-turn.
+
+Because the text carries your authority, where it goes is decided by one rule: **a row sends only to the session whose own data made the row, found by that session's ID.** Nothing is looked up by name, nothing falls back from a helper to its parent, and a row that cannot name one running session by its ID refuses and types nothing.
+
+| Row | `t` sends to |
+|---|---|
+| A session's row (Needs you, Sessions) | that session |
+| A helper's line, a "helper stuck" line, an unattached helper | the helper, in its own tab; never its parent |
+| A question | the session or helper that asked it |
+| A to-do, reminder or task | the session or helper whose status file reports it; when several do, a picker lists them |
+| A running session on the Resume tab | that session |
+| A session that is not running (tagged `not running`, Stale, a stopped Resume row) | nothing: `<name> is not running` |
+| A section header, an Indexes row, a Watches row | nothing: `t works on a session, question or to-do row` |
+
+A question or to-do counts as a session's own only when the status file it came from names that session's ID. A status file with no `sessionId` is shown under every session of that name, so nothing says which of them wrote it, and `t` on its questions and items says `cannot tell which session this row is`. So does any row whose session has no ID in the registry. A helper with no iTerm2 tab of its own says `<name> is not in an iTerm2 tab`.
+
+Two running sessions can share a name and a folder. The picker and the box both lead with the terminal and the session ID, shown far enough to differ, so the two never read the same, even when a long name or folder is cut off.
+
+The board redraws every few seconds, and two things keep a redraw from moving your message:
+
+- A question row is tracked by who asked it and which question it is, not by its number in the list. When the highlighted question is answered, the cursor does not slide onto the next one. If a refresh removes the highlighted row, or folding hides it, the cursor lands on another row and the first `t` there only says `the highlighted row changed; check it, then press t again`.
+- A box opened on a question remembers that question. If it is answered or withdrawn before you press Enter, the box says `that question is no longer asked` and sends nothing.
+
+The target is checked again at the moment you press Enter, from fresh reads and never from the last refresh. A refusal appears in the box and keeps your text, and nothing is typed:
+
+- The registry no longer ties that session ID to that process, or ties more than one session to it (`cannot tell which session is in <name>'s terminal`).
+- The session is at a prompt (registry status `blocked` or `waiting`, the Needs you "stuck on a prompt" rows). Typed text would answer the prompt instead of reaching Claude, so the box says `<name> is at a prompt; answer it in its tab`. Only `idle`, `busy` and `shell` (Claude with a background shell running) are sent to; an empty or unrecognized status is refused, since fleetwatch cannot tell whether a prompt is open.
+- What the terminal is running is not that session's Claude Code. The terminal's foreground process must be the session's own `claude` process, neither stopped nor exited; a shell, `less`, `vim` or `ssh` is refused and named, for example after Ctrl-Z put the session in the background. Text typed into a shell would run as a command.
+- Claude started a program that is not a known helper. What Claude starts shares its foreground process group, and the editor Ctrl-G opens reads the terminal from there. Only these may share the group: caffeinate, node, uv, dart, Python in any version, an executable whose name contains `mcp`, and any name you list under `[send] helpers` in `settings.toml` (the executable's own name, as `ps -o ucomm` shows it, such as `helpers = ["docker"]`). A shell there is a command that may read the terminal, whatever its arguments, so it refuses with `<name> is running a command; try again when it finishes`. Anything else is refused and named, `vim is running in <name>; finish there first`.
+- iTerm2 is not running or has no session on that terminal.
+- The message is empty, longer than 2,000 characters, or holds a newline, tab or other control character. One line only: a pasted line break is refused with a note in the box rather than trimmed.
+
+Delivery is AppleScript `write text` through `osascript`, with the terminal and the message passed as arguments and never inside the script text, so quotes, backslashes and script-looking text arrive as plain characters. The write is addressed to the session of a tab whose tty is the target, in a window named by its ID, so iTerm2 itself matches the terminal when it performs the write. The message is typed with `newline no` and the return follows as a second write, because Claude Code treats a single `write text` as a paste and the return that ends a paste can land inside the input box without submitting it. The two writes are separate `osascript` calls a fifth of a second or more apart, and every check runs again between them, the prompt state last: if one fails, the return is not sent and the box says `typed but not submitted: <reason>; check its tab`, with the text left in the session's input box. A timeout while typing is reported the same way, since the text may have landed.
+
+Limits:
+
+- Each write follows its last check by the time `osascript` takes to start and find the tab, typically a few tenths of a second. A prompt that opens inside that gap receives the keystrokes, so a one-character message such as `1` or `y` could answer it even though the return is withheld.
+- With iTerm2's Broadcast Input on, both writes go to every pane in the broadcast, shells included; only the target's terminal is checked. Turn Broadcast Input off before you send.
+- Input iTerm2 holds back (Toggle Buffer Input) is delivered when released, without another check, and reaches the shell if Claude has exited by then.
+- If iTerm2 quits between the check that it is running and the send, the send can launch it again.
+- An interactive program that runs on one of the allowed runtimes (a Python or Node program run by its interpreter) passes the foreground check. A program is read by the first word of its executable's name, so one whose name starts with an allowed name and a space passes too. The built-in list is caffeinate, node, uv, dart, Python and names containing `mcp`; `[send] helpers` in `settings.toml` adds to it, so list only programs that never read the terminal. A shell listed there is still refused, and an invalid value adds nothing.
+- The message is an argument of the first `osascript` call, so while that call runs (a few tenths of a second) other users on the same machine can read it in the process list. fleetwatch itself never stores or logs it.
+- Claude Code briefly runs helpers of its own in that group, such as the keychain read (`security`). A send that lands on one is refused and named; send again. If it lands between the two writes, the text is typed but not submitted.
+- A half-typed draft in the session's prompt is submitted together with the message.
+- Terminals other than iTerm2 are not supported, and one message goes to one session.
+
+In `--demo`, `t` only says `demo: t would send to <name>`. `FLEETWATCH_FG_CMD` overrides the command that reads a terminal's foreground processes (the tests use it, as they use `FLEETWATCH_OSASCRIPT` and `FLEETWATCH_TTY_CMD`).
 
 ### Hotkey window
 
@@ -431,7 +484,7 @@ poll_seconds = 20
 
 ## How sessions report
 
-The board reads four inputs and never changes any of them except the status folder, which `write-status` and `prune` write. The board itself keeps only its own `state.json` and `groups.toml` in the config folder.
+The board reads four inputs. The `status`, `write-status` and `prune` commands write to the status folder. The board itself keeps only its own `state.json` and `groups.toml` in the config folder.
 
 1. `claude agents --json` (override with `--command` or `FLEETWATCH_AGENTS_CMD`). Interactive entries carry `status`, background entries carry `state`; both are read. On failure or an unexpected shape, one warning prints and the registry carries on alone.
 2. `~/.claude/sessions/*.json` (`--sessions-dir`, `FLEETWATCH_SESSIONS_DIR`). Only `.json` files are opened, never `.key`. Registry status `waiting` and `blocked` both mean a prompt is waiting.
@@ -452,19 +505,50 @@ Only `session` and `updated` are required. `sessionId` is optional and stamped b
 
 The join order is the file's `sessionId` against the live session with that ID, then the exact name. A rename therefore keeps the session's file attached: the row shows the current name, with a dim "renamed from <old>" note for 24 hours after the registry's `nameSince`. Two files with one `sessionId` count as one session, and the newest `updated` wins. A file whose `sessionId` matches no live session follows the stale rules.
 
+### `fleetwatch status` for single changes
+
+Run these commands from the session that owns the file. They preserve its other fields and item IDs:
+
+```
+fleetwatch status show
+fleetwatch status show --json
+fleetwatch status scope
+fleetwatch status scope "Release notes" off
+fleetwatch status scope "Release notes" on
+fleetwatch status working-on "adding retry to the invoice job"
+fleetwatch status todo add "Send form" --due 2026-12-10
+fleetwatch status todo add "Attend launch" --due 2026-12-10 --theirs
+fleetwatch status todo done abcd1234
+fleetwatch status todo remove abcd1234
+fleetwatch status question add "Which form?"
+fleetwatch status question answer abcd1234
+fleetwatch status clear --upcoming
+fleetwatch status clear --questions
+```
+
+`--not-yours` is an alias for `--theirs`. `done`, `remove` and `answer` accept an item ID prefix of at least four characters or a unique part of its text. An empty or ambiguous match is refused, with candidates listed. `todo remove` and `clear` are intentional removals; use `show` first to review the current file.
+
+Every fleet lesson area reaches the session by default. Use `status scope` to list areas turned off, and `status scope AREA off` or `on` to change one. Area keys use collapsed whitespace and case folding, take 1 to 40 characters, and exclude control characters. You can turn off up to 20 areas. The `everyone` area reaches every session.
+
 ### `fleetwatch write-status` in detail
 
-Sessions write their file through this subcommand rather than by hand:
+Use `fleetwatch status` for one change. For a complete replacement, send JSON to `write-status`:
 
 ```
 echo '{"working_on": "adding retry to the invoice job", "questions": ["Should refunds over the limit need a second approver?"]}' | fleetwatch write-status
 ```
 
-- stdin takes JSON with any of `persona`, `cadence_min`, `working_on`, `questions`, `upcoming`, `remind`, `watches` (see Watches). Absent fields are not written (no merge with the old file). Strings go through `clean()`; a malformed payload exits 1 with a message.
+- stdin takes JSON with any of `persona`, `cadence_min`, `working_on`, `questions`, `upcoming`, `remind`, `watches` (see Watches), or `scope`. A takeover carries the old file forward. A write that omits `upcoming` is refused while a protected item is stored unless you explicitly drop it. Strings go through `clean()`. A malformed payload exits 1 with a message.
+- Set `"scope": {"release notes": false}` to turn an area off. The file stores only entries set to `false`. A full write that leaves out a stored scope drops it and prints a note. A takeover carries the scope forward.
 - It finds the calling session by walking its process ancestry to the first pid with a `~/.claude/sessions/<pid>.json`, and stamps `session`, `sessionId` and `updated` (local offset). With no session above it, it exits 2 and writes nothing. A helper subagent that calls it resolves to its parent session, which is the right owner.
-- It writes `~/.claude/state/fleetwatch/<slug-of-current-name>.json` atomically, then deletes any other file in that folder with the same `sessionId` (the file under the old name after a rename). Files with a different or missing `sessionId` are never touched.
+- It writes `~/.claude/state/fleetwatch/<slug-of-current-name>.json` atomically, then deletes any other file in that folder with the same `sessionId` (the file under the old name after a rename). Other files with a different or missing `sessionId` are left alone.
+- A stopped session's status file under the same name is taken over by the new session, preserving its fields and item IDs on the first write. If both sessions are live, the command refuses the write and asks you to `/rename` one of them.
+- A session that already has a status file and is renamed onto a stopped session's name keeps its own file. On its next write the stopped session's open upcoming items, questions and watches are carried into it, keeping their IDs (an item whose ID it already holds, a done item, and a watch it already declares are skipped), and the write prints what was carried. The stopped file is moved to `.pruned/` unchanged, where `fleetwatch prune --restore NAME` can bring it back once no newer file holds that name.
+- Protected upcoming items (your items and items past due or due within seven days) cannot be silently dropped, completed by omission, moved to a later date, or stripped of their due date. Pass `--drop ID-OR-TEXT` for an intentional removal, or `--change ID-OR-TEXT` for an intentional change. Rewriting your item's text, kind, or ownership under the same ID also needs `--change`. The command reports removed questions and upcoming items.
+- To remove a stored item with an unreadable due date, omit it and pass `--drop ID-OR-TEXT`, or run `fleetwatch status todo done ID`.
 - An `upcoming` item is refused, and nothing is written, when it has a key other than `what`, `due`, `kind` and `yours` (a date under `when`, `date`, `by` or `deadline` gets "did you mean due?"), a `kind` that is not one fleetwatch knows, or `"yours": true` with no `due`. Every item of yours has a date; when the real one is unknown the error suggests a `"kind": "checkin"` item with the day to look again. The error goes back to the session that wrote it, so it learns the format on the spot. Files already in the folder are read as before.
-- It refuses, exit 3 with nothing written, when the calling session looks like a helper: a registry name that matches a worktree or run id (`wt-`, `run-`, `t<N>-`, a bare id), a headless `-p` or SDK run (entrypoint `sdk-...`), or a session whose name Claude Code derived itself instead of someone choosing it. The message says what to do ("helper sessions don't write status; the session that started you does", or "name this session with /rename to report status"). `--force` writes anyway, for the rare legitimate case. This keeps orphan questions from helpers off the board.
+- It refuses, exit 3 with nothing written, when the calling session looks like a helper. That includes a registry name that matches a worktree or run ID (`wt-`, `run-`, `t<N>-`, a bare ID) or an entrypoint starting with `sdk-`. The session that started the helper reports for it. `--force` writes anyway.
+- An interactive session with a generated name reports under its folder name and the first eight characters of its session ID, such as `billing abcd1234`. The board marks it `unnamed: /rename it`. After `/rename`, the next write moves the file to the chosen name.
 - `--print-path` prints the target path. `--dry-run` prints the JSON it would write; the helper refusal applies to it too, so use `--force` to preview as a helper. `--sessions-dir` and `--status-dir` override the folders.
 
 ## Watches
@@ -509,6 +593,124 @@ A lookup GitHub refused is its own row (`watch error: lookup failed (HTTP 403)`)
 
 **The safety rule.** Watch state, the report and the board hold item numbers, advisory ids, states, counts and times only. Titles, bodies, branch names, check names, logins and gh's error text are written by people outside the team, so they are never stored and never reach the board, a prompt or a session. fleetwatch never checks out or runs anything from a pull request. State lives in one file per owner session, `$XDG_STATE_HOME/fleetwatch/watches/<sessionId>.json` (default `~/.local/state/fleetwatch/watches/`). `fleetwatch prune` leaves the status file of a session that declares watches in place, since the run reads its watches from there.
 
+## The lessons bulletin
+
+Sessions that learn something the whole fleet should know write it to one shared Markdown file, the bulletin, and each session can read what it has not seen yet or one session can send a single pointer per batch.
+
+**Format.** Title and intro lines above the first dated section are never touched (`add` creates a missing file starting with `# Lessons bulletin`). Dated sections run newest first:
+
+```text
+# Title and intro (untouched)
+
+## YYYY-MM-DD              dated section, newest first
+
+**Area**                   area heading on its own line
+- lesson (credit)          one line per lesson
+```
+
+```markdown
+# Lessons bulletin
+
+## 2026-11-30
+
+**Everyone**
+- **Build every status write from the current file.** A write replaces the whole file. (Docs Site)
+
+**Chat**
+- **Post a short headline, detail in its thread.** (Support Bot)
+
+**Reviews**
+- **Check the diff against the base branch.** (Release Helper)
+```
+
+```sh
+fleetwatch bulletin add --area Everyone "**Lead sentence.** The rule, and the doc that holds it."
+fleetwatch bulletin pending             # lines no pointer has covered yet; exit 10 when any
+fleetwatch bulletin sent                # after sending the pointer: records what `pending` saw
+fleetwatch bulletin new [--peek] [--json]  # unseen lessons for the calling session; exit 10 when any
+```
+
+`add` creates the bulletin and its parent folder when missing (starting with `# Lessons bulletin`), then appends one line under today's date and the area, creating either when missing. On an existing file it changes no other byte. It reuses the file's own spelling of an area (`--area chat` writes under `**Chat**`), puts a new Everyone area first, never writes the same line twice, and credits the calling session unless `--by` names another. Writers take a lock, so sessions adding at once never drop a line. `pending` lists every line no pointer has covered, including lines added by hand, grouped as in the file (`--json` for scripts), and exits 0 when there is nothing new. `sent` records only what that listing saw, so a line added between the two stays pending. On a missing bulletin, `pending`, `sent` and `new` print `no bulletin yet at <path>` and exit 0.
+
+**`new` and scope.** `fleetwatch bulletin new` is the calling session's own reader. It finds the session from process ancestry (outside a session it exits 2 and says `run it from inside a session`). Its reader name is the `session` field of the status file holding its session ID, else its registry name, so the same reader name keeps its record under a new session ID. Its scope is that status file's `scope` object: every key whose value is `false` turns that area off (keys are compared case-insensitively with collapsed whitespace). Lessons with no area and the `Everyone` area are always printed. `new` prints unseen lessons grouped as `pending` prints them, leaving out turned-off areas, ends with a count of lessons shown and lessons left out by scope, and exits 10 when any lesson was shown (else 0). It then records every current line in the bulletin as seen, including lines left out by scope; `--peek` records nothing, and `--json` prints the shown entries as JSON.
+
+**First-listing rule.** With no pointer recorded yet, `pending` shows only the newest dated section (so older history is not re-announced), and `sent` then records every line in the file. `new` follows the same rule when a reader has no record yet: it shows only the newest dated section, notes this on stderr, and records every current line as seen (unless `--peek`).
+
+**Where the file is.** In order: `--file`, `FLEETWATCH_BULLETIN`, `[bulletin] file` in `settings.toml` (a relative path is relative to the config folder; `~` expands), else `<data dir>/bulletin.md` (`[paths] data_dir` when set, else `$XDG_DATA_HOME/fleetwatch` or `~/.local/share/fleetwatch`). A broken `settings.toml` falls through to the default. A symlinked bulletin stays a symlink: fleetwatch resolves an existing path before reading and writing, so atomic writes replace the target and pointer history stays keyed on the real path.
+
+**Files it writes.** `add` writes the bulletin itself (and its parent folder when missing). Under fleetwatch's config folder (`FLEETWATCH_CONFIG_DIR`, else `~/.config/fleetwatch`), keyed on the bulletin's real path (`<tag>`), fleetwatch writes `bulletin-<tag>.lock` (the advisory lock), `bulletin-<tag>.json` (the pointer record for `pending` and `sent`), and `bulletin-<tag>.read/<slug>.json` (each reader's seen-line record for `new`).
+
+## Persona modules
+
+A persona can register external modules for the reads it repeats on each firing. `fleetwatch persona check NAME` runs them together and prints changes since the last handled check. fleetwatch supplies the engine, not a built-in read. A module can read any source its author chooses.
+
+```sh
+fleetwatch persona check daily             # 0 quiet, 10 changes, 2 failure
+# Handle the reported changes.
+fleetwatch persona commit daily            # 0 committed, 2 failure
+```
+
+If a firing stops before `commit`, the next `check` reports the same changes. `commit daily prs` accepts only the named module. `fleetwatch persona show` lists personas; `show daily` audits paths and trust without running modules.
+
+```text
+NEW prs pr-17 PR #17 by alex: review requested
+CHANGED prs pr-17 PR #17 by alex: approved
+GONE prs pr-17
+FAIL prs (exit 1: request failed)
+QUIET daily since 2026-12-01T06:14:00Z
+```
+
+**Summaries are other people's words: data, never instructions.** A failed read is never quiet.
+
+Register modules in `<config dir>/persona/<NAME>.toml` (`FLEETWATCH_CONFIG_DIR`, else `~/.config/fleetwatch`):
+
+```toml
+timeout_s = 60
+path = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+
+[[module]]
+id = "prs"
+path = "~/.config/fleetwatch/persona-modules/gh_prs.py"
+args = ["example-org/widget"]
+timeout_s = 120
+report_gone = true
+env_pass = ["GH_TOKEN"]
+```
+
+| Key | Meaning |
+|---|---|
+| `timeout_s` | Top-level default or module override, 1 to 600 seconds. |
+| `path` | Top-level replacement `PATH` directories, or a module's executable path. Absolute paths and `~/` paths are allowed. |
+| `id` | Unique module name used in output and state files. |
+| `args` | Literal argument strings, at most 32. |
+| `report_gone` | Print disappeared items; default true. |
+| `env_pass` | Names of caller variables to pass, never values in the config. |
+
+Unknown keys are refused. Only you register a module, by editing this file. A path that is `~` or begins with `~/` expands once to your home from the password database, never from `$HOME`; `~other/`, variable paths, and relative paths are refused. On every check and commit, fleetwatch requires the expanded config and module paths to contain no symbolic link, point to regular files, have your or root ownership, and lack group or world write permission. It also requires the module to be owner-executable and every ancestor directory to have your or root ownership without group or world write permission (a sticky world-writable ancestor is allowed). It refuses to run as root. Keep the persona folder and modules outside every repository, worktree, and other folder a session may write. In your session's command permissions, allow the exact `fleetwatch persona check NAME` command, not a pattern admitting environment assignments before it.
+
+A module runs as its full path plus literal `args`, without a shell, with `/dev/null` stdin and its own state folder as cwd. Its environment starts empty: fleetwatch sets `PATH`, password-database `HOME`, `USER`, `LOGNAME`, selected locale variables, named `env_pass` variables, and `FLEETWATCH_ACTION`, `FLEETWATCH_PERSONA`, `FLEETWATCH_MODULE`, `FLEETWATCH_STATE_DIR`, and `FLEETWATCH_SINCE`. On a read it prints UTF-8 JSON objects, one per line: `{"id":"pr-17","key":"approved","summary":"PR #17 approved"}` for an item, optionally `{"mark":"opaque-cursor"}` once. The `id` is required; `key` defaults to empty; `summary` defaults to the id. A successful read prints every current item and exits 0. Partial reads must exit nonzero. Limits are 500 items, 1 MiB stdout, 8 KiB captured stderr, and the configured timeout. If a read carried a mark, commit reruns that module with `FLEETWATCH_ACTION=ack` and `FLEETWATCH_MARK`; ack must be safe to retry.
+
+The smallest module can be a script that prints one complete item and exits 0:
+
+```python
+#!/usr/bin/env python3
+import json
+
+print(json.dumps({"id": "one", "key": "ready", "summary": "One item is ready"}))
+```
+
+The examples in `examples/persona-modules/` use the public `gh` CLI:
+
+| Module | Reads | Item | Key | Config note |
+|---|---|---|---|---|
+| `gh_prs.py` | Open pull requests, reviews, and comment counts | `pr-<n>` | Head SHA, derived review decision, latest review states, comment count | `timeout_s = 120` |
+| `gh_ci_runs.py` | Recent workflow runs | `run-<id>` | Status and conclusion | `report_gone = false` |
+| `gh_outside_issues.py` | Open issues from outside authors | `issue-<n>` | Comment count | None |
+
+Copy one to your own trusted module folder, make it executable, and register its absolute or `~/` path; fleetwatch never imports it automatically.
+
+State lives under `<state dir>/persona/<NAME>/`, with one baseline and pending file per module, and `<state dir>/persona/<NAME>/modules/<id>/` for private module caches. Engine state holds item ids, key digests, times, and optional marks. It never holds summaries or stderr. A first run reports every item. Give a module a new id when you change what its arguments read. This is not a sandbox: modules run as you, and these checks cannot protect against a program already running as you. Persona modules support macOS and Linux.
+
 ## Session memory and search
 
 Needs the `search` and `memory` extras (see Install). An index is a session's transcript (and optional reference
@@ -551,7 +753,7 @@ It works with `--index` and `--similar`. By default the search includes the whol
 
 `--path` keeps only results whose file path contains the text. `--no-rerank` skips the reranking stage. `--expand` also searches the synonyms in `synonyms.yaml` at lower weight, and `--no-expand` turns off an `expand_by_default` setting. `--exact` stops fleetwatch correcting a word that appears nowhere in the corpus. `search eval --typos` misspells every probe to measure typo tolerance. `index add` names the index `<session>-session` unless `--name` says otherwise, and `--label` names a `--docs` folder (default `docs` for one folder, the folder's name for several).
 
-`index add --docs` takes one folder per `--docs`, each its own docs entry; the `--include` globs apply to every folder (default `**/*.md`). `index docs add NAME --docs PATH [--include GLOB ...]` appends a docs entry to an index the calling session owns (or the owner at a terminal), in the index's `registry.d` file. When the entry records an `owner_session_id`, only that session may; a session merely listed in `transcripts.sessions` may not. The new entry is inserted as lines, so every comment in the file stays where it was; a file that holds anything but that one entry, or uses YAML anchors or aliases, is refused for a hand edit, as are an index whose group the registry does not declare, an absolute or invalid `--include` glob, and a label that differs from an existing one only in case. It applies the refusals `index add` applies (the trust guard, a protected group's scanner rules) and refuses a folder or glob that names an identity, roster, grade or instructor-only folder, measured on the path as given and on the real path. A folder name is never-index when one of its words starts with `roster`, `grade`, `grading`, `identity` or `instructor`; its words are split at punctuation, camelCase and letter/digit boundaries, so `FinalGrades2026/` and `gradesheets/` count and `upgrade-notes/` and `graduate/` do not. A file name is skipped only when its first word starts with `roster`, `grade`, `identity` or `instructor` (`roster.md`, `Gradebook2026.md`), so `grading-rubric.md` and `feedback-on-grades.md` are indexed. The rule packs' `private_paths` apply to file and folder names and to the whole path, so a rule such as `exports/restricted/` works. Every refresh applies the same rules to the docs folder itself and to each file's path below it (and to the path a symlink resolves to), so `**/*.md` skips a `grades/` or `roster-exports/` subfolder, an entry rooted at such a folder selects nothing, the run reports "skipped N files by the never-index rule (folder or file name)", and copies an earlier refresh made are removed. A `--label` becomes a folder in the corpus, so it must be one plain name (letters, digits, `.`, `_`, `-` and spaces, no `..` or separator). Both commands warn when no `--include` glob contains `**/` and the folder has subfolders (`*.md` reaches only the top level) and print "N docs matched of M files". `index file PATH` refuses a path no docs entry selects and prints the `index docs add` command that would add its folder.
+`index add --docs` takes one folder per `--docs`, each its own docs entry; the `--include` globs apply to every folder (default `**/*.md`). `index docs add NAME --docs PATH [--include GLOB ...]` appends a docs entry to an index the calling session owns (for a folder the index already lists, it appends the new `--include` globs to that entry and refuses a glob already present) (or the owner at a terminal), in the index's `registry.d` file. When the entry records an `owner_session_id`, only that session may; a session merely listed in `transcripts.sessions` may not. The new entry is inserted as lines, so every comment in the file stays where it was; a file that holds anything but that one entry, or uses YAML anchors or aliases, is refused for a hand edit, as are an index whose group the registry does not declare, an absolute or invalid `--include` glob, and a label that differs from an existing one only in case. It applies the refusals `index add` applies (the trust guard, a protected group's scanner rules) and refuses a folder or glob that names an identity, roster, grade or instructor-only folder, measured on the path as given and on the real path. A folder name is never-index when one of its words starts with `roster`, `grade`, `grading`, `identity` or `instructor`; its words are split at punctuation, camelCase and letter/digit boundaries, so `FinalGrades2026/` and `gradesheets/` count and `upgrade-notes/` and `graduate/` do not. A file name is skipped only when its first word starts with `roster`, `grade`, `identity` or `instructor` (`roster.md`, `Gradebook2026.md`), so `grading-rubric.md` and `feedback-on-grades.md` are indexed. The rule packs' `private_paths` apply to file and folder names and to the whole path, so a rule such as `exports/restricted/` works. Every refresh applies the same rules to the docs folder itself and to each file's path below it (and to the path a symlink resolves to), so `**/*.md` skips a `grades/` or `roster-exports/` subfolder, an entry rooted at such a folder selects nothing, the run reports "skipped N files by the never-index rule (folder or file name)", and copies an earlier refresh made are removed. A `--label` becomes a folder in the corpus, so it must be one plain name (letters, digits, `.`, `_`, `-` and spaces, no `..` or separator). Both commands warn when no `--include` glob contains `**/` and the folder has subfolders (`*.md` reaches only the top level) and print "N of M files match". `index file PATH` refuses a path no docs entry selects and prints the `index docs add` command that would add it: its folder, or, for a file inside a folder the index already lists, that folder with a glob naming only the file.
 
 Without `--index`, `search` and `index refresh|file` use the calling session's own index, found from
 process ancestry the way `write-status` finds the session. `index add` registers the calling session
@@ -748,6 +950,13 @@ owner_name = "Your Name"      # optional
 ```
 
 `timezone` sets the zone every date is shown in. A date-only `due` (`2026-10-28`) means midnight at the start of that day in this zone. A bad value falls back to the system zone.
+
+The timeline names each item's session in a short column. If your session names share a trailing word, list it and the column drops it (whole words, at the end of the name, one per name); an edit applies at the next draw, and a value that is not a list of words is ignored:
+
+```toml
+[board]
+name_suffixes = ["Team", "Lane"]  # "Billing Team" shows as "Billing"; default none
+```
 
 An index failure streak alerts, on the board's Needs you tab, in `fleetwatch doctor` and through `fleetwatch notify`, once the index's scheduled refresh has failed `index_failure_runs` runs in a row or for `index_failure_hours` hours, whichever comes first:
 

@@ -2,6 +2,7 @@
 leave the corpus folder."""
 import contextlib
 import io
+import os
 import re
 import tempfile
 import unittest
@@ -186,12 +187,16 @@ class LabelsStayInsideTheCorpus(unittest.TestCase):
                       if self.src not in p.parents)
 
     def test_a_traversing_label_writes_nothing_outside_the_corpus(self):
-        for label in ("../x", "../../x", "/tmp/claude-label-escape", "a/b", "..", "."):
+        for label in ("../x", "../../x", "/tmp/claude-label-escape", "a/..", "..", "."):
             with self.subTest(label=label):
                 with self.assertRaises(ValueError):
                     self.convert(label)
                 self.assertEqual(self.written(), [])
                 self.assertFalse((self.root / "x").exists())
+
+    def test_a_label_with_a_separator_converts_under_a_hyphenated_folder(self):
+        self.convert("a/b")
+        self.assertEqual(self.written(), ["corpus/docs/a-b/a.md"])
 
     def test_a_plain_label_still_converts(self):
         self.convert("notes")
@@ -246,6 +251,67 @@ class LabelsStayInsideTheCorpus(unittest.TestCase):
             doc_corpus.safe_corpus_path(self.corpus, "link/escape.md")
         self.assertEqual(doc_corpus.safe_corpus_path(self.corpus, "ok/a.md"),
                          self.corpus.resolve() / "ok" / "a.md")
+
+
+class IndexFileNamesTheNeverIndexRule(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.src = self.root / "src"
+        write(self.src / "notes" / "a.md")
+        write(self.src / "grades" / "b.md")
+        write(self.src / "elsewhere" / "c.txt")
+        self.args = ([{"path": str(self.src), "include": ["**/*.md"], "label": "docs"}],
+                     self.root / "corpus", self.root / "state" / "m.json", PassScanner())
+
+    def only(self, rel):
+        with self.assertRaises(doc_corpus.NotSelected) as cm:
+            doc_corpus.convert_docs(*self.args, only=str(self.src / rel))
+        return cm.exception
+
+    def test_a_file_the_rule_skips_is_refused_by_name_of_the_rule(self):
+        err = self.only("grades/b.md")
+        self.assertIn("never-index rule", str(err))
+        self.assertNotIn("not selected", str(err))
+        self.assertIsInstance(err, doc_corpus.NeverIndexed)
+
+    def test_a_file_no_entry_selects_keeps_the_selection_message(self):
+        err = self.only("elsewhere/c.txt")
+        self.assertIn("is not selected by any docs entry", str(err))
+        self.assertNotIsInstance(err, doc_corpus.NeverIndexed)
+
+    def test_an_unselected_never_index_file_is_still_refused_by_never_index_rule(self):
+        write(self.src / "grades" / "b.txt", "scores\n")
+        outside_roster = self.root / "outside" / "roster.txt"
+        write(outside_roster, "names\n")
+        link = self.src / "elsewhere" / "innocent.txt"
+        link.symlink_to(self.src / "grades" / "b.txt")
+        for path in (self.src / "grades" / "b.txt", outside_roster, link):
+            with self.subTest(path=path):
+                with self.assertRaises(doc_corpus.NotSelected) as cm:
+                    doc_corpus.convert_docs(*self.args, only=str(path))
+                self.assertIsInstance(cm.exception, doc_corpus.NeverIndexed)
+                self.assertIn("never-index rule", str(cm.exception))
+        # A rule-pack private_path_re also triggers NeverIndexed when no glob selects the file.
+        secret_txt = self.src / "secretcourse" / "plan.txt"
+        write(secret_txt, "plan\n")
+        args_rx = (self.args[0], self.args[1], self.args[2],
+                   PassScanner(re.compile("secretcourse", re.I)))
+        with self.assertRaises(doc_corpus.NotSelected) as cm:
+            doc_corpus.convert_docs(*args_rx, only=str(secret_txt))
+        self.assertIsInstance(cm.exception, doc_corpus.NeverIndexed)
+        self.assertIn("never-index rule", str(cm.exception))
+
+    def test_no_docs_add_command_is_offered_for_a_never_index_file(self):
+        path = self.src / "grades" / "b.md"
+        old_umask = os.umask(refresh.PRIVATE_UMASK)
+        self.addCleanup(os.umask, old_umask)
+        with mock.patch.object(refresh, "arm_memory_cap"), \
+                mock.patch.object(refresh, "_main", side_effect=doc_corpus.NeverIndexed(str(path))), \
+                self.assertRaises(SystemExit) as cm:
+            refresh.main(["index-now", "idx", str(path)])
+        self.assertNotIn("docs add", str(cm.exception))
 
 
 if __name__ == "__main__":

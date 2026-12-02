@@ -102,9 +102,17 @@ class EnterTests(Env):
                 # Needs you: the session row, its own question, a helper's question, a stuck-helper line
                 needs = app.lists[0]
                 self.assertEqual(await self.enter_on(app, pilot, 0, rowkeys.needs("s1")), [TTY])
-                self.assertEqual(await self.enter_on(app, pilot, 0, rowkeys.needs("s1", "q", "1")), [TTY])
-                # question 2 belongs to helper wt-helper-1, which has its own iTerm tab
-                self.assertEqual(await self.enter_on(app, pilot, 0, rowkeys.needs("s1", "q", "2")), [HELPER_TTY])
+                # A question row is keyed by who asked it and which question it is; these have no IDs of
+                # their own, so each is found by the text it shows.
+                def asked(text):
+                    return next(k for k in needs._order if text in needs._by_key[k].head.plain
+                                and needs._by_key[k].question)
+                own, helpers = asked("Which branch should the fix land on?"), asked("Helper question that rolls up")
+                self.assertTrue(own.startswith(rowkeys.needs("s1", "q", ("s", "s1")) + ":"), own)
+                self.assertTrue(helpers.startswith(rowkeys.needs("s1", "q", ("s", "s6")) + ":"), helpers)
+                self.assertEqual(await self.enter_on(app, pilot, 0, own), [TTY])
+                # the second question belongs to helper wt-helper-1, which has its own iTerm tab
+                self.assertEqual(await self.enter_on(app, pilot, 0, helpers), [HELPER_TTY])
                 # dated and undated to-do rows go to their session
                 up = next(k for k in app.lists[1]._order if "Mine for stuck" in app.lists[1]._by_key[k].head.plain)
                 self.assertEqual(await self.enter_on(app, pilot, 1, up), [TTY])
@@ -216,11 +224,11 @@ class SortTests(Env):
 
     def test_needs_orders(self):
         want = {
-            "oldest": ["Stuck Session", "Alpha", "Asker Development", "Quiet One", "Beta"],
-            "count": ["Stuck Session", "Beta", "Asker Development", "Alpha", "Quiet One"],
-            "recent": ["Stuck Session", "Beta", "Alpha", "Asker Development", "Quiet One"],
+            "oldest": ["Stuck Session", "Alpha", "Asker", "Quiet One", "Beta"],
+            "count": ["Stuck Session", "Beta", "Asker", "Alpha", "Quiet One"],
+            "recent": ["Stuck Session", "Beta", "Alpha", "Asker", "Quiet One"],
             # Stuck Session owns the overdue item, so it leads even by name
-            "name": ["Stuck Session", "Alpha", "Asker Development", "Beta", "Quiet One"],
+            "name": ["Stuck Session", "Alpha", "Asker", "Beta", "Quiet One"],
         }
         async def go():
             app = self.app()
@@ -325,7 +333,7 @@ class GroupTests(Env):
                 self.assertTrue(app.grouped)
                 self.assertIn("grouped by project folder", app.sortline_plain[0])
                 self.assertIn("▾ Work · 1", app.lists[0].visible_text())
-                self.assertIn("▾ Other · 2", app.lists[0].visible_text())     # Asker Development, Quiet One
+                self.assertIn("▾ Other · 2", app.lists[0].visible_text())     # Asker, Quiet One
                 await pilot.press("3")
                 text = app.current.visible_text()
                 for head in ("▾ Work · 1", "▾ Personal · 1", "▾ Other ·"):
@@ -632,7 +640,7 @@ class OutputTests(unittest.TestCase):
         grouped = render_text.to_json(sections, stale, standin.NOW, 86400, warnings, groups=self.groups)
         rows = {r["name"]: r["group"] for sec in grouped["sections"].values() for r in sec}
         self.assertEqual(rows["Stuck Session"], "Mine")            # the stand-in registry cwd is /x
-        self.assertEqual(rows["Asker Development"], "Mine")        # a registry session; a status file alone is never a row
+        self.assertEqual(rows["Asker"], "Mine")        # a registry session; a status file alone is never a row
         self.assertEqual(json.loads(json.dumps(plain)), plain)
 
     def test_once_text_gets_group_headers_only_with_groups(self):

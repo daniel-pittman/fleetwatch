@@ -42,6 +42,7 @@ import re
 import resource
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -814,7 +815,7 @@ def selected(reg, name):
 
 
 # A plain index has no transcripts, tagging or scrub: it is a hand-maintained
-# document index (the methodology library, a knowledge base) with its own
+# document index (a methodology library, a knowledge base) with its own
 # rebuild commands. The refresher runs those commands, in order, only when a
 # source file is newer than the index file, and records the run like any other.
 # Its scripts locate the corpus beside themselves, so the whole index (scripts,
@@ -1223,18 +1224,48 @@ def private_dirs(*dirs):
             pass
 
 
-def not_selected_hint(argv):
+def not_selected_hint(argv, reg=None):
     """For `index-now NAME PATH` refused because no docs entry selects PATH: the command that
-    adds the file's folder to an index the caller owns (empty for any other command)."""
+    adds it to an index the caller owns (empty for any other command). A file inside a folder the
+    index already lists widens that entry with a glob that names the file alone, so the folder's
+    other documents stay out; any other file adds its folder."""
     if len(argv) < 3 or argv[0] != "index-now":
         return ""
     path = Path(os.path.abspath(os.path.expanduser(argv[2])))
     if not path.parent.is_dir():
         return ""
-    return ("\nTo index it, the index's owner session adds its folder:\n"
+    folder, glob = path.parent, "**/*" + (path.suffix or ".md")
+    entry = ((reg or {}).get("indexes") or {}).get(argv[1]) or {}
+    for d in entry.get("docs") or []:
+        try:
+            base = Path(os.path.expanduser(str(d["path"]))).resolve()
+            rel = path.resolve().relative_to(base)
+        except (KeyError, TypeError, ValueError, OSError):
+            continue
+        folder, glob = Path(os.path.expanduser(str(d["path"]))), globmod.escape(rel.as_posix())
+        break
+    return ("\nTo index it, the index's owner session adds it:\n"
             "  fleetwatch index docs add %s --docs %s --include %s"
-            % (shlex.quote(argv[1]), shlex.quote(str(path.parent)),
-               shlex.quote("**/*" + (path.suffix.lower() or ".md"))))
+            % (shlex.quote(argv[1]), shlex.quote(str(folder)), shlex.quote(glob)))
+
+
+@contextlib.contextmanager
+def _sigterm_as_exit():
+    """Turn SIGTERM into SystemExit so run_bounded kills the build's process group and Lock
+    releases before exit. Restores the previous handler on return; no-op off the main thread."""
+    sigterm = getattr(signal, "SIGTERM", None)
+    if sigterm is None or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def _on_sigterm(signum, _frame):
+        raise SystemExit(128 + signum)
+
+    prev = signal.signal(sigterm, _on_sigterm)
+    try:
+        yield
+    finally:
+        signal.signal(sigterm, prev)
 
 
 def main(argv=None):
@@ -1245,12 +1276,19 @@ def main(argv=None):
     arm_memory_cap()
     if SETTINGS_ERROR is not None:
         sys.exit("settings: %s" % SETTINGS_ERROR)
-    try:
-        return _main(sys.argv[1:] if argv is None else list(argv))
-    except doc_corpus.NotSelected as e:
-        sys.exit(str(e) + not_selected_hint(sys.argv[1:] if argv is None else list(argv)))
-    except (UnknownIndex, routing.RoutingError) as e:
-        sys.exit(str(e))
+    with _sigterm_as_exit():
+        try:
+            return _main(sys.argv[1:] if argv is None else list(argv))
+        except doc_corpus.NeverIndexed as e:
+            sys.exit(str(e))
+        except doc_corpus.NotSelected as e:
+            try:
+                reg = load_registry()
+            except Exception:
+                reg = None
+            sys.exit(str(e) + not_selected_hint(sys.argv[1:] if argv is None else list(argv), reg))
+        except (UnknownIndex, routing.RoutingError) as e:
+            sys.exit(str(e))
 
 
 def _main(argv):
@@ -1322,14 +1360,12 @@ def _main(argv):
                                                         SETTINGS.protected_groups) for name in names):
         sys.exit(3)
     if opts.index:
-        opts.routing_plan = resolve_routing(reg)
         return _run_all(reg, names, opts)
     with run_lock() as held:
         if not held:
             print("a refresh run is already in progress; nothing started")
             sys.exit(0)
         # Routing can write sticky session placements, so it runs under the run lock.
-        opts.routing_plan = resolve_routing(reg)
         _run_all(reg, names, opts)
 
 
@@ -1350,13 +1386,46 @@ def run_lock():
         yield True
 
 
+def _resolve_and_log_routing(reg, opts, names=None):
+    """Run resolve_routing(reg), store the plan on opts, and log start, per-index, and end lines."""
+    print("[routing] started %s" % now_iso(), flush=True)
+    r0 = time.monotonic()
+    plan = resolve_routing(reg)
+    routing_s = round(time.monotonic() - r0, 1)
+    opts.routing_plan = plan
+    if isinstance(plan, routing.RoutingPlan):
+        allowed = set(names) if names is not None else None
+        for idx_name in sorted(plan.index_durations):
+            if allowed is not None and idx_name not in allowed:
+                continue
+            n_routed = len(plan.by_index.get(idx_name, ()))
+            print("[%s] routing: %d sessions in %.2fs"
+                  % (idx_name, n_routed, plan.index_durations[idx_name]), flush=True)
+        total_sessions = (sum(len(plan.by_index.get(idx_name, ())) for idx_name in allowed)
+                          if allowed is not None else len(plan.placements))
+        print("[routing] finished %s: %d sessions in %.1fs (cache hits %d, misses %d, unplaced %d)" % (
+            now_iso(), total_sessions, routing_s,
+            plan.cache_hits, plan.cache_misses, len(plan.unplaced)), flush=True)
+    else:
+        print("[routing] finished %s: in %.1fs" % (now_iso(), routing_s), flush=True)
+    return routing_s
+
+
 def _run_all(reg, names, opts):
-    print("=== run started %s (%d indexes)" % (now_iso(), len(names)), flush=True)
-    failed, skipped = [], []
     t0, done = time.time(), []
     mark = not opts.index
+    print("=== run started %s (%d indexes)" % (now_iso(), len(names)), flush=True)
     if mark:
         write_run_marker(t0, None, done)
+    try:
+        routing_s = _resolve_and_log_routing(reg, opts, names)
+    except BaseException as e:
+        if mark:
+            write_run_marker(t0, time.time(), done, error=str(e) or type(e).__name__)
+        raise
+    if mark:
+        write_run_marker(t0, None, done, routing_s=routing_s)
+    failed, skipped = [], []
     for name in names:
         res = run_one(reg, name, opts)
         if res == SKIPPED:
@@ -1369,12 +1438,14 @@ def _run_all(reg, names, opts):
             failed.append(name)
             record_streak(name, last_error(name))
         if mark:
-            write_run_marker(t0, None, done)
+            write_run_marker(t0, None, done, routing_s=routing_s)
+    t_end = time.time()
     if mark:
-        write_run_marker(t0, time.time(), done)
-    print("=== run finished %s: %d ok, %d skipped, %d failed%s" % (
+        write_run_marker(t0, t_end, done, routing_s=routing_s)
+    total_s = round(t_end - t0, 1)
+    print("=== run finished %s: %d ok, %d skipped, %d failed%s (total %.1fs, routing %.1fs)" % (
         now_iso(), len(names) - len(failed) - len(skipped), len(skipped), len(failed),
-        " (%s)" % ", ".join(failed) if failed else ""), flush=True)
+        " (%s)" % ", ".join(failed) if failed else "", total_s, routing_s), flush=True)
     sys.exit(0 if not failed else 1)
 
 
@@ -1387,15 +1458,19 @@ def refreshed_since(name, t0):
         return False
 
 
-def write_run_marker(started, ended, finished):
-    """logs/refresh_run.json: when the last `refresh --all` run started and ended (None while it runs)
-    and the index names it finished. Times and names only. The board reads it to tell a long run
-    in progress from a stopped schedule. Written atomically, so a reader never sees half a file."""
+def write_run_marker(started, ended, finished, routing_s=None, error=None):
+    """logs/refresh_run.json: when the last `refresh --all` run started and ended (None while it runs),
+    how long routing took, the index names it finished, and an error if routing failed. Times and names
+    only (plus any routing error). The board reads it to tell a long run in progress from a stopped
+    schedule. Written atomically, so a reader never sees half a file."""
     path = ROOT / "logs" / "refresh_run.json"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(path.name + ".tmp")
-        tmp.write_text(json.dumps(dict(started=started, ended=ended, finished=list(finished)), indent=1))
+        doc = dict(started=started, ended=ended, finished=list(finished), routing_s=routing_s)
+        if error is not None:
+            doc["error"] = str(error)
+        tmp.write_text(json.dumps(doc, indent=1))
         os.replace(tmp, path)
     except OSError:
         pass
@@ -1416,7 +1491,7 @@ def last_error(name):
 
 def record_streak(name, error):
     """logs/streaks/NAME holds "RUNS SINCE": the failed runs in a row and the epoch second the streak began.
-    fleetwatch.index_health.read_streak reads it (a file holding RUNS alone has no start)."""
+    fleetwatch.index_health.read_streak reads it (a count-only file gets a start time on the next failure)."""
     streak_file = ROOT / "logs" / "streaks" / name
     try:
         parts = streak_file.read_text().split() if streak_file.exists() else []
@@ -1430,11 +1505,11 @@ def record_streak(name, error):
                 f.write("%s %s recovered after %d failed run(s)\n" % (now_iso(), name, streak))
             streak_file.unlink()
         return
-    if not streak:
+    if not streak or since is None:
         since = int(time.time())
     streak += 1
     streak_file.parent.mkdir(parents=True, exist_ok=True)
-    streak_file.write_text(str(streak) if since is None else "%d %d" % (streak, since))
+    streak_file.write_text("%d %d" % (streak, since))
     with open(FAILURES_LOG, "a") as f:
         f.write("%s %s FAILED (%d in a row): %s\n" % (now_iso(), name, streak, error))
 

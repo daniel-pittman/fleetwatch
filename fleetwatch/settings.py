@@ -11,6 +11,9 @@ it, because a guess could scrub less than you asked for or rename every stored e
     timezone = "Europe/Lisbon"        # day folders and displayed times
     owner_name = "Sam"                # sender label in transcripts: "Sam (user)"
 
+    [board]
+    name_suffixes = ["Team"]          # board: a trailing word cut from session names; default none
+
     [paths]
     data_dir = "~/.local/share/fleetwatch" # default $XDG_DATA_HOME/fleetwatch
     index_root = "..."                # default <data_dir>/indexes: one folder per index (corpus,
@@ -33,6 +36,16 @@ it, because a guess could scrub less than you asked for or rename every stored e
     [archive]
     dest = "~/.local/share/claude-session-archive/archive"  # where `fleetwatch archive run` copies
                                       # transcripts; CLAUDE_SESSION_ARCHIVE_DEST overrides it
+
+    [send]
+    helpers = ["docker"]              # more programs (their executable name, as ps ucomm shows it)
+                                      # that may share Claude Code's foreground group when the board
+                                      # sends a message; added to the built-in list; a shell is never
+                                      # one. An invalid value adds nothing.
+
+    [bulletin]
+    file = "bulletin.md"              # where `fleetwatch bulletin` reads and writes; relative to
+                                      # the config folder, ~ expands; default <data_dir>/bulletin.md
 
     [scanner]
     rule_packs = ["education"]        # added to the core rules; a name ending .yaml is a
@@ -122,6 +135,17 @@ def owner_name(raw=None):
     raw = load() if raw is None else raw
     name = raw.get("owner_name")
     return name.strip() if isinstance(name, str) else ""
+
+
+def send_helpers(raw=None):
+    """The `[send] helpers` names from settings.toml as a frozenset; empty when unset or invalid,
+    because an unreadable list must never let more programs share the terminal."""
+    raw = load() if raw is None else raw
+    table = raw.get("send")
+    names = table.get("helpers") if isinstance(table, dict) else None
+    if not isinstance(names, list) or not all(isinstance(x, str) and x.strip() for x in names):
+        return frozenset()
+    return frozenset(x.strip() for x in names)
 
 
 class LazyZone(tzinfo):

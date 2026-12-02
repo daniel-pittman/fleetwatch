@@ -7,7 +7,7 @@ from rich.text import Text
 from collections import Counter
 
 from .config import OTHER
-from .data import (MARKERS_UTF8, LOCAL_TZ, ago, build_view, clean, date_label, day, dedup_key,
+from .data import (MARKERS_UTF8, LOCAL_TZ, address, ago, build_view, clean, date_label, day, dedup_key,
                    due_label, has_overdue, ident, items_of, plural, short_name, task_label, timeline_rows)
 from .index_health import problem_rows
 from .providers import format_counts
@@ -87,6 +87,11 @@ class Node:
     sid: str = None                                # sessionId of the owning top-level session; Enter and p go by it
     helper_sid: str = None                         # sessionId of the helper a helper row is about
     ended: bool = False                            # a Needs-you row for a session that is not running
+    # Where `t` may type: (sessionId or None, name, running) of each session whose own data made this row,
+    # from data.address or data.reporter where that data is read. `t` goes by this and by nothing else on
+    # the row: not `session`, `helper`, `sid` or the row's place. Empty on a row that is about no session.
+    tell: tuple = ()
+    question: tuple = None                         # a question row: (who asked it, which question), data's q_keys
     sessions: list = field(default_factory=list)   # every session holding a merged item (a picker when > 1)
     section: bool = False                          # a header: Enter folds it, nothing to jump to
     sort: tuple = ()                               # coarse rank that stabilise() keeps rows within
@@ -213,6 +218,8 @@ def needs_nodes(view, now, sort="oldest"):
         if n_q:
             bits.append((plural(n_q, "question"), ""))
         bits += task_bits(x)
+        if x.get("unnamed"):
+            bits.append(("unnamed: /rename it", DIM))
         if x["updated"] is not None:
             bits.append(("updated %s" % ago(now - x["updated"]), DIM))
         for i, (s, style) in enumerate(bits):
@@ -224,13 +231,14 @@ def needs_nodes(view, now, sort="oldest"):
             cname = clean(c["name"])
             kids.append(Node(node_key("needs", own, "h", ident(c)), _row_text(
                 [("! ", RED), ("helper %s stuck on a prompt %s" % (cname, ago(secs)), RED)]),
-                session=x["name"], sid=sid, helper=cname, helper_sid=c.get("sessionId"), hang=2))
+                session=x["name"], sid=sid, helper=cname, helper_sid=c.get("sessionId"), tell=(address(c),),
+                hang=2))
         for t in x["tasks"]:
             label, red = task_label(t)
             kid = _row_text([(label + ": ", RED if red else DIM if t["kind"] == "undated" else ""),
                              (t["what"], RED if red else DIM if t["kind"] == "undated" else "")])
             kids.append(Node(node_key("needs", own, "t", t["id"]), kid, session=x["name"], sid=sid,
-                             ended=gone, hang=2, todo=(tuple(t["keys"]), t["what"])))
+                             ended=gone, tell=tuple(t["owners"]), hang=2, todo=(tuple(t["keys"]), t["what"])))
         width = len(str(n_q))
         for i, (text, since, tag) in enumerate(x["qs"], 1):
             lead = "%*d. " % (width, i)
@@ -239,11 +247,14 @@ def needs_nodes(view, now, sort="oldest"):
                 t.append(" · %s" % ago(now - since), style=DIM)
             if tag:
                 t.append(" [%s]" % tag, style=DIM)
-            asker = x["q_helpers"][i - 1]
-            kids.append(Node(node_key("needs", own, "q", str(i)), t, session=x["name"], sid=sid, helper=tag,
-                             helper_sid=asker.get("sessionId") if asker else None, hang=len(lead)))
+            asker, asked = x["q_helpers"][i - 1], x["q_keys"][i - 1]
+            # Keyed by who asked and which question, never by its number: when a question is answered,
+            # the next one must not take over its key, and with it the cursor.
+            kids.append(Node(node_key("needs", own, "q", asked), t, session=x["name"], sid=sid, helper=tag,
+                             helper_sid=asker.get("sessionId") if asker else None,
+                             tell=(x["q_tell"][i - 1],), question=asked, hang=len(lead)))
         node = Node(base, _row_text(head), children=kids, session=x["name"], sid=sid, ended=gone,
-                    sort=_needs_key(sort, x))
+                    tell=(address(x["r"]),), sort=_needs_key(sort, x))
         preview = question_preview(x, now)
         if preview:
             node.head_shut = _row_text(head + [("\n" + preview, "")])
@@ -273,8 +284,13 @@ def _item_node(prefix, row, now, datew):
         parts.append(("overdue ", RED))
     parts += [(row["what"], red), ("  " + names, DIM)]
     return Node("%s:%s:%s" % (prefix, row["bucket"], "|".join(map(str, _dedup(row)))), _row_text(parts),
-                session=row["sessions"][0], sessions=list(row["sessions"]), hang=len(lead),
+                session=row["sessions"][0], sessions=list(row["sessions"]), tell=_reporters(row), hang=len(lead),
                 todo=(tuple(row.get("keys", ())), row["what"]))
+
+
+def _reporters(row):
+    """Every session that reported a merged item, once each, in the order they were read."""
+    return tuple(dict.fromkeys(owner for _home, owner in row.get("owners", ())))
 
 
 def held_node(row, hold, now, datew):
@@ -286,8 +302,8 @@ def held_node(row, hold, now, datew):
     lead = _due(row, now).ljust(datew) + " " + _marker(row) + " "
     t = _row_text([(lead + row["what"] + "  " + names + "  · " + when, DIM)])
     return Node("held:%s" % "|".join(map(str, _dedup(row))), t, session=row["sessions"][0],
-                sessions=list(row["sessions"]), hang=len(lead), todo=(tuple(row["keys"]), row["what"]),
-                held=kind)
+                sessions=list(row["sessions"]), tell=_reporters(row), hang=len(lead),
+                todo=(tuple(row["keys"]), row["what"]), held=kind)
 
 
 def held_group(view, holds, now):
@@ -478,6 +494,8 @@ def session_node(x, now):
     if x["persona"]:
         head.append((" (%s)" % x["persona"], ""))
     head += [("  " + state, style)]
+    if x.get("unnamed"):
+        head += [(" · ", DIM), ("unnamed: /rename it", DIM)]
     kids = r["children"]
     if kids:
         head += [(" · ", DIM), (plural(len(kids), "helper"), "")]
@@ -494,9 +512,10 @@ def session_node(x, now):
         t = Text("↳ ", style=DIM)
         t.append("%s  %s" % (cname, clean(c["state"])))
         children.append(Node(node_key("ses", ident(r), "k", ident(c)), t, session=x["name"],
-                             sid=r.get("sessionId"), helper=cname, helper_sid=c.get("sessionId"), hang=2))
+                             sid=r.get("sessionId"), helper=cname, helper_sid=c.get("sessionId"),
+                             tell=(address(c),), hang=2))
     return Node(node_key("ses", ident(r)), _row_text(head), body, children, session=x["name"],
-                sid=r.get("sessionId"))
+                sid=r.get("sessionId"), tell=(address(r),))
 
 
 def _session_key(sort):
@@ -527,7 +546,7 @@ def sessions_nodes(view, stale, now, sort="recent", grouping=None, ready=0):
                                                (" · %d" % len(view["orphans"]), DIM)]), section=True)
         node.children = [Node(node_key("orph", ident(r)), _row_text(
             [(clean(r["name"]), ""), ("  " + clean(r["state"]), DIM)]), helper=clean(r["name"]),
-            helper_sid=r.get("sessionId"))
+            helper_sid=r.get("sessionId"), tell=(address(r),))
             for r in view["orphans"]]
         out.append(node)
     if stale:
@@ -537,7 +556,7 @@ def sessions_nodes(view, stale, now, sort="recent", grouping=None, ready=0):
         node = Node("sesg:stale", _row_text(label), section=True)
         node.children = [Node(node_key("stale", ident(r)), _row_text(
             [(clean(r["name"]), ""), ("  %s, last active %s" % ("status file only" if r.get("file_only") else clean(r["state"]), day(r["last"])), DIM)]),
-            helper=clean(r["name"]), helper_sid=r.get("sessionId"))
+            helper=clean(r["name"]), helper_sid=r.get("sessionId"), tell=(address(r),))
             for r in stale]
         out.append(node)
     return out
@@ -559,7 +578,8 @@ def resume_node(e, now):
     body += [(Text("  "), Text(clean(home_folder(e["cwd"]) if e["cwd"] else "folder unknown")))]
     if e["persona"]:
         body.append((Text("  "), Text("%s's scheduled loop does not come back with it" % e["persona"], style=DIM)))
-    return Node("res:" + e["sid"], t, body, resume=e["sid"], hang=2)
+    return Node("res:" + e["sid"], t, body, resume=e["sid"], tell=((e["sid"], clean(e["name"]), bool(e.get("held"))),),
+                hang=2)
 
 
 def resume_details(e, now):

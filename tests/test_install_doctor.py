@@ -24,7 +24,7 @@ from fleetwatch import index_health, install_cli, notify, schedule, services, vi
 REPO = Path(__file__).resolve().parent.parent
 LEGACY_INDEX, LEGACY_ARCHIVE = "local.search-indexes.refresh", "local.claude-session-archive"
 OURS = ("local.fleetwatch.index-refresh", "local.fleetwatch.watch-run", "local.fleetwatch.notify",
-        "local.fleetwatch.archive")
+        "local.fleetwatch.archive", "local.fleetwatch.plugins-sweep")
 MUTATING = ("bootstrap", "bootout", "kickstart")
 
 
@@ -118,7 +118,7 @@ class Home:
     def job_logs(self, ago=60):
         self.state.mkdir(parents=True, exist_ok=True)
         t = time.time() - ago
-        for name in ("index-refresh", "watch-run"):
+        for name in ("index-refresh", "watch-run", "plugins-sweep"):
             p = self.state / (name + ".log")
             p.write_text("=== run started\n")
             os.utime(p, (t, t))
@@ -164,6 +164,9 @@ class Install(unittest.TestCase):
         archive = plistlib.loads((self.h.agents / "local.fleetwatch.archive.plist").read_bytes())
         self.assertEqual(archive["ProgramArguments"][-2:], ["archive", "run"])
         self.assertEqual(archive["StartInterval"], 3600)
+        sweep = plistlib.loads((self.h.agents / "local.fleetwatch.plugins-sweep.plist").read_bytes())
+        self.assertEqual(sweep["ProgramArguments"][-2:], ["plugins", "sweep"])
+        self.assertEqual(sweep["StartInterval"], 86400)
         for folder in (self.h.root / "data" / "fleetwatch", self.h.state, self.h.archive):
             self.assertTrue(folder.is_dir(), folder)
         self.assertIn("next: fleetwatch doctor", out)
@@ -312,6 +315,26 @@ class Install(unittest.TestCase):
         self.assertIn("launchctl bootstrap", out.getvalue())
         self.assertTrue((self.h.agents / "local.fleetwatch.index-refresh.plist").exists())
 
+    def test_uninstall_keeps_job_files_when_service_manager_cannot_answer(self):
+        m = services.Manager("darwin", environ={"FLEETWATCH_LAUNCH_AGENTS_DIR": str(self.h.agents)})
+        with mock.patch.object(schedule, "launchctl", side_effect=AssertionError("ran launchctl")):
+            self.assertEqual(install_cli.install_main([], io.StringIO(), m), 0)
+            before = sorted(p.name for p in self.h.agents.iterdir())
+            self.assertTrue(before)
+            out = io.StringIO()
+            self.assertEqual(install_cli.uninstall_main(["--dry-run"], out, m), 0)
+            self.assertIn("would keep %s" % deps._home(self.h.agents / "local.fleetwatch.index-refresh.plist"),
+                          out.getvalue())
+            self.assertNotIn("would remove ", out.getvalue())
+            out = io.StringIO()
+            self.assertEqual(install_cli.uninstall_main([], out, m), 0)
+        self.assertEqual(sorted(p.name for p in self.h.agents.iterdir()), before)
+        text = out.getvalue()
+        self.assertIn("launchd cannot be asked whether local.fleetwatch.index-refresh is loaded", text)
+        self.assertIn("launchctl bootout", text)
+        self.assertIn("kept %s" % deps._home(self.h.agents / "local.fleetwatch.index-refresh.plist"), text)
+        self.assertNotIn("removed ", text)
+
     def test_linux_writes_units_and_enables_them_with_systemctl(self):
         calls = []
 
@@ -324,7 +347,8 @@ class Install(unittest.TestCase):
             self.assertEqual(install_cli.install_main([], out, m), 0, out.getvalue())
             units = self.h.root / "systemd"
             for name in ("fleetwatch-index-refresh.timer", "fleetwatch-watch-run.timer", "fleetwatch-notify.service",
-                         "fleetwatch-archive.timer", "fleetwatch-archive.service"):
+                         "fleetwatch-archive.timer", "fleetwatch-archive.service",
+                         "fleetwatch-plugins-sweep.timer", "fleetwatch-plugins-sweep.service"):
                 self.assertTrue((units / name).exists(), name)
             self.assertIn(["enable", "--now", "fleetwatch-archive.timer"], calls)
             self.assertIn(["enable", "--now", "fleetwatch-notify.service"], calls)
@@ -399,6 +423,22 @@ class Doctor(unittest.TestCase):
         self.assertEqual(rows[("gh", "on the PATH")]["status"], "warn")
         self.assertNotIn(("notify-send", "on the PATH"), rows)    # a Linux program is not checked on macOS
 
+    def test_doctor_lists_the_programs_the_indexer_runs(self):
+        self.healthy()
+        names = ("git", "pdftoppm", "zstd")
+        with mock.patch.object(deps.shutil, "which", side_effect=lambda n: None if n in names else "/usr/bin/" + n):
+            code, rows = self.rows()
+        self.assertEqual(code, 0)
+        for name, consequence in (("git", "main checkout"), ("pdftoppm", "scanned PDF"),
+                                  ("zstd", "compressed Codex")):
+            row = rows[(name, "on the PATH")]
+            self.assertEqual(row["status"], "warn", name)
+            self.assertIn(consequence, row["detail"], name)
+        with mock.patch.object(deps.shutil, "which", side_effect=lambda n: "/usr/bin/" + n):
+            code, rows = self.rows()
+        for name in names:
+            self.assertEqual(rows[(name, "on the PATH")]["status"], "ok", name)
+
     def test_nothing_installed(self):
         code, bad = self.failing()
         self.assertEqual(code, 1)
@@ -421,6 +461,25 @@ class Doctor(unittest.TestCase):
         st["running"] = []
         self.h.state_file.write_text(json.dumps(st))
         self.assertEqual(list(self.failing()[1]), [("notify", "running")])
+
+    def test_the_daily_plugins_sweep_is_installed_loaded_and_checked_for_its_last_run(self):
+        self.healthy()
+        _, rows = self.rows()
+        self.assertEqual(rows[("plugins sweep", "installed")]["status"], "ok")
+        self.assertEqual(rows[("plugins sweep", "loaded")]["status"], "ok")
+        self.assertEqual(rows[("plugins sweep", "last run")]["status"], "ok")
+        self.assertEqual(deps.INVENTORY[[e.name for e in deps.INVENTORY].index("plugins sweep")].interval_s, 86400)
+        # a daily job that has not run for two days is stale
+        log = self.h.state / "plugins-sweep.log"
+        old = time.time() - 49 * 3600
+        os.utime(log, (old, old))
+        code, bad = self.failing()
+        self.assertEqual(code, 1)
+        self.assertEqual(list(bad), [("plugins sweep", "last run")])
+        # not installed: reported, and the fix is install
+        (self.h.agents / "local.fleetwatch.plugins-sweep.plist").unlink()
+        code, bad = self.failing()
+        self.assertEqual(bad[("plugins sweep", "installed")]["fix"], "fleetwatch install")
 
     def test_a_stale_last_run(self):
         self.healthy()
@@ -660,9 +719,18 @@ class Streaks(unittest.TestCase):
             self.assertEqual(index_health.read_streak(self.root, "a"), (2, since))
             refresh.record_streak("a", None)
             self.assertEqual(index_health.read_streak(self.root, "a"), (0, None))
-            (self.root / "logs" / "streaks" / "b").write_text("4")    # a file from before streaks kept a start
+            (self.root / "logs" / "streaks" / "b").write_text("1")
             refresh.record_streak("b", "boom")
-            self.assertEqual((self.root / "logs" / "streaks" / "b").read_text(), "5")
+            b_runs, b_since = index_health.read_streak(self.root, "b")
+            self.assertEqual(b_runs, 2)
+            self.assertIsNotNone(b_since)
+            self.assertAlmostEqual(b_since, time.time(), delta=5)
+            # Subsequent failures keep the stamped start time, and the hours limit applies.
+            refresh.record_streak("b", "boom")
+            self.assertEqual(index_health.read_streak(self.root, "b"), (3, b_since))
+            h = index_health.Health("b", "team", "session", "failed", "build", finished=b_since,
+                                    streak=2, streak_since=b_since, streak_limits=(5, 6.0))
+            self.assertEqual(h.streak_problem(b_since + 6 * 3600), "failed 2 runs in a row over 6.0h")
         self.assertIn("recovered after 2 failed run(s)", log.read_text())
 
     def test_a_streak_shows_on_needs_you(self):

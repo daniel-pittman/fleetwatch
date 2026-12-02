@@ -1,5 +1,5 @@
-# Continuous integration: lint and the full unittest suite on Python 3.11 to
-# 3.14, on Linux and macOS. Needs no secrets, so it is safe on fork PRs.
+# Continuous integration: lint, the leak check, and the full unittest suite on
+# Python 3.11 to 3.14, on Linux and macOS. Needs no secrets, so it is safe on fork PRs.
 # The tests build their indexes with the TF-IDF backend; none downloads a model.
 # The "CI gate" job is the single status check branch protection requires.
 
@@ -38,6 +38,38 @@ jobs:
       - name: Lint with ruff
         run: ruff check .
 
+  # The leak check's public rules: home paths, addresses, cloud-drive paths, token
+  # shapes and coupling to one person's setup. A private term list never reaches CI;
+  # maintainers apply theirs locally through scripts/pre-push.
+  leaks:
+    name: Leak check
+    runs-on: ubuntu-latest
+    steps:
+      # Full history, so a pull request's own commits can be scanned.
+      - name: Check out the repository with its history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Scan the tracked files
+        run: |
+          echo "Public rules only: the private term list stays on maintainers' machines."
+          python3 scripts/leak_check.py
+
+      # The messages and the author and committer addresses of every commit the pull
+      # request adds: a squash merge keeps neither out of the record. Their content lands
+      # only as the net diff, which the tree scan covers; scripts/pre-push scans each
+      # commit's added lines before the commits are public.
+      - name: Scan the pull request's commits
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 scripts/leak_check.py --messages "$BASE_SHA..$HEAD_SHA"
+          python3 scripts/leak_check.py --authors "$BASE_SHA..$HEAD_SHA"
+
   test:
     name: Test (py${{ matrix.python-version }}, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -62,8 +94,10 @@ jobs:
           cache-dependency-path: pyproject.toml
 
       # The document converters the indexer shells out to. tests/indexer_checks/doc_formats.py
-      # skips without them on a contributor's machine; every leg here sets
-      # FLEETWATCH_REQUIRE_DOC_TOOLS, so a missing program fails the run instead.
+      # skips without them on a contributor's machine. The test run sets
+      # FLEETWATCH_REQUIRE_DOC_TOOLS, so a missing program fails it instead, except
+      # a program named in FLEETWATCH_DOC_TOOLS_ABSENT (the macOS leg names soffice
+      # when its LibreOffice download fails its checksum twice).
       - name: Install the document converters (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -88,11 +122,58 @@ jobs:
           HOMEBREW_NO_ANALYTICS: "1"
         run: |
           brew install pandoc tesseract poppler
-          brew install --cask libreoffice
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          # Homebrew's own wordings for a download that fails verification:
+          # "<cask> reports different checksum" (the download queue), "SHA-256 mismatch"
+          # (ChecksumMismatchError; "SHA256 mismatch" in older releases) and an older
+          # cask's "Checksum for Cask '<token>' does not match". A bare "checksum" is not
+          # enough: other failures mention one.
+          checksum_pattern='reports different checksum|SHA-?256 mismatch|Checksum for Cask .+ does not match'
+          rc=0
+          brew install --cask libreoffice >"$log" 2>&1 || rc=$?
+          cat "$log"
+          if [ "$rc" -ne 0 ]; then
+            if ! grep -qiE "$checksum_pattern" "$log"; then
+              exit "$rc"
+            fi
+            # A checksum failure leaves a bad download behind, and the restored
+            # Homebrew cache can hold older LibreOffice downloads under other names.
+            cached="$(brew --cache --cask libreoffice)"
+            if [ -n "$cached" ] && [ -f "$cached" ]; then
+              rm -f -- "$cached"
+            fi
+            downloads="$(brew --cache)/downloads"
+            if [ "$downloads" != "/downloads" ] && [ -d "$downloads" ]; then
+              find "$downloads" -maxdepth 1 -type f -name '*LibreOffice_*' -delete
+            fi
+            rc=0
+            brew install --cask libreoffice >"$log" 2>&1 || rc=$?
+            cat "$log"
+            if [ "$rc" -ne 0 ]; then
+              if ! grep -qiE "$checksum_pattern" "$log"; then
+                exit "$rc"
+              fi
+              # The checksum is never skipped or weakened: this leg runs without
+              # LibreOffice and its tests skip here.
+              echo "::warning::The LibreOffice download failed its checksum twice, so this leg runs without LibreOffice and its LibreOffice-backed tests skip here."
+              echo "FLEETWATCH_DOC_TOOLS_ABSENT=soffice" >> "$GITHUB_ENV"
+            fi
+          fi
 
+      # FLEETWATCH_DOC_TOOLS_ABSENT (space- or comma-separated) names programs an
+      # earlier step could not install; they are skipped here and in the test suite.
       - name: Check the document converters are on PATH
         run: |
+          absent=" ${FLEETWATCH_DOC_TOOLS_ABSENT:-} "
+          absent="${absent//,/ }"
           for tool in pandoc soffice tesseract pdftotext pdftoppm; do
+            case "$absent" in
+              *[[:space:]]"$tool"[[:space:]]*)
+                echo "skipped: $tool (named in FLEETWATCH_DOC_TOOLS_ABSENT)"
+                continue
+                ;;
+            esac
             command -v "$tool" || { echo "missing: $tool"; exit 1; }
           done
 
@@ -112,14 +193,15 @@ jobs:
   gate:
     name: CI gate
     if: always()
-    needs: [lint, test]
+    needs: [lint, leaks, test]
     runs-on: ubuntu-latest
     permissions: {}
     steps:
-      - name: Fail unless lint and every test job passed
+      - name: Fail unless lint, the leak check and every test job passed
         env:
           LINT: ${{ needs.lint.result }}
+          LEAKS: ${{ needs.leaks.result }}
           TEST: ${{ needs.test.result }}
         run: |
-          echo "lint=$LINT test=$TEST"
-          [ "$LINT" = "success" ] && [ "$TEST" = "success" ]
+          echo "lint=$LINT leaks=$LEAKS test=$TEST"
+          [ "$LINT" = "success" ] && [ "$LEAKS" = "success" ] && [ "$TEST" = "success" ]

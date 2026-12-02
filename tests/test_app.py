@@ -288,7 +288,7 @@ class AppTests(unittest.TestCase):
 
     def test_stuck_row_sorts_first(self):
         # Asker has more questions than the stuck session; stuck still comes first.
-        self.w.status("asker2.json", session="Asker Development", persona="Piper",
+        self.w.status("asker2.json", session="Asker", persona="Piper",
                       updated=standin.iso(-40 * 60),
                       questions=["a?", "b?", "c?", "d?", "e?"])
         async def go():

@@ -196,7 +196,6 @@ def apply(plan, now=None):
     fresh = make_plan(paths, now, data.build_records(paths, now, warnings), settings, plan.include_named)
     fresh_paths = {c["path"] for c in fresh.candidates}
     moved, skipped = [], []
-    dest = pruned_dir(paths["status"])
     for c in plan.candidates:
         if c["path"] not in fresh_paths:
             skipped.append((c["name"], "no longer a candidate"))
@@ -211,17 +210,24 @@ def apply(plan, now=None):
         except Exception:
             skipped.append((c["name"], "changed since the listing"))
             continue
-        os.makedirs(dest, exist_ok=True)
-        target = os.path.join(dest, os.path.basename(c["path"]))
-        if os.path.exists(target):
-            target = os.path.join(dest, "%s.%d.json" % (os.path.basename(c["path"])[:-5], int(now)))
         try:
-            os.replace(c["path"], target)
+            park(paths["status"], c["path"], now)
         except OSError as exc:
             skipped.append((c["name"], "could not move (%s)" % type(exc).__name__))
             continue
         moved.append(c["name"])
     return moved, skipped
+
+
+def park(status, path, now):
+    """Move one status file into .pruned/, never over a file already parked there. Returns its new path."""
+    dest = pruned_dir(status)
+    os.makedirs(dest, exist_ok=True)
+    target = os.path.join(dest, os.path.basename(path))
+    if os.path.exists(target):
+        target = os.path.join(dest, "%s.%d.json" % (os.path.basename(path)[:-5], int(now)))
+    os.replace(path, target)
+    return target
 
 
 def original_name(fname):

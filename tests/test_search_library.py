@@ -297,6 +297,32 @@ class RejectedQueries(unittest.TestCase):
         self.assertIn("deadline.md", self.bm25("friday_lab parking", loose=True)[0])
 
 
+    def test_hybrid_keyword_search_does_not_or_in_a_bare_number(self):
+        self.assertEqual(self.bm25("budget deadline 2027", loose=True)[0], ["budget.md", "deadline.md"])
+        # A range and a code keep their digits.
+        self.assertEqual(self.bm25("2026-2027 2027 funding timeline", loose=True)[0], ["catalog.md"])
+        self.assertEqual(self.bm25("CS-3600 2027 syllabus policy", loose=True)[0], ["catalog.md"])
+
+    def test_rejected_query_tries_quoted_and_before_quoted_or(self):
+        self.assertEqual(engine.quoted_and(["one-off", 'say "hi"', "plain"]),
+                         '"one-off" AND "say  hi " AND "plain"')
+        docs = {
+            "both.md": "# Combined\n\nThe budget request for CS-3600 has a Friday deadline.",
+            "budget_heavy.md": "# Budget\n\nBudget budget budget budget budget supplies.",
+            "deadline_heavy.md": "# Deadline\n\nDeadline deadline deadline deadline Friday.",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            ix = engine.Index(make_index(tmp, "rescue_and", docs))
+            ix.build()
+            con = engine.connect(ix.cfg)
+            self.addCleanup(con.close)
+            for query in ("budget deadline?", "CS-3600 deadline"):
+                notes = []
+                rows = engine.bm25_search(con, query, engine.SearchOptions(), 10, loose=False, notes=notes)
+                self.assertEqual([Path(r["path"]).name for r, _s in rows], ["both.md"], query)
+                self.assertEqual(notes, [], query)
+
+
 class Errors(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

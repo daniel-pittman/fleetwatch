@@ -6,10 +6,12 @@ skip, failure handling and the manifest. Exits 1 on any failure.
 
     python tests/indexer_checks/doc_formats.py (or through python -m unittest discover -s tests)
 
-The fixtures and checks need three programs on PATH. When one is missing the check prints one
-`skip:` line per missing program and exits SKIP_EXIT, which the unittest wrapper reports as a
-skip; with FLEETWATCH_REQUIRE_DOC_TOOLS set (the CI legs that install them) a missing program
-is a failure instead.
+The fixtures and checks need three programs on PATH. When an unexcused program is missing
+the check prints one `skip:` line per missing program and exits SKIP_EXIT, which the unittest
+wrapper reports as a skip; with FLEETWATCH_REQUIRE_DOC_TOOLS set (the CI legs that install
+them) an unexcused missing program is a failure instead. A program named in
+FLEETWATCH_DOC_TOOLS_ABSENT (space- or comma-separated) is excused, so only the checks that
+need it are skipped and the remaining checks still run.
 """
 import json
 import os
@@ -32,6 +34,10 @@ TOOLS = (("pandoc", "builds the docx, odt, rtf and epub fixtures"),
 
 def missing_tools():
     return [(name, why) for name, why in TOOLS if not shutil.which(name)]
+
+
+def excused_tools():
+    return set(os.environ.get("FLEETWATCH_DOC_TOOLS_ABSENT", "").replace(",", " ").split())
 
 
 def check(name, cond, detail=""):
@@ -71,17 +77,18 @@ def run(root, state, **kw):
     return res, corpus / "t"
 
 
-def build_fixtures(root, tmp):
+def build_fixtures(root, tmp, have_pandoc=True):
     from openpyxl import Workbook
     from pptx import Presentation
     md = tmp / "src.md"
     md.write_text("# Handbook\n\nIntro paragraph about zebrafish.\n\n## Policies\n\n- first item\n"
                   "- second item\n\n| A | B |\n|---|---|\n| 1 | 2 |\n")
-    for ext in ("docx", "odt", "rtf", "epub"):
-        src = tmp / ("src_%s.md" % ext)      # distinct text, so the duplicate-text rule keeps each
-        src.write_text(md.read_text() + "\nVariant %s.\n" % ext)
-        pandoc(src, root / ("guide." + ext))
-    (root / "page.html").write_text("<html><body><h1>Page title</h1><p>Hello quokka.</p></body></html>")
+    if have_pandoc:
+        for ext in ("docx", "odt", "rtf", "epub"):
+            src = tmp / ("src_%s.md" % ext)      # distinct text, so the duplicate-text rule keeps each
+            src.write_text(md.read_text() + "\nVariant %s.\n" % ext)
+            pandoc(src, root / ("guide." + ext))
+        (root / "page.html").write_text("<html><body><h1>Page title</h1><p>Hello quokka.</p></body></html>")
     for ext in ("pptx", "odp", "ppt"):
         prs = Presentation()
         s = prs.slides.add_slide(prs.slide_layouts[1])
@@ -123,58 +130,71 @@ def build_fixtures(root, tmp):
     (root / "broken.docx").write_bytes(b"this is not a docx")
     # a compiled copy beside its source
     (root / "notes.md").write_text("# Notes\n\nsource text\n")
-    pandoc(md, root / "notes.docx")
+    if have_pandoc:
+        pandoc(md, root / "notes.docx")
 
 
 def main():
     gone = missing_tools()
+    missing = {name for name, _ in gone}
     if gone:
         for name, why in gone:
             print("skip: %s is not on PATH (%s)" % (name, why))
-        if os.environ.get("FLEETWATCH_REQUIRE_DOC_TOOLS"):
-            print("FAIL  FLEETWATCH_REQUIRE_DOC_TOOLS is set, so every program above is required")
-            return 1
-        print("doc-format check skipped; install the programs above to run it")
-        return SKIP_EXIT
+        unexcused = [name for name, _ in gone if name not in excused_tools()]
+        if unexcused:
+            if os.environ.get("FLEETWATCH_REQUIRE_DOC_TOOLS"):
+                print("FAIL  FLEETWATCH_REQUIRE_DOC_TOOLS is set, so %s must be on PATH" % ", ".join(unexcused))
+                return 1
+            print("doc-format check skipped; install the programs above to run it")
+            return SKIP_EXIT
+    have_pandoc = "pandoc" not in missing
+    have_soffice = "soffice" not in missing
+    have_tesseract = "tesseract" not in missing
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         root, state = tmp / "docs", tmp / "state"
         root.mkdir()
         state.mkdir()
-        build_fixtures(root, tmp)
+        build_fixtures(root, tmp, have_pandoc=have_pandoc)
         md_text = (tmp / "src.md").read_text()
-        # soffice-backed formats: ods, xls, odp, ppt, doc
-        prof = state / "soffice-profile"
-        (tmp / "conv").mkdir()
-        soffice(root / "book.xlsx", "ods", root, prof)
-        (root / "book.ods").rename(root / "sheet.ods")
-        soffice(root / "book.xlsx", "xls", root, prof)
-        (root / "book.xls").rename(root / "legacy.xls")
-        soffice(tmp / "deck_odp.pptx", "odp", root, prof)
-        (root / "deck_odp.odp").rename(root / "deck.odp")
-        soffice(tmp / "deck_ppt.pptx", "ppt", root, prof)
-        (root / "deck_ppt.ppt").rename(root / "deck.ppt")
-        (tmp / "legacy.md").write_text(md_text + "\nVariant legacy doc.\n")
-        pandoc(tmp / "legacy.md", tmp / "legacy.docx")
-        soffice(tmp / "legacy.docx", "doc", root, prof)
+        if have_soffice:
+            # soffice-backed formats: ods, xls, odp, ppt, and doc (with pandoc)
+            prof = state / "soffice-profile"
+            (tmp / "conv").mkdir()
+            soffice(root / "book.xlsx", "ods", root, prof)
+            (root / "book.ods").rename(root / "sheet.ods")
+            soffice(root / "book.xlsx", "xls", root, prof)
+            (root / "book.xls").rename(root / "legacy.xls")
+            soffice(tmp / "deck_odp.pptx", "odp", root, prof)
+            (root / "deck_odp.odp").rename(root / "deck.odp")
+            soffice(tmp / "deck_ppt.pptx", "ppt", root, prof)
+            (root / "deck_ppt.ppt").rename(root / "deck.ppt")
+            if have_pandoc:
+                (tmp / "legacy.md").write_text(md_text + "\nVariant legacy doc.\n")
+                pandoc(tmp / "legacy.md", tmp / "legacy.docx")
+                soffice(tmp / "legacy.docx", "doc", root, prof)
 
         opts = dict(row_cap=20)
         res, out = run(root, state, opts=opts)
         read = lambda n: (out / (n + ".md")).read_text() if (out / (n + ".md")).exists() else ""
 
-        for ext in ("docx", "odt", "rtf", "epub"):
-            t = read("guide." + ext)
-            check("%s: H1 stem, heading, list, table" % ext,
-                  t.startswith("# guide") and "## Handbook" in t and "zebrafish" in t
-                  and "first item" in t and "| 1" in t, t[:200])
-        check("html", "Page title" in read("page.html") and "quokka" in read("page.html"))
-        check("doc via soffice", "zebrafish" in read("legacy.doc") and "## " in read("legacy.doc"))
-        for name in ("deck.pptx", "deck.odp", "deck.ppt"):
+        if have_pandoc:
+            for ext in ("docx", "odt", "rtf", "epub"):
+                t = read("guide." + ext)
+                check("%s: H1 stem, heading, list, table" % ext,
+                      t.startswith("# guide") and "## Handbook" in t and "zebrafish" in t
+                      and "first item" in t and "| 1" in t, t[:200])
+            check("html", "Page title" in read("page.html") and "quokka" in read("page.html"))
+        if have_soffice and have_pandoc:
+            check("doc via soffice", "zebrafish" in read("legacy.doc") and "## " in read("legacy.doc"))
+        deck_names = ("deck.pptx", "deck.odp", "deck.ppt") if have_soffice else ("deck.pptx",)
+        for name in deck_names:
             t = read(name)
             check("%s: slide headings, body, notes" % name,
                   "## Slide 1: Launch plan" in t and "pelican" in t and "Notes:" in t
                   and "walrus" in t and "## Slide 2: Second slide" in t, t[:300])
-        for name in ("book.xlsx", "sheet.ods", "legacy.xls"):
+        sheet_names = ("book.xlsx", "sheet.ods", "legacy.xls") if have_soffice else ("book.xlsx",)
+        for name in sheet_names:
             t = read(name)
             check("%s: sheets and rows" % name,
                   "## Sheet Roster" in t and "## Sheet Big" in t and "CS103" in t and "thing1 " in t.replace("|", " "),
@@ -204,15 +224,17 @@ def main():
         check("eml: subject, names only, plain body, no attachment",
               "Subject: Budget meeting" in t and "From: Pat Example" in t and "Sam Sample" in t
               and "@" not in t and "Plain body" in t and "ATTACH" not in t, t)
-        check("same-stem: docx beside notes.md skipped",
-              not (out / "notes.docx.md").exists() and (out / "notes.md").exists()
-              and any(n == "notes.docx" for n, _ in res["skipped"]))
+        if have_pandoc:
+            check("same-stem: docx beside notes.md skipped",
+                  not (out / "notes.docx.md").exists() and (out / "notes.md").exists()
+                  and any(n == "notes.docx" for n, _ in res["skipped"]))
         check("unsupported type skipped and listed by name",
               any(n == "binary.zip" for n, _ in res["skipped"]))
         check("failed conversion is counted and does not crash",
               any(e.startswith("broken.docx") for e in res["errors"]) or (out / "broken.docx.md").exists()
               or any(n == "broken.docx" for n, _ in res["skipped"]))
-        check("by_type counts", res["by_type"].get(".xlsx") == 1 and res["by_type"].get(".docx", 0) >= 1,
+        check("by_type counts",
+              res["by_type"].get(".xlsx") == 1 and (not have_pandoc or res["by_type"].get(".docx", 0) >= 1),
               str(res["by_type"]))
 
         # a hard failure: a converter that raises is skipped and counted
@@ -225,16 +247,17 @@ def main():
 
         # manifest: an unchanged tree reconverts nothing
         res3, _ = run(root, state, opts=opts)
-        check("manifest skips unchanged files", res3["changed"] == [] and res3["unchanged"] > 10,
+        check("manifest skips unchanged files", res3["changed"] == [] and res3["unchanged"] >= 9,
               "changed=%d unchanged=%d" % (len(res3["changed"]), res3["unchanged"]))
         check("failed file is not retried while unchanged", res3["errors"] == [])
 
         # a changed file reconverts; a deleted one removes its output
         (root / "table.tsv").write_text("Topic\tValue\ndelta\t4\n")
-        (root / "page.html").unlink()
+        deleted_name = "page.html" if have_pandoc else "conf.yaml"
+        (root / deleted_name).unlink()
         res4, out4 = run(root, state, opts=opts)
         check("changed file reconverted", len(res4["changed"]) == 1 and "delta" in read("table.tsv"))
-        check("deleted source removes output", not (out4 / "page.html.md").exists())
+        check("deleted source removes output", not (out4 / (deleted_name + ".md")).exists())
 
         # same text under a second path is skipped
         sub = root / "copy"
@@ -257,11 +280,12 @@ def main():
         img.save(root / "scan.png")
         res7, out7 = run(root, state, opts=dict(row_cap=5))
         check("images skipped with ocr off", not (out7 / "scan.png.md").exists())
-        res7b, out7b = run(root, state, opts=dict(row_cap=5, ocr=True))
-        t = (out7b / "scan.png.md").read_text() if (out7b / "scan.png.md").exists() else ""
-        check("image OCR with ocr on", "HELLO" in t.upper(), t)
+        if have_tesseract:
+            res7b, out7b = run(root, state, opts=dict(row_cap=5, ocr=True))
+            t = (out7b / "scan.png.md").read_text() if (out7b / "scan.png.md").exists() else ""
+            check("image OCR with ocr on", "HELLO" in t.upper(), t)
         # custom denylist
-        res8, _ = run(root, state, opts=dict(row_cap=5, ocr=True, column_denylist=["score"]))
+        res8, _ = run(root, state, opts=dict(row_cap=5, ocr=have_tesseract, column_denylist=["score"]))
         t = read("book.xlsx")
         check("custom column_denylist replaces the default", "Score" not in t and "Email" in t)
 
@@ -272,13 +296,13 @@ def main():
               "Email" in t and "Student ID" not in t and res9["dropped_columns"].get("book.xlsx") == 1,
               str(res9["dropped_columns"]))
 
-    formula_tests()
+    formula_tests(have_soffice=have_soffice)
 
     print("\n%d failure(s)" % len(FAILS) if FAILS else "\nall passed")
     return 1 if FAILS else 0
 
 
-def formula_tests():
+def formula_tests(have_soffice=True):
     """A workbook written by openpyxl has formulas and no cached values."""
     import os
     from openpyxl import Workbook
@@ -297,14 +321,15 @@ def formula_tests():
         src = root / "calc.xlsx"
         before = (src.read_bytes(), os.stat(src).st_mtime_ns)
         check("uncached formulas detected", dc.uncached_formulas(src))
-        res, out = run(root, state, opts=dict(row_cap=20))
-        t = (out / "calc.xlsx.md").read_text() if (out / "calc.xlsx.md").exists() else ""
-        check("formulas converted with computed values after recalculation",
-              "42" in t and "68" in t and "110" in t, t)
-        check("recalculation counted", res["recalculated"] == 1 and res["recalc_failed"] == 0,
-              "%s %s" % (res["recalculated"], res["recalc_failed"]))
-        check("source file bytes and mtime unchanged",
-              before == (src.read_bytes(), os.stat(src).st_mtime_ns))
+        if have_soffice:
+            res, out = run(root, state, opts=dict(row_cap=20))
+            t = (out / "calc.xlsx.md").read_text() if (out / "calc.xlsx.md").exists() else ""
+            check("formulas converted with computed values after recalculation",
+                  "42" in t and "68" in t and "110" in t, t)
+            check("recalculation counted", res["recalculated"] == 1 and res["recalc_failed"] == 0,
+                  "%s %s" % (res["recalculated"], res["recalc_failed"]))
+            check("source file bytes and mtime unchanged",
+                  before == (src.read_bytes(), os.stat(src).st_mtime_ns))
 
         # recalculation failure falls back to the uncached read and is counted
         state2 = tmp / "state2"

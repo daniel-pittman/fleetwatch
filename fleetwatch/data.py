@@ -322,6 +322,26 @@ def ident(r):
     return ("s", r["sessionId"]) if r.get("sessionId") else ("n", r["name"])
 
 
+def address(r):
+    """Where a message for a record's own session would go: (its session ID or None, its cleaned name,
+    whether its process is running). The ID is the record's own and nothing stands in for it: a record
+    without one has no address, whatever it is named and whatever it is a helper of."""
+    sid = r.get("sessionId")
+    return (sid if isinstance(sid, str) and sid else None, clean(r["name"]), bool(r.get("pid_alive")))
+
+
+def reporter(r):
+    """address(r) for what a record's status file reports (a question, an item), with the ID only when
+    the file is that session's own: it names the same session ID as the record.
+
+    build_records also hands a status file to records by name: a file that names no session ID goes to
+    every session of that name, and a record with no ID takes a namesake's file. Neither says which
+    session wrote the file, so neither establishes who reported what is in it."""
+    sid, name, running = address(r)
+    sf = r.get("status") or {}
+    return (sid if sid is not None and sf.get("sessionId") == sid else None, name, running)
+
+
 def build_records(paths, now, warnings, ppids=None, failed=None):
     """failed, when given, collects the sources that could not be read ("agents")."""
     agents = read_agents(paths["command"], warnings)
@@ -391,7 +411,7 @@ def build_records(paths, now, warnings, ppids=None, failed=None):
         for r in matches:
             r["status"] = sf
             r["activity"].append(to_epoch(sf.get("updated")))
-            if r["name"] != name and r.get("name_since"):
+            if sf.get("unnamed") is not True and r["name"] != name and r.get("name_since"):
                 r["renamed_from"] = (name, r["name_since"])
 
     records = []
@@ -531,6 +551,23 @@ def items_of(value):
     return out
 
 
+def questions_of(value):
+    """items_of, plus each question's own identity within its status file: ("id", the ID write-status
+    gave it), else ("text", a digest of its text and time) for a file written without IDs. The identity
+    never depends on where the question sits in the list, so it survives the questions around it
+    being answered."""
+    out = []
+    for x in value if isinstance(value, list) else []:
+        for text, since in items_of([x]):
+            qid = x.get("id") if isinstance(x, dict) else None
+            if isinstance(qid, str) and qid:
+                out.append((text, since, ("id", qid)))
+            else:
+                raw = "%s\x1f%r" % (text, since)
+                out.append((text, since, ("text", hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16])))
+    return out
+
+
 RENAME_NOTE_S = 24 * 3600
 
 
@@ -549,14 +586,19 @@ def make_row(r, now):
     helper_stuck = sorted(
         ((c, now - (c["state_since"] or now)) for c in live_kids if c["state"] in NEEDS_STATES),
         key=lambda t: -t[1])
-    qs = [(t, s, None) for t, s in items_of(sf.get("questions"))]
-    q_helpers = [None] * len(qs)
-    for c in r["children"]:
-        csf = c["status"] or {}
-        tag = clean(c["name"])
-        asked = [(t, s, tag) for t, s in items_of(csf.get("questions"))]
-        qs += asked
-        q_helpers += [c] * len(asked)
+    qs, q_helpers, q_keys, q_tell, seen = [], [], [], [], {}
+    for src in [r] + r["children"]:
+        helper = None if src is r else src
+        tag = None if src is r else clean(src["name"])
+        for text, since, qid in questions_of((src["status"] or {}).get("questions")):
+            qs.append((text, since, tag))
+            q_helpers.append(helper)
+            key = (ident(src), qid)
+            seen[key] = seen.get(key, 0) + 1
+            # Two entries one file gives the same identity are the same question to the same session;
+            # the count only keeps their row keys apart.
+            q_keys.append(key if seen[key] == 1 else key + (seen[key],))
+            q_tell.append(reporter(src))
     busy_kids = [c for c in live_kids if c["state"] in WORKING_STATES]
     cad, upd = sf.get("cadence_min"), to_epoch(sf.get("updated"))
     quiet = None
@@ -567,10 +609,13 @@ def make_row(r, now):
         "r": r, "name": clean(r["name"]), "persona": clean(sf["persona"]) if sf.get("persona") else None,
         "stuck": stuck, "helper_stuck": helper_stuck, "qs": qs,
         "q_helpers": q_helpers,    # per question: the helper record that asked it, None for the session's own
+        "q_keys": q_keys,          # per question: (ident of the session that asked it, the question's identity)
+        "q_tell": q_tell,          # per question: reporter() of the session that asked it
         "working": bool((r["live"] and r["state"] in WORKING_STATES) or busy_kids),
         "busy_helpers": len(busy_kids), "quiet": quiet,
         "updated": upd if upd is not None else r["last"],
         "renamed_from": renamed_from(r, now),
+        "unnamed": sf.get("unnamed") is True,
         "working_on": clean(sf["working_on"]) if sf.get("working_on") else "",
         "tasks": [],
         "for_you": bool(stuck is not None or helper_stuck or qs),
@@ -597,6 +642,9 @@ def build_view(sections, now, horizon_days=DEFAULT_HORIZON_DAYS, stale=(), holds
             for i in session_upcoming(src["status"] or {}, label, up_warnings):
                 if i["yours"] or not only_yours:
                     i["key"] = item_key(r.get("sessionId") or "name-" + label, i)
+                    # Which row the item is shown under (the top-level session's) and who reported it
+                    # (that session or one of its helpers) are two facts, kept apart.
+                    i["home"], i["owner"] = ident(r), reporter(src)
                     out.append(i)
         return out
     for r in rows:
@@ -611,14 +659,18 @@ def build_view(sections, now, horizon_days=DEFAULT_HORIZON_DAYS, stale=(), holds
     rows = [make_row(r, now) for r in rows]
     timeline = build_timeline(up_items, now, horizon_days)
     held = timeline_rows(build_timeline(held_items, now, horizon_days)) if held_items else []
-    by_name = {}
+    # by_home: the row each reporting session's items sit under. A running session's own row, whoever
+    # else has its name; a session that is not running shares the row of its name.
+    by_name, by_home = {}, {}
     for x in rows:
         by_name.setdefault(x["name"], x)
+        by_home[ident(x["r"])] = x
     for r in gone:
         name = clean(r["name"])
         if name not in by_name:
             by_name[name] = gone_row(r, name, now)
-    counts = attach_tasks(timeline, by_name, now)
+        by_home[ident(r)] = by_name[name]
+    counts = attach_tasks(timeline, by_home, now)
     rows_set = {id(x) for x in rows}
     extra = [x for x in by_name.values() if id(x) not in rows_set and x["tasks"]]
     for x in extra:
@@ -654,8 +706,10 @@ def gone_row(r, name, now):
         "r": {"name": r["name"], "status": None, "children": [], "live": False, "state": "gone",
               "cwd": r.get("cwd"), "sessionId": sid, "last": r.get("last"), "ident": ident(r)},
         "name": name, "persona": clean(sf["persona"]) if sf.get("persona") else None,
-        "stuck": None, "helper_stuck": [], "qs": [], "q_helpers": [], "working": False, "busy_helpers": 0,
+        "stuck": None, "helper_stuck": [], "qs": [], "q_helpers": [], "q_keys": [], "q_tell": [],
+        "working": False, "busy_helpers": 0,
         "quiet": None, "updated": upd if upd is not None else r.get("last"), "renamed_from": None,
+        "unnamed": sf.get("unnamed") is True,
         "working_on": "", "tasks": [], "for_you": False, "gone": True,
     }
 
@@ -673,22 +727,32 @@ def task_kind(row, now):
     return None
 
 
-def attach_tasks(timeline, by_name, now):
-    """Put each qualifying item on every session that holds it; returns {kind: unique item count}."""
+def attach_tasks(timeline, by_home, now):
+    """Put each qualifying item, once, on the row of every session that reported it; returns
+    {kind: unique item count}.
+
+    by_home maps the identity of a reporting top-level session to the row its items sit under. A task's
+    "owners" are the reporter() of each session whose report put it on that row and of no other: who a
+    task belongs to is read from there, never from the row it is drawn under."""
     counts = dict.fromkeys(TASK_KINDS, 0)
     for row in timeline_rows(timeline):
         kind = task_kind(row, now)
         if kind is None:
             continue
         counts[kind] += 1
-        for name in row["sessions"]:
-            x = by_name.get(clean(name))
+        placed = {}
+        for home, owner in row["owners"]:
+            x = by_home.get(home)
             if x is not None:
-                x["tasks"].append({"kind": kind, "what": row["what"], "due": row["due"],
-                                   "has_time": row["has_time"], "item": row["kind"],
-                                   "keys": list(row.get("keys", ())), "id": dedup_key(row)})
+                owners = placed.setdefault(id(x), (x, []))[1]
+                if owner not in owners:
+                    owners.append(owner)
+        for x, owners in placed.values():
+            x["tasks"].append({"kind": kind, "what": row["what"], "due": row["due"],
+                               "has_time": row["has_time"], "item": row["kind"],
+                               "keys": list(row.get("keys", ())), "id": dedup_key(row), "owners": owners})
     order = {k: i for i, k in enumerate(TASK_KINDS)}
-    for x in by_name.values():
+    for x in by_home.values():
         x["tasks"].sort(key=lambda t: (order[t["kind"]], t["due"].timestamp() if t["due"] else 0,
                                        t["what"].lower()))
     return counts
@@ -713,7 +777,9 @@ def task_label(t):
 # ---------------------------------------------------------------- coming up
 
 DATE_ONLY = re.compile(r"\d{4}-\d{2}-\d{2}")
-SHORT_SUFFIX = re.compile(r"\s+(Development|Assistant|Planning)$")
+# settings.toml [board] name_suffixes as a compiled pattern, keyed on the file's path and
+# modification time so an edit applies at the next draw; None matches nothing.
+SHORT_SUFFIX = {"key": None, "pattern": None}
 MARKERS_UTF8 = {"yours": ("✎", 1), "checkin": ("•", 1), "deadline": ("⏰", 2), "deploy": ("▲", 1),
                 "meeting": ("●", 1), "milestone": ("◆", 1), "todo": ("•", 1)}
 MARKERS_ASCII = {"yours": "+", "checkin": "-", "deadline": "!", "deploy": "^", "meeting": "o",
@@ -724,8 +790,25 @@ BUCKET_ORDER = ("overdue", "this_week", "next_2_wk", "later", "no_date")
 
 
 def short_name(name):
-    """Session name without a trailing Development/Assistant/Planning, cut to about 22 characters."""
-    return trunc(SHORT_SUFFIX.sub("", clean(name)).strip(), 22, True)
+    """Session name without a trailing word from settings.toml [board] name_suffixes (default
+    none), cut to about 22 characters. A value that is not a list is ignored, and so is an entry
+    that is not a nonempty string, because the board must still draw."""
+    from . import settings
+    path = settings.settings_path()
+    try:
+        key = (path, os.stat(path).st_mtime_ns)
+    except OSError:
+        key = (path, None)
+    if SHORT_SUFFIX["key"] != key:
+        board = settings.load(path).get("board") if key[1] is not None else None
+        words = board.get("name_suffixes") if isinstance(board, dict) else None
+        words = [w.strip() for w in words if isinstance(w, str) and w.strip()] if isinstance(words, list) else []
+        SHORT_SUFFIX.update(key=key, pattern=re.compile(r"\s+(?:%s)$" % "|".join(map(re.escape, words)))
+                            if words else None)
+    text = clean(name).strip()
+    if SHORT_SUFFIX["pattern"] is not None:
+        text = SHORT_SUFFIX["pattern"].sub("", text).strip()
+    return trunc(text, 22, True)
 
 
 def parse_due(value):
@@ -802,10 +885,14 @@ def build_timeline(items, now, horizon_days=DEFAULT_HORIZON_DAYS):
     merged = {}
     for it in items:
         key = dedup_key(it)
+        # (the row it is shown under, who reported it), for an item whose reader said; see reported().
+        own = [(it["home"], it["owner"])] if it.get("owner") else []
         if key not in merged:
-            merged[key] = dict(it, sessions=[it["session"]], keys=[it["key"]] if it.get("key") else [])
+            merged[key] = dict(it, sessions=[it["session"]], keys=[it["key"]] if it.get("key") else [],
+                               owners=own)
             continue
         row = merged[key]
+        row["owners"] += [o for o in own if o not in row["owners"]]
         if it.get("key") and it["key"] not in row["keys"]:
             row["keys"].append(it["key"])
         if it["session"] not in row["sessions"]:
@@ -814,7 +901,8 @@ def build_timeline(items, now, horizon_days=DEFAULT_HORIZON_DAYS):
     buckets = {k: [] for k in BUCKET_ORDER}
     beyond = []
     for row in merged.values():
-        row.pop("session", None)
+        for k in ("session", "home", "owner"):
+            row.pop(k, None)
         due = row["due"]
         row["past"], row["red"], row["beyond"] = False, False, False
         if due is None:

@@ -15,6 +15,7 @@ import os
 import re
 import shlex
 import subprocess
+import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -58,6 +59,10 @@ class RoutingPlan:
     unplaced: list = field(default_factory=list)
     all_present: dict = field(default_factory=dict)     # provider -> set of discovered session ids
     unreadable: dict = field(default_factory=dict)      # provider -> set of unreadable session ids
+    cache_hits: int = 0
+    cache_misses: int = 0
+    duration_s: float = 0.0
+    index_durations: dict = field(default_factory=dict)  # index_name -> routing duration in seconds
 
     def counts_for(self, index_name):
         c = self.counts.get(index_name) or {}
@@ -97,15 +102,32 @@ def _abs_folder(path):
     return p.rstrip(os.sep) or os.sep
 
 
+def _same_or_parent_norm(parent_norm, child_norm):
+    """True when already-normalized `parent_norm` equals or is an ancestor of `child_norm`."""
+    if not parent_norm or not child_norm:
+        return False
+    if child_norm == parent_norm:
+        return True
+    prefix = os.sep if parent_norm == os.sep else parent_norm + os.sep
+    return child_norm.startswith(prefix)
+
+
+def _memo_norm(cache):
+    """Per-call path normalizer backed by `cache` so repeated paths do not re-run realpath()."""
+    def _norm(path):
+        if not path or not isinstance(path, str):
+            return ""
+        hit = cache.get(path)
+        if hit is None:
+            hit = norm_folder(path)
+            cache[path] = hit
+        return hit
+    return _norm
+
+
 def is_same_or_parent(parent, child):
     """True when `parent` equals `child` or is an ancestor directory of `child`."""
-    p, c = norm_folder(parent), norm_folder(child)
-    if not p or not c:
-        return False
-    if c == p:
-        return True
-    prefix = os.sep if p == os.sep else p + os.sep
-    return c.startswith(prefix)
+    return _same_or_parent_norm(norm_folder(parent), norm_folder(child))
 
 
 def _to_epoch(val):
@@ -236,20 +258,24 @@ def _slugs_for(path_str):
     return {re.sub(r"[^A-Za-z0-9-]", "-", path_str), path_str.replace("/", "-")}
 
 
-def _folder_match_len(candidate_norm, candidate_abs, real_folders, slug_names):
+def _folder_match_len(candidate_norm, candidate_abs, real_folders, slug_names,
+                      home_norm=None, norm_fn=norm_folder):
     """Length of the longest project folder matching `candidate`, or -1 when none matches."""
+    if home_norm is None:
+        home_norm = norm_fn(str(Path.home()))
     best = -1
     for pf in real_folders:
-        if is_same_or_parent(pf, str(Path.home())):
+        pfn = norm_fn(pf)
+        if _same_or_parent_norm(pfn, home_norm):
             continue
-        if is_same_or_parent(pf, candidate_norm):
-            best = max(best, len(pf))
+        if _same_or_parent_norm(pfn, candidate_norm):
+            best = max(best, len(pfn))
     if slug_names:
         for base in dict.fromkeys(x for x in (candidate_norm, candidate_abs) if x):
             p = Path(base)
             for anc in (p, *p.parents):
                 anc_str = str(anc).rstrip(os.sep) or os.sep
-                if is_same_or_parent(anc_str, str(Path.home())):
+                if _same_or_parent_norm(norm_fn(anc_str), home_norm):
                     continue
                 if _slugs_for(anc_str) & slug_names:
                     best = max(best, len(anc_str))
@@ -280,38 +306,55 @@ def validate_catch_all(reg, settings):
     return name
 
 
+def _resolve_folder_target(run, index_folders, git_lookup=None, norm_fn=norm_folder, home_norm=None):
+    """Single winning index name from project-folder matching (including git main checkout), or None."""
+    if not run.folder:
+        return None
+    norm_run = norm_fn(run.folder)
+    abs_run = _abs_folder(run.folder)
+    candidates = [(norm_run, abs_run)]
+    main = git_lookup(run.folder) if git_lookup is not None else git_main_checkout(run.folder)
+    if main and main != norm_run:
+        candidates.append((main, main))
+    hits = []
+    for idx_name, (real_folders, slug_names) in index_folders.items():
+        best = max(_folder_match_len(cn, ca, real_folders, slug_names,
+                                     home_norm=home_norm, norm_fn=norm_fn)
+                   for cn, ca in candidates)
+        if best >= 0:
+            hits.append((best, idx_name))
+    if hits:
+        top = max(ml for ml, _ in hits)
+        winners = sorted({ix for ml, ix in hits if ml == top})
+        if len(winners) == 1:
+            return winners[0]
+    return None
+
+
 def resolve_run(run, reg, ledger, index_folders, catch_all=None, git_lookup=None,
-                protected_groups=None):
+                protected_groups=None, norm_fn=None, home_norm=None):
     """Resolve a run while preserving the folder owner's protected group."""
     protected_groups = (fleetwatch_settings.DEFAULT_PROTECTED_GROUPS if protected_groups is None
                         else protected_groups)
-    folder_target = None
+    if norm_fn is None:
+        norm_fn = _memo_norm({})
+    if home_norm is None:
+        home_norm = norm_fn(str(Path.home()))
     # The folder owner is needed before launch selection to enforce the protection floor.
-    if run.folder:
-        norm_run = norm_folder(run.folder)
-        abs_run = _abs_folder(run.folder)
-        candidates = [(norm_run, abs_run)]
-        main = git_lookup(run.folder) if git_lookup is not None else git_main_checkout(run.folder)
-        if main and main != norm_run:
-            candidates.append((main, main))
-        hits = []
-        for idx_name, (real_folders, slug_names) in index_folders.items():
-            best = max(_folder_match_len(cn, ca, real_folders, slug_names)
-                       for cn, ca in candidates)
-            if best >= 0:
-                hits.append((best, idx_name))
-        if hits:
-            top = max(ml for ml, _ in hits)
-            winners = sorted({ix for ml, ix in hits if ml == top})
-            if len(winners) == 1:
-                folder_target = winners[0]
+    folder_target = _resolve_folder_target(
+        run, index_folders, git_lookup=git_lookup, norm_fn=norm_fn, home_norm=home_norm)
     if folder_target and fleetwatch_settings.is_protected(
             reg["indexes"][folder_target].get("group"), protected_groups):
         return Placement(run, folder_target, REASON_FOLDER)
 
     if run.folder and run.start_time is not None:
+        run_norm = norm_fn(run.folder)
         matches = []
         for e in ledger:
+            # Check the launch time window before path normalization to avoid realpath() on old entries.
+            ts_epoch = e.get("ts_epoch")
+            if ts_epoch is None or not 0 <= run.start_time - ts_epoch <= LAUNCH_WINDOW_S:
+                continue
             tool = str(e.get("tool") or "")
             tool_matches = (tool == "multi-review" and run.provider in ("codex", "antigravity")
                             or run.provider == "codex" and tool.startswith("codex")
@@ -319,29 +362,31 @@ def resolve_run(run, reg, ledger, index_folders, catch_all=None, git_lookup=None
             if not tool_matches:
                 continue
             cwd = e.get("cwd")
-            if not cwd or is_same_or_parent(cwd, str(Path.home())):
+            if not cwd:
+                continue
+            cwd_norm = norm_fn(cwd)
+            if _same_or_parent_norm(cwd_norm, home_norm):
                 continue
             session_cwd = e.get("session_cwd")
-            if session_cwd and norm_folder(cwd) != norm_folder(session_cwd) and \
-                    is_same_or_parent(cwd, session_cwd):
-                continue
-            if (e.get("ts_epoch") is None or
-                    not 0 <= run.start_time - e["ts_epoch"] <= LAUNCH_WINDOW_S or
-                    not is_same_or_parent(cwd, run.folder)):
+            if session_cwd:
+                scwd_norm = norm_fn(session_cwd)
+                if cwd_norm != scwd_norm and _same_or_parent_norm(cwd_norm, scwd_norm):
+                    continue
+            if not _same_or_parent_norm(cwd_norm, run_norm):
                 continue
             target = launcher_index(reg, e.get("session_name"), e.get("session_id"))
             if target is not None:
                 own_folders = index_folders.get(target, ([], set()))[0]
-                if any(norm_folder(cwd) != norm_folder(own) and
-                       is_same_or_parent(cwd, own) for own in own_folders):
+                if any(cwd_norm != norm_fn(own) and
+                       _same_or_parent_norm(cwd_norm, norm_fn(own)) for own in own_folders):
                     continue
-                matches.append((e, target))
+                matches.append((e, target, cwd_norm))
         if matches:
-            groups = {reg["indexes"][target].get("group") for _e, target in matches}
+            groups = {reg["indexes"][target].get("group") for _e, target, _cn in matches}
             if len(groups) > 1:
                 return Placement(run, catch_all, REASON_CATCH_ALL if catch_all else REASON_UNPLACED)
-            chosen, target = max(matches, key=lambda pair: (len(norm_folder(pair[0]["cwd"])),
-                                                        pair[0]["ts_epoch"], pair[0].get("line_no", 0)))
+            _chosen, target, _cn = max(matches, key=lambda item: (
+                len(item[2]), item[0]["ts_epoch"], item[0].get("line_no", 0)))
             return Placement(run, target, REASON_LAUNCH)
     if folder_target:
         return Placement(run, folder_target, REASON_FOLDER)
@@ -393,11 +438,13 @@ def _claimed_by_standalone(reg, sources):
         claims.append((src, root, sess_set))
 
     def is_claimed(provider, sid, path):
+        if not claims:
+            return False
         pnorm = norm_folder(str(path))
         for src, root, sess_set in claims:
             if src != provider:
                 continue
-            if not is_same_or_parent(root, pnorm):
+            if not _same_or_parent_norm(root, pnorm):
                 continue
             if sess_set is None or sid in sess_set:
                 return True
@@ -411,7 +458,7 @@ def _file_sig(path):
     return [st.st_size, st.st_mtime_ns]
 
 
-def discover_runs(sources, settings, cache_path=None, claimed_fn=None):
+def discover_runs(sources, settings, cache_path=None, claimed_fn=None, stats=None):
     """Discover all agent runs across provider `sources` ({provider_name: source_cls}).
 
     Returns (runs, all_present_by_provider, unreadable_by_provider). Metadata is cached by file signature when
@@ -422,6 +469,8 @@ def discover_runs(sources, settings, cache_path=None, claimed_fn=None):
     runs = []
     all_present = {}
     unreadable = {}
+    cache_hits = 0
+    cache_misses = 0
     for provider, src_cls in sorted(sources.items()):
         dirs = [d for d in settings.source_dirs(provider, getattr(src_cls, "default_path", None))
                 if d.is_dir()]
@@ -431,10 +480,15 @@ def discover_runs(sources, settings, cache_path=None, claimed_fn=None):
             continue
         src = src_cls()
         file_sig = getattr(src, "file_sig", _file_sig)
-        keep, _skipped = src.list(dirs, None, (), "all", False)
+        list_runs = getattr(src, "list_runs", None)
+        if callable(list_runs):
+            entries = list_runs(dirs)
+        else:
+            keep, _skipped = src.list(dirs, None, (), "all", False)
+            entries = [(sid, path) for _sort_key, sid, path in keep]
         present = set()
         failed = set()
-        for _sort_key, sid, path in keep:
+        for sid, path in entries:
             present.add(sid)
             if claimed_fn is not None and claimed_fn(provider, sid, path):
                 continue
@@ -445,17 +499,32 @@ def discover_runs(sources, settings, cache_path=None, claimed_fn=None):
                 failed.add(sid)
                 continue
             cached = old_cache.get(key)
-            if isinstance(cached, dict) and cached.get("sig") == sig:
+            if (isinstance(cached, dict) and cached.get("sig") == sig
+                    and (cached.get("folder") is not None or cached.get("start_time") is not None)):
+                cache_hits += 1
                 folder = cached.get("folder")
                 start_epoch = cached.get("start_time")
             else:
+                cache_misses += 1
                 try:
                     folder, raw_ts = src.run_meta(path)
                 except Exception:
                     failed.add(sid)
                     continue
                 start_epoch = _to_epoch(raw_ts) if raw_ts is not None else None
+                if (folder is None or start_epoch is None) and getattr(src, "transient_failure", False):
+                    failed.add(sid)
+                    continue
+            if folder is None and start_epoch is None:
+                # A (None, None) result can come from a transient read error (OSError,
+                # sqlite3.Error, ZstdError, Antigravity ShapeError); leave it uncached so
+                # the next refresh retries it.
+                failed.add(sid)
+                continue
             if folder is None or start_epoch is None:
+                # Partially readable files (missing cwd or start time only) are cached by sig
+                # with their known field preserved so unchanged unroutable files stay cached.
+                new_cache[key] = {"sig": sig, "folder": folder, "start_time": start_epoch}
                 failed.add(sid)
                 continue
             new_cache[key] = {"sig": sig, "folder": folder, "start_time": start_epoch}
@@ -465,6 +534,9 @@ def discover_runs(sources, settings, cache_path=None, claimed_fn=None):
         unreadable[provider] = failed
     if cache_path and new_cache != old_cache:
         _save_meta_cache(cache_path, new_cache)
+    if stats is not None:
+        stats["cache_hits"] = cache_hits
+        stats["cache_misses"] = cache_misses
     return runs, all_present, unreadable
 
 
@@ -472,23 +544,28 @@ def resolve_all(reg, settings, sources, ledger=None, ledger_path=None, git_cmd=N
                 cache_path=None, project_dirs_fn=None, runs=None, all_present=None,
                 placement_path=None):
     """Discover and resolve all agent runs against `reg` and return a RoutingPlan."""
+    t_start = time.monotonic()
     catch_all = validate_catch_all(reg, settings)
     if ledger is None:
         ledger = launch.read_ledger(ledger_path)
     unreadable = {}
+    disc_stats = {}
     if runs is None:
         claimed_fn = _claimed_by_standalone(reg, sources)
         runs, all_present, unreadable = discover_runs(sources, settings, cache_path=cache_path,
-                                                      claimed_fn=claimed_fn)
+                                                      claimed_fn=claimed_fn, stats=disc_stats)
     elif all_present is None:
         all_present = {}
         for r in runs:
             all_present.setdefault(r.provider, set()).add(r.session_id)
 
     index_folders = {}
+    index_durations = {}
     for name, entry in (reg.get("indexes") or {}).items():
         if _is_claude_session_entry(entry):
+            idx_t0 = time.monotonic()
             index_folders[name] = index_project_folders(entry, project_dirs_fn=project_dirs_fn)
+            index_durations[name] = time.monotonic() - idx_t0
 
     git_cache = {}
 
@@ -497,7 +574,19 @@ def resolve_all(reg, settings, sources, ledger=None, ledger_path=None, git_cmd=N
             git_cache[folder] = git_main_checkout(folder, git_cmd=git_cmd)
         return git_cache[folder]
 
-    plan = RoutingPlan(all_present=all_present, unreadable=unreadable)
+    norm_fn = _memo_norm({})
+    home_norm = norm_fn(str(Path.home()))
+    has_protected_folder_index = any(
+        fleetwatch_settings.is_protected(reg["indexes"][n].get("group"), settings.protected_groups)
+        for n in index_folders
+    )
+
+    plan = RoutingPlan(
+        all_present=all_present,
+        unreadable=unreadable,
+        cache_hits=disc_stats.get("cache_hits", 0),
+        cache_misses=disc_stats.get("cache_misses", 0),
+    )
     placements_file = Path(placement_path) if placement_path else None
     try:
         stored = json.loads(placements_file.read_text()) if placements_file else {}
@@ -509,19 +598,32 @@ def resolve_all(reg, settings, sources, ledger=None, ledger_path=None, git_cmd=N
     for run in runs:
         if run.folder is None or run.start_time is None:
             continue
-        placement = resolve_run(run, reg, ledger, index_folders, catch_all=catch_all,
-                                git_lookup=git_lookup, protected_groups=settings.protected_groups)
+        r_t0 = time.monotonic()
         key = "%s:%s" % (run.provider, run.session_id)
         old = stored.get(key)
         if isinstance(old, dict) and old.get("index") in reg["indexes"]:
-            old_group = reg["indexes"][old["index"]].get("group")
-            new_group = (reg["indexes"][placement.index].get("group") if placement.index else None)
-            if not (placement.reason == REASON_FOLDER and
-                    fleetwatch_settings.is_protected(new_group, settings.protected_groups)
-                    and not fleetwatch_settings.is_protected(old_group, settings.protected_groups)):
-                placement = Placement(run, old["index"], old.get("reason", REASON_FOLDER))
+            old_idx = old["index"]
+            old_group = reg["indexes"][old_idx].get("group")
+            # A stored placement only moves if a folder rule finds a protected index for an unprotected run.
+            if (fleetwatch_settings.is_protected(old_group, settings.protected_groups)
+                    or not has_protected_folder_index):
+                placement = Placement(run, old_idx, old.get("reason", REASON_FOLDER))
+            else:
+                folder_target = _resolve_folder_target(
+                    run, index_folders, git_lookup=git_lookup, norm_fn=norm_fn, home_norm=home_norm)
+                if folder_target and fleetwatch_settings.is_protected(
+                        reg["indexes"][folder_target].get("group"), settings.protected_groups):
+                    placement = Placement(run, folder_target, REASON_FOLDER)
+                else:
+                    placement = Placement(run, old_idx, old.get("reason", REASON_FOLDER))
+        else:
+            placement = resolve_run(run, reg, ledger, index_folders, catch_all=catch_all,
+                                    git_lookup=git_lookup, protected_groups=settings.protected_groups,
+                                    norm_fn=norm_fn, home_norm=home_norm)
+        r_dur = time.monotonic() - r_t0
         if placement.index:
             updated[key] = {"index": placement.index, "reason": placement.reason}
+            index_durations[placement.index] = index_durations.get(placement.index, 0.0) + r_dur
         plan.placements.append(placement)
         if placement.index is None:
             plan.unplaced.append(placement)
@@ -533,6 +635,8 @@ def resolve_all(reg, settings, sources, ledger=None, ledger_path=None, git_cmd=N
             c[placement.reason] = c.get(placement.reason, 0) + 1
     if placements_file and updated != stored:
         _save_placements(placements_file, updated)
+    plan.index_durations = index_durations
+    plan.duration_s = time.monotonic() - t_start
     return plan
 
 

@@ -1,0 +1,762 @@
+"""Intent updates preserve status fields and refuse accidental losses."""
+import io
+import json
+import os
+import sys
+import threading
+import time
+import unittest
+from datetime import datetime, timedelta
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from test_v7 import Tree
+from fleetwatch import data, prune, resume, status, write_status
+
+
+class StatusIntent(Tree):
+    def setUp(self):
+        super().setUp()
+        self.reg("My Session", "sid-9", pid=300)
+        self.target = os.path.join(self.paths["status"], "my-session.json")
+        self.ppids = {500: 400, 400: 300, 300: 1}
+
+    def command(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        code = status.run(list(argv), out, err, paths=self.paths, ppids=self.ppids, start_pid=500)
+        return code, out.getvalue(), err.getvalue()
+
+    def write_status(self, payload, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        code = write_status.run(list(argv), io.StringIO(json.dumps(payload)), out, err,
+                                paths=self.paths, ppids=self.ppids, start_pid=500)
+        return code, out.getvalue(), err.getvalue()
+
+    def doc(self):
+        with open(self.target) as fh:
+            return json.load(fh)
+
+    def raw(self):
+        with open(self.target, "rb") as fh:
+            return fh.read()
+
+    def test_scope_commands_round_trip(self):
+        self.command("working-on", "Keep this")
+        self.assertEqual(self.command("scope"), (0, "Scope: all areas on\n", ""))
+        self.assertEqual(self.command("scope", "  Release\t  Notes ", "off")[0], 0)
+        self.assertEqual(self.command("scope", "Billing", "off")[0], 0)
+        self.assertEqual(self.doc()["scope"], {"release notes": False, "billing": False})
+        self.assertEqual(self.doc()["working_on"], "Keep this")
+        self.assertEqual(self.command("scope"), (0, "Scope off: billing, release notes\n", ""))
+        self.assertIn("Scope off: billing, release notes\n", self.command("show")[1])
+        self.assertEqual(self.command("scope", "RELEASE NOTES", "on")[0], 0)
+        self.assertEqual(self.doc()["scope"], {"billing": False})
+        self.assertEqual(self.command("scope", "billing", "on")[0], 0)
+        self.assertNotIn("scope", self.doc())
+        self.assertNotIn("Scope", self.command("show")[1])
+
+    def test_scope_refuses_everyone(self):
+        self.command("working-on", "Keep this")
+        before = self.raw()
+        code, _, err = self.command("scope", " Everyone ", "off")
+        self.assertNotEqual(code, 0)
+        self.assertIn("everyone", err)
+        self.assertEqual(self.raw(), before)
+        code, _, err = self.write_status({"scope": {"EVERYONE": False}})
+        self.assertNotEqual(code, 0)
+        self.assertIn("everyone", err)
+        self.assertEqual(self.raw(), before)
+
+    def test_scope_refuses_a_twenty_first_entry(self):
+        for i in range(20):
+            code, _, err = self.command("scope", "area %d" % i, "off")
+            self.assertEqual(code, 0, err)
+        before = self.raw()
+        code, _, err = self.command("scope", "overflow", "off")
+        self.assertNotEqual(code, 0)
+        self.assertIn("20", err)
+        self.assertEqual(self.raw(), before)
+        excessive = {**self.doc()["scope"], "overflow": False}
+        code, _, err = self.write_status({"scope": excessive})
+        self.assertNotEqual(code, 0)
+        self.assertIn("20", err)
+        self.assertEqual(self.raw(), before)
+
+    def test_scope_payload_validates_and_normalizes_keys(self):
+        for bad, message in (([], "object"), ({"billing": 0}, "boolean"), ({" ": False}, "1 to 40"),
+                             ({"x" * 41: False}, "1 to 40"), ({"x\x7fy": False}, "control")):
+            with self.subTest(scope=bad):
+                code, _, err = self.write_status({"scope": bad})
+                self.assertNotEqual(code, 0)
+                self.assertIn(message, err)
+                self.assertFalse(os.path.exists(self.target))
+        code, _, err = self.write_status({"scope": {" Straße\t  Notes ": False, "Shipping": True}})
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.doc()["scope"], {"strasse notes": False})
+
+    def test_full_write_drops_omitted_scope_and_reports_it(self):
+        code, _, err = self.write_status({"scope": {"release": False}})
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.doc()["scope"], {"release": False})
+        code, _, err = self.write_status({"working_on": "Reviewing docs"})
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("scope", self.doc())
+        self.assertIn('this write drops the scope the last status declared; send "scope" on every write', err)
+
+    def test_takeover_full_write_keeps_omitted_scope(self):
+        code, _, err = self.write_status({"scope": {"release": False}})
+        self.assertEqual(code, 0, err)
+        self.reg("My Session", "sid-next", pid=300)
+        code, out, err = self.write_status({"working_on": "Reviewing docs"})
+        self.assertEqual(code, 0, err)
+        self.assertIn("took over status file from session sid-9", out)
+        self.assertEqual(self.doc()["sessionId"], "sid-next")
+        self.assertEqual(self.doc()["scope"], {"release": False})
+        self.assertNotIn("drops the scope", err)
+
+    def test_unnamed_write_uses_clean_folder_and_id(self):
+        self.reg("Quick Fox", "abcdef01-2345", pid=300,
+                 extra={"nameSource": "derived", "cwd": "/Users/alex/My\x1b Project/"})
+        target = os.path.join(self.paths["status"], "my-project-abcdef01.json")
+        self.assertEqual(self.write_status({}, "--print-path"), (0, target + "\n", ""))
+        code, _, err = self.write_status({"working_on": "Reviewing docs"})
+        self.assertEqual(code, 0, err)
+        self.assertEqual(os.listdir(self.paths["status"]), [os.path.basename(target)])
+        with open(target) as fh:
+            doc = json.load(fh)
+        self.assertEqual(doc["session"], "My Project abcdef01")
+        self.assertEqual(doc["sessionId"], "abcdef01-2345")
+        self.assertIs(doc["unnamed"], True)
+        code, out, err = self.command("show", "--json")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out), doc)
+
+    def test_unnamed_status_uses_session_when_no_folder(self):
+        self.reg("Quick Fox", "abcdef01-2345", pid=300, extra={"nameSource": "derived", "cwd": None})
+        code, _, err = self.command("working-on", "Reviewing docs")
+        self.assertEqual(code, 0, err)
+        with open(os.path.join(self.paths["status"], "session-abcdef01.json")) as fh:
+            doc = json.load(fh)
+        self.assertEqual(doc["session"], "session abcdef01")
+        self.assertIs(doc["unnamed"], True)
+
+    def test_unnamed_helpers_keep_existing_refusal(self):
+        for name, entrypoint in (("wt-docs", "cli"), ("Quick Fox", "sdk-cli")):
+            with self.subTest(name=name, entrypoint=entrypoint):
+                self.reg(name, "abcdef01-2345", pid=300,
+                         extra={"nameSource": "derived", "entrypoint": entrypoint})
+                for code, _, err in (self.command("working-on", "Reviewing docs"),
+                                     self.write_status({"working_on": "Reviewing docs"})):
+                    self.assertEqual(code, 3, err)
+                    self.assertIn("helper sessions don't write status; the session that started you does", err)
+                self.assertEqual(os.listdir(self.paths["status"]), [])
+
+    def test_forced_derived_helper_keeps_its_registry_name(self):
+        self.reg("wt-docs", "abcdef01-2345", pid=300,
+                 extra={"nameSource": "derived", "cwd": "/Users/alex/docs"})
+        target = os.path.join(self.paths["status"], "wt-docs.json")
+        self.assertEqual(self.write_status({}, "--print-path"), (0, target + "\n", ""))
+        code, _, err = self.write_status({"working_on": "Reviewing docs"}, "--force")
+        self.assertEqual(code, 0, err)
+        code, out, err = self.command("--force", "show", "--json")
+        self.assertEqual(code, 0, err)
+        doc = json.loads(out)
+        self.assertEqual(doc["session"], "wt-docs")
+        self.assertEqual(doc["working_on"], "Reviewing docs")
+        self.assertNotIn("unnamed", doc)
+
+    def test_unnamed_rename_keeps_items_and_ids(self):
+        sid = "abcdef01-2345"
+        extra = {"nameSource": "derived", "cwd": "/Users/alex/docs"}
+        automatic = os.path.join(self.paths["status"], "docs-abcdef01.json")
+        renamed = os.path.join(self.paths["status"], "release-docs.json")
+        for writer in ("status", "write-status"):
+            with self.subTest(writer=writer):
+                self.reg("Quick Fox", sid, pid=300, extra=extra)
+                code, _, err = self.command("question", "add", "Which form?")
+                self.assertEqual(code, 0, err)
+                self.assertEqual(self.command("todo", "add", "Send form", "--due", "2026-12-10")[0], 0)
+                with open(automatic) as fh:
+                    before = json.load(fh)
+                self.assertIs(before["unnamed"], True)
+                self.reg("Release Docs", sid, pid=300, extra={**extra, "nameSource": "user"})
+                if writer == "status":
+                    code, _, err = self.command("working-on", "Reviewing docs")
+                else:
+                    code, _, err = self.write_status({"working_on": "Reviewing docs", "questions": ["Which form?"],
+                        "upcoming": [{"what": "Send form", "due": "2026-12-10", "kind": "todo", "yours": True}]})
+                self.assertEqual(code, 0, err)
+                self.assertFalse(os.path.exists(automatic))
+                with open(renamed) as fh:
+                    after = json.load(fh)
+                self.assertEqual(after["session"], "Release Docs")
+                self.assertEqual(after["sessionId"], sid)
+                self.assertNotIn("unnamed", after)
+                self.assertEqual(after["questions"], before["questions"])
+                self.assertEqual(after["upcoming"], before["upcoming"])
+                os.unlink(renamed)
+
+    def test_unnamed_sessions_in_one_folder_have_distinct_files(self):
+        for sid in ("abcdef01-2345", "fedcba98-7654"):
+            self.reg("Quick Fox", sid, pid=300, extra={"nameSource": "derived", "cwd": "/Users/alex/docs"})
+            code, _, err = self.write_status({"working_on": "Reviewing docs"})
+            self.assertEqual(code, 0, err)
+        self.assertEqual(sorted(os.listdir(self.paths["status"])), ["docs-abcdef01.json", "docs-fedcba98.json"])
+
+    def test_commands_and_legacy_readers(self):
+        due = (datetime.now().astimezone().date() + timedelta(days=3)).isoformat()
+        self.assertEqual(self.command("todo", "add", "Send form", "--due", due)[0], 0)
+        item = self.doc()["upcoming"][0]
+        self.assertRegex(item["id"], r"^[0-9a-f]{8}$")
+        self.assertTrue(item["yours"])
+        self.assertEqual(self.command("question", "add", "Which form?")[0], 0)
+        q = self.doc()["questions"][0]
+        self.assertRegex(q["id"], r"^[0-9a-f]{8}$")
+        self.assertEqual(data.items_of(self.doc()["questions"])[0][0], "Which form?")
+        self.assertEqual(data.session_upcoming(self.doc(), "My Session", [])[0]["what"], "Send form")
+        self.assertEqual(prune.open_items(self.doc()), (1, 1))
+        self.assertEqual(resume.left_of(self.doc())["questions"], 1)
+        self.assertEqual(self.command("working-on", "Waiting for form")[0], 0)
+        code, out, _ = self.command("show", "--json")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["working_on"], "Waiting for form")
+        self.assertEqual(self.command("question", "answer", q["id"])[0], 0)
+        self.assertEqual(self.command("todo", "done", item["id"])[0], 0)
+        self.assertEqual(self.doc()["questions"], [])
+        self.assertEqual(self.doc()["upcoming"], [])
+
+    def test_ambiguous_match_refused_with_candidates(self):
+        self.command("todo", "add", "Send first form", "--due", "2026-12-10")
+        self.command("todo", "add", "Send second form", "--due", "2026-12-11")
+        before = self.raw()
+        code, _, err = self.command("todo", "remove", "form")
+        self.assertEqual(code, 2)
+        self.assertIn("Send first form", err)
+        self.assertIn("Send second form", err)
+        self.assertEqual(self.raw(), before)
+        code, _, err = self.command("todo", "remove", "missing")
+        self.assertEqual(code, 2)
+        self.assertIn("Send first form", err)
+        self.assertEqual(self.raw(), before)
+
+    def test_clear_one_list_preserves_other_fields(self):
+        self.command("todo", "add", "Send form", "--due", "2026-12-10")
+        self.command("question", "add", "Which form?")
+        self.command("working-on", "Waiting")
+        self.assertEqual(self.command("clear", "--questions")[0], 0)
+        self.assertEqual(self.doc()["questions"], [])
+        self.assertEqual(len(self.doc()["upcoming"]), 1)
+        self.assertEqual(self.command("clear", "--upcoming")[0], 0)
+        self.assertEqual(self.doc()["upcoming"], [])
+        self.assertEqual(self.doc()["working_on"], "Waiting")
+
+    def test_legacy_items_gain_ids_without_changing_reader_text(self):
+        self.write_status({"upcoming": [{"what": "Legacy", "due": "2026-12-10", "yours": True}],
+                           "questions": ["Old question"]})
+        code, out, _ = self.command("show")
+        self.assertEqual(code, 0)
+        self.assertIn("Old question", out)
+        self.assertNotIn("id", self.doc()["upcoming"][0])
+        self.command("working-on", "Active")
+        doc = self.doc()
+        self.assertEqual(doc["upcoming"][0]["what"], "Legacy")
+        self.assertEqual(doc["questions"][0]["q"], "Old question")
+        self.assertIn("id", doc["upcoming"][0])
+        self.assertIn("id", doc["questions"][0])
+
+    def test_write_status_guard_and_explicit_change(self):
+        due = (datetime.now().astimezone().date() + timedelta(days=3)).isoformat()
+        later = (datetime.now().astimezone().date() + timedelta(days=10)).isoformat()
+        self.write_status({"upcoming": [{"what": "Send form", "due": due, "yours": True}]})
+        before = self.raw()
+        code, _, err = self.write_status({"working_on": "x"})
+        self.assertEqual(code, 2)
+        self.assertIn("Send form", err)
+        self.assertEqual(self.raw(), before)
+        code, _, _ = self.write_status({"upcoming": [{"what": "Send form", "due": later,
+                                                       "yours": True}]})
+        self.assertEqual(code, 2)
+        self.assertEqual(self.raw(), before)
+        code, _, _ = self.write_status({"upcoming": [{"what": "Send form", "due": later,
+                                                       "yours": True}]}, "--change", "Send form")
+        self.assertEqual(code, 0)
+        code, _, err = self.write_status({"session": "untrusted", "sessionId": "wrong", "updated": "old",
+                                          "upcoming": []}, "--drop", "Send form")
+        self.assertEqual(code, 0, err)
+        self.assertIn("Send form", err)
+        self.assertEqual(self.doc()["sessionId"], "sid-9")
+
+    def test_near_due_nonowner_is_protected_but_far_due_is_not(self):
+        near = (datetime.now().astimezone().date() + timedelta(days=7)).isoformat()
+        far = (datetime.now().astimezone().date() + timedelta(days=8)).isoformat()
+        self.write_status({"upcoming": [{"what": "Near event", "due": near},
+                                         {"what": "Far event", "due": far}]})
+        before = self.raw()
+        code, _, err = self.write_status({"upcoming": []})
+        self.assertEqual(code, 2)
+        self.assertIn("Near event", err)
+        self.assertEqual(self.raw(), before)
+        code, _, err = self.write_status({"upcoming": [{"what": "Near event", "due": near}]})
+        self.assertEqual(code, 0)
+        self.assertIn("removed", err)
+        self.assertIn("Far event", err)
+
+    def test_ownership_change_requires_named_override_and_done_marker_completes(self):
+        due = (datetime.now().astimezone().date() + timedelta(days=3)).isoformat()
+        self.write_status({"upcoming": [{"what": "Owner task", "due": due, "yours": True}]})
+        old = self.raw()
+        payload = {"upcoming": [{"what": "Owner task", "due": due, "yours": False}]}
+        self.assertEqual(self.write_status(payload)[0], 2)
+        self.assertEqual(self.raw(), old)
+        self.assertEqual(self.write_status(payload, "--change", "Owner task")[0], 0)
+        self.write_status({"upcoming": [{"what": "Owner task", "due": due, "yours": True}]})
+        code, _, err = self.write_status({"upcoming": [{"what": "Owner task", "due": due,
+                                                         "yours": True, "done": True}]})
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.doc()["upcoming"], [])
+
+    def test_duplicate_items_cannot_be_silently_collapsed_or_named_ambiguously(self):
+        due = (datetime.now().astimezone().date() + timedelta(days=2)).isoformat()
+        item = {"what": "Repeated", "due": due, "yours": True}
+        self.write_status({"upcoming": [item, item]})
+        before = self.raw()
+        code, _, err = self.write_status({"upcoming": [item]})
+        self.assertEqual(code, 2)
+        self.assertIn("Repeated", err)
+        self.assertEqual(self.raw(), before)
+        code, _, err = self.write_status({"upcoming": []}, "--drop", "Repeated")
+        self.assertEqual(code, 2)
+        self.assertIn("candidates", err)
+        self.assertEqual(self.raw(), before)
+
+    def test_concurrent_adds_keep_both(self):
+        results = []
+        def add(name):
+            results.append(self.command("question", "add", name)[0])
+        threads = [threading.Thread(target=add, args=(name,)) for name in ("First?", "Second?")]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(sorted(results), [0, 0])
+        self.assertEqual({x["q"] for x in self.doc()["questions"]}, {"First?", "Second?"})
+
+    def test_clear_takes_over_stopped_session_and_keeps_items(self):
+        self.write_status({"persona": "Robin", "working_on": "old", "questions": ["Keep?"],
+                           "upcoming": [{"what": "Keep task", "due": "2026-12-10", "yours": True}],
+                           "remind": ["Keep note"]})
+        self.command("working-on", "old")  # assign stable IDs to both items
+        previous = self.doc()
+        self.reg("My Session", "sid-new", pid=300)
+        code, out, err = self.command("working-on", "new")
+        self.assertEqual(code, 0, err)
+        self.assertIn("took over status file from session sid-9 (no longer running)", out)
+        expected = {**previous, "sessionId": "sid-new", "working_on": "new"}
+        expected["updated"] = self.doc()["updated"]
+        self.assertEqual(self.doc(), expected)
+
+    def test_successor_write_takes_over_and_keeps_other_fields(self):
+        self.command("question", "add", "Keep?")
+        self.command("todo", "add", "Keep task", "--due", "2026-12-10")
+        previous = self.doc()
+        self.reg("My Session", "sid-next", pid=300)
+        code, out, err = self.write_status({"working_on": "new"})
+        self.assertEqual(code, 0, err)
+        self.assertIn("took over status file from session sid-9 (no longer running)", out)
+        self.assertEqual(self.doc()["questions"], previous["questions"])
+        self.assertEqual(self.doc()["upcoming"], previous["upcoming"])
+
+    def rename_onto_stopped_name(self):
+        """sid-9 owns my-session.json with items, is renamed to "Bar", and bar.json is sid-2's (stopped)."""
+        self.command("question", "add", "Keep?")
+        self.command("todo", "add", "Keep task", "--due", "2026-12-10")
+        mine = self.doc()
+        bar = os.path.join(self.paths["status"], "bar.json")
+        with open(bar, "w") as fh:
+            json.dump({"session": "Bar", "sessionId": "sid-2", "updated": "2026-11-01T09:00:00+00:00",
+                       "working_on": "stopped work", "questions": [{"q": "Theirs?", "id": "0badf00d"}]}, fh)
+        with open(bar, "rb") as fh:
+            stopped = fh.read()
+        self.reg("Bar", "sid-9", pid=300)
+        return mine, bar, stopped
+
+    def assert_kept_own_file(self, mine, bar, stopped, out, err):
+        parked = os.path.join(self.paths["status"], prune.PRUNED, "bar.json")
+        self.assertTrue(os.path.realpath(parked).startswith(os.path.realpath(self.tmp.name)))
+        with open(bar) as fh:
+            now = json.load(fh)
+        self.assertEqual(now["sessionId"], "sid-9")
+        self.assertEqual(now["session"], "Bar")
+        self.assertEqual(now["questions"], mine["questions"] + [{"q": "Theirs?", "id": "0badf00d"}])
+        self.assertEqual(now["upcoming"], mine["upcoming"])
+        self.assertFalse(os.path.exists(self.target))
+        with open(parked, "rb") as fh:
+            self.assertEqual(fh.read(), stopped)
+        self.assertIn("moved the stopped session sid-2's status file aside to %s" % parked, out)
+        self.assertNotIn("took over", out)
+        self.assertNotIn("removed", err)
+
+    def test_rename_onto_stopped_name_keeps_own_items_via_status(self):
+        mine, bar, stopped = self.rename_onto_stopped_name()
+        code, out, err = self.command("working-on", "renamed")
+        self.assertEqual(code, 0, err)
+        self.assert_kept_own_file(mine, bar, stopped, out, err)
+
+    def test_rename_onto_stopped_name_keeps_own_items_via_write_status(self):
+        mine, bar, stopped = self.rename_onto_stopped_name()
+        code, out, err = self.write_status({"working_on": "renamed", "questions": ["Keep?"],
+                                            "upcoming": [{"what": "Keep task", "due": "2026-12-10",
+                                                          "kind": "todo", "yours": True}]})
+        self.assertEqual(code, 0, err)
+        self.assert_kept_own_file(mine, bar, stopped, out, err)
+
+    def test_rename_onto_stopped_name_guards_own_items(self):
+        mine, bar, stopped = self.rename_onto_stopped_name()
+        code, out, err = self.write_status({"working_on": "renamed"})
+        self.assertEqual(code, 2, out)
+        self.assertIn("refusing to drop protected item 'Keep task'", err)
+        with open(bar, "rb") as fh:
+            self.assertEqual(fh.read(), stopped)
+        self.assertEqual(self.doc(), mine)
+        self.assertFalse(os.path.exists(os.path.join(self.paths["status"], prune.PRUNED)))
+
+    def test_rename_onto_stopped_name_dry_run_moves_nothing(self):
+        mine, bar, stopped = self.rename_onto_stopped_name()
+        code, out, err = self.write_status({"working_on": "renamed", "questions": ["Keep?"],
+                                            "upcoming": [{"what": "Keep task", "due": "2026-12-10",
+                                                          "kind": "todo", "yours": True}]}, "--dry-run")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["questions"], mine["questions"] + [{"q": "Theirs?", "id": "0badf00d"}])
+        with open(bar, "rb") as fh:
+            self.assertEqual(fh.read(), stopped)
+        self.assertEqual(self.doc(), mine)
+        self.assertFalse(os.path.exists(os.path.join(self.paths["status"], prune.PRUNED)))
+
+    STOPPED_ALPHA = {
+        "session": "Alpha", "sessionId": "sid-2", "updated": "2026-11-01T09:00:00+00:00", "working_on": "alpha work",
+        "upcoming": [{"id": "cccc3333", "what": "Overdue form", "due": "2026-11-20", "kind": "deadline", "yours": True},
+                     {"id": "eeee5555", "what": "Finished", "due": "2026-11-21", "kind": "todo", "yours": True,
+                      "done": True},
+                     {"id": "aaaa0001", "what": "Same id as mine", "due": "2026-11-22", "kind": "todo",
+                      "yours": False}],
+        "questions": [{"id": "dddd4444", "q": "Which form?"}],
+        "watches": [{"kind": "pr_stale", "repo": "example-org/widget", "days": 2},
+                    {"kind": "pr_checks_failed", "repo": "example-org/mine"}]}
+
+    def rename_beta_onto_stopped_alpha(self):
+        """sid-9 owns beta.json, then is renamed Alpha; alpha.json is stopped sid-2's, with open items."""
+        self.reg("Beta", "sid-9", pid=300)
+        self.target = os.path.join(self.paths["status"], "beta.json")
+        code, _, err = self.write_status({
+            "working_on": "beta work", "questions": [{"q": "Mine?", "id": "aaaa0002"}],
+            "upcoming": [{"id": "aaaa0001", "what": "My task", "due": "2026-12-10", "kind": "todo", "yours": True}],
+            "watches": [{"kind": "pr_checks_failed", "repo": "Example-Org/Mine"}]})
+        self.assertEqual(code, 0, err)
+        alpha = os.path.join(self.paths["status"], "alpha.json")
+        with open(alpha, "w") as fh:
+            json.dump(self.STOPPED_ALPHA, fh)
+        with open(alpha, "rb") as fh:
+            stopped = fh.read()
+        self.reg("Alpha", "sid-9", pid=300)
+        return alpha, stopped
+
+    def assert_carried(self, alpha, stopped, out):
+        with open(alpha) as fh:
+            now = json.load(fh)
+        self.assertEqual((now["session"], now["sessionId"]), ("Alpha", "sid-9"))
+        self.assertEqual([x["id"] for x in now["upcoming"]], ["aaaa0001", "cccc3333"])
+        self.assertEqual(now["upcoming"][0]["what"], "My task")
+        self.assertEqual(now["upcoming"][1], self.STOPPED_ALPHA["upcoming"][0])
+        self.assertEqual(now["questions"], [{"q": "Mine?", "id": "aaaa0002"}, {"id": "dddd4444", "q": "Which form?"}])
+        self.assertEqual(now["watches"], [{"kind": "pr_checks_failed", "repo": "Example-Org/Mine"},
+                                          {"kind": "pr_stale", "repo": "example-org/widget", "days": 2}])
+        self.assertFalse(os.path.exists(self.target))
+        parked = os.path.join(self.paths["status"], prune.PRUNED, "alpha.json")
+        with open(parked, "rb") as fh:
+            self.assertEqual(fh.read(), stopped)
+        self.assertIn("moved the stopped session sid-2's status file aside to %s" % parked, out)
+        self.assertIn("carried from session sid-2: 1 upcoming item (cccc3333), 1 question (dddd4444), "
+                      "1 watch (pr_stale example-org/widget)", out)
+
+    def test_rename_onto_stopped_name_carries_open_items_via_status(self):
+        alpha, stopped = self.rename_beta_onto_stopped_alpha()
+        code, out, err = self.command("working-on", "renamed")
+        self.assertEqual(code, 0, err)
+        self.assert_carried(alpha, stopped, out)
+
+    def test_rename_onto_stopped_name_carries_open_items_via_write_status(self):
+        alpha, stopped = self.rename_beta_onto_stopped_alpha()
+        code, out, err = self.write_status({"working_on": "renamed", "questions": [{"q": "Mine?", "id": "aaaa0002"}],
+                                            "upcoming": [{"id": "aaaa0001", "what": "My task", "due": "2026-12-10",
+                                                          "kind": "todo", "yours": True}],
+                                            "watches": [{"kind": "pr_checks_failed", "repo": "Example-Org/Mine"}]})
+        self.assertEqual(code, 0, err)
+        self.assert_carried(alpha, stopped, out)
+        self.assertNotIn("removed", err)
+        self.assertNotIn("drops", err)
+
+    def test_carried_items_survive_and_the_parked_copy_restores(self):
+        alpha, stopped = self.rename_beta_onto_stopped_alpha()
+        self.assertEqual(self.command("working-on", "renamed")[0], 0)
+        self.reg("Gamma", "sid-9", pid=300)
+        code, _, err = self.command("working-on", "renamed again")
+        self.assertEqual(code, 0, err)
+        with open(os.path.join(self.paths["status"], "gamma.json")) as fh:
+            self.assertIn("cccc3333", [x["id"] for x in json.load(fh)["upcoming"]])
+        self.assertFalse(os.path.exists(alpha))
+        msg, ok = prune.restore_named(self.paths["status"], "Alpha")
+        self.assertTrue(ok, msg)
+        with open(alpha, "rb") as fh:
+            self.assertEqual(fh.read(), stopped)
+
+    def test_carried_ids_and_session_id_print_clean(self):
+        """The stopped file was written by another session: its ids reach the screen only cleaned."""
+        hostile = "cc\x1b[2J\u2028\u202e" + "x" * 80
+        for via in ("status", "write-status"):
+            with self.subTest(via=via):
+                self.setUp()
+                alpha, _ = self.rename_beta_onto_stopped_alpha()
+                with open(alpha) as fh:
+                    doc = json.load(fh)
+                doc["sessionId"] = "sid-\x1b]0;evil\x07\u2029" + "y" * 80
+                doc["upcoming"][0]["id"] = hostile
+                doc["questions"][0]["id"] = hostile + "q"
+                doc["watches"][0]["repo"] = "example-org/\x1b[31mwidget\u2028"
+                with open(alpha, "w") as fh:
+                    json.dump(doc, fh)
+                if via == "status":
+                    code, out, err = self.command("working-on", "renamed")
+                else:
+                    code, out, err = self.write_status({
+                        "working_on": "renamed", "questions": [{"q": "Mine?", "id": "aaaa0002"}],
+                        "upcoming": [{"id": "aaaa0001", "what": "My task", "due": "2026-12-10", "kind": "todo",
+                                      "yours": True}]})
+                self.assertEqual(code, 0, err)
+                for bad in ("\x1b", "\x07", "\u2028", "\u2029", "\u202e"):
+                    self.assertNotIn(bad, out)
+                lines = out.splitlines()
+                self.assertEqual(len(lines), len(out.split("\n")) - 1, repr(out))
+                moved = [ln for ln in lines if ln.startswith("moved the stopped session ")]
+                carried = [ln for ln in lines if ln.startswith("carried from session ")]
+                self.assertEqual((len(moved), len(carried)), (1, 1), lines)
+                self.assertIn("1 upcoming item (cc[2J", carried[0])
+                self.assertIn("1 question (cc[2J", carried[0])
+                self.assertIn("1 watch (pr_stale example-org/[31mwidget)", carried[0])
+                self.assertNotIn("x" * 41, out)
+                self.assertNotIn("y" * 41, out)
+                with open(alpha) as fh:
+                    self.assertIn(hostile, [x["id"] for x in json.load(fh)["upcoming"]])
+                if via == "status":
+                    # The carried items now live in the caller's file; later output about them is clean too.
+                    code, _, err = self.command("todo", "done", "nothing like it")
+                    self.assertEqual(code, 2)
+                    for bad in ("\x1b", "\u2028", "\u202e"):
+                        self.assertNotIn(bad, err)
+                    for argv in (("show",), ("todo", "done", "Overdue form"), ("question", "answer", "Which form")):
+                        code, out, err = self.command(*argv)
+                        self.assertEqual(code, 0, (argv, err))
+                        self.assertIn("cc[2J", out, argv)
+                        for bad in ("\x1b", "\u2028", "\u202e"):
+                            self.assertNotIn(bad, out, argv)
+
+    def test_rename_carry_dry_run_moves_nothing(self):
+        alpha, stopped = self.rename_beta_onto_stopped_alpha()
+        mine = self.doc()
+        code, out, err = self.write_status({"working_on": "renamed", "upcoming": mine["upcoming"]}, "--dry-run")
+        self.assertEqual(code, 0, err)
+        self.assertEqual([x["id"] for x in json.loads(out)["upcoming"]], ["aaaa0001", "cccc3333"])
+        self.assertEqual([x["id"] for x in json.loads(out)["questions"]], ["dddd4444"])
+        with open(alpha, "rb") as fh:
+            self.assertEqual(fh.read(), stopped)
+        self.assertEqual(self.doc(), mine)
+        self.assertFalse(os.path.exists(os.path.join(self.paths["status"], prune.PRUNED)))
+
+    def test_two_live_sessions_refuse_takeover_without_writing(self):
+        self.command("question", "add", "Keep?")
+        before = self.raw()
+        self.reg("My Session", "sid-next", pid=300)
+        self.reg("Other Session", "sid-9", pid=301)
+        with mock.patch.object(data, "pid_alive", side_effect=lambda pid: pid == 301):
+            for action in (lambda: self.command("working-on", "new"),
+                           lambda: self.write_status({"working_on": "new"})):
+                code, _, err = action()
+                self.assertEqual(code, 2)
+                self.assertIn("/rename", err)
+                self.assertEqual(self.raw(), before)
+
+    def test_recent_busy_session_refuses_takeover(self):
+        self.command("question", "add", "Keep?")
+        before = self.raw()
+        self.reg("My Session", "sid-next", pid=300)
+        self.reg("Former", "sid-9", pid=301,
+                 extra={"status": "busy", "updatedAt": int(time.time() * 1000)})
+        with mock.patch.object(data, "pid_alive", return_value=False):
+            code, _, err = self.write_status({"working_on": "new"})
+        self.assertEqual(code, 2, err)
+        self.assertIn("/rename", err)
+        self.assertEqual(self.raw(), before)
+
+    def test_write_status_reports_removed_questions_without_refusing(self):
+        self.command("question", "add", "Which form?")
+        ident = self.doc()["questions"][0]["id"]
+        code, _, err = self.write_status({"questions": []})
+        self.assertEqual(code, 0, err)
+        self.assertIn("removed question %s: Which form?" % ident, err)
+        self.assertEqual(self.doc()["questions"], [])
+
+    def test_removing_due_from_protected_nonowner_needs_change(self):
+        due = (datetime.now().astimezone().date() + timedelta(days=3)).isoformat()
+        self.write_status({"upcoming": [{"what": "Near event", "due": due, "yours": False}]})
+        before = self.raw()
+        replacement = {"upcoming": [{"what": "Near event", "yours": False}]}
+        code, _, err = self.write_status(replacement)
+        self.assertEqual(code, 2, err)
+        self.assertIn("--change", err)
+        self.assertEqual(self.raw(), before)
+        self.assertEqual(self.write_status(replacement, "--change", "Near event")[0], 0)
+
+    def test_invalid_due_names_item_for_stored_and_new_values(self):
+        self.write_status({"upcoming": [{"what": "Real task", "due": "2026-12-10", "yours": True}]})
+        doc = self.doc()
+        doc["upcoming"][0]["due"] = "bad-date"
+        with open(self.target, "w") as fh:
+            json.dump(doc, fh)
+        code, _, err = self.write_status({})
+        self.assertEqual(code, 2, err)
+        self.assertIn("invalid due for stored item", err)
+        self.assertIn("Real task", err)
+        doc["upcoming"][0]["due"] = "2026-12-10"
+        with open(self.target, "w") as fh:
+            json.dump(doc, fh)
+        code, _, err = self.write_status({"upcoming": [{"what": "Real task", "due": "bad-date", "yours": True}]})
+        self.assertEqual(code, 1, err)
+        self.assertIn("Real task", err)
+
+    def test_invalid_stored_due_can_be_dropped_only_when_named(self):
+        self.command("todo", "add", "Broken task", "--due", "2026-12-10")
+        self.command("todo", "add", "Other task", "--due", "2026-12-11")
+        doc = self.doc()
+        broken, other = doc["upcoming"]
+        broken["due"] = "bad-date"
+        with open(self.target, "w") as fh:
+            json.dump(doc, fh)
+        before = self.raw()
+        with self.subTest(drop="other item"):
+            code, _, err = self.write_status({"upcoming": []}, "--drop", other["id"])
+            self.assertEqual(code, 2, err)
+            self.assertIn("invalid due for stored item 'Broken task'", err)
+            self.assertIn("fleetwatch status todo done %s" % broken["id"], err)
+            self.assertEqual(self.raw(), before)
+        with self.subTest(drop="broken item"):
+            code, _, err = self.write_status({"upcoming": [other]}, "--drop", broken["id"])
+            self.assertEqual(code, 0, err)
+            self.assertIn("removed %s: Broken task" % broken["id"], err)
+            self.assertEqual(self.doc()["upcoming"], [other])
+
+    def test_owner_text_and_kind_edits_under_same_id_need_change(self):
+        self.command("todo", "add", "Original", "--due", "2026-12-10")
+        item = self.doc()["upcoming"][0]
+        before = self.raw()
+        for edits in ({"what": "Rewritten"}, {"kind": "deadline"}):
+            changed = {**item, **edits}
+            code, _, err = self.write_status({"upcoming": [changed]})
+            self.assertEqual(code, 2, err)
+            self.assertIn("--change", err)
+            self.assertEqual(self.raw(), before)
+        self.assertEqual(self.write_status({"upcoming": [{**item, "what": "Rewritten"}]},
+                                           "--change", item["id"])[0], 0)
+
+    def test_duplicate_text_replacements_match_ids_before_text(self):
+        earlier = (datetime.now().astimezone().date() + timedelta(days=2)).isoformat()
+        later = (datetime.now().astimezone().date() + timedelta(days=5)).isoformat()
+        self.command("todo", "add", "Repeated", "--due", later)
+        self.command("todo", "add", "Repeated", "--due", earlier)
+        items = self.doc()["upcoming"]
+        code, _, err = self.write_status({"upcoming": list(reversed(items))})
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.doc()["upcoming"], list(reversed(items)))
+
+    def test_duplicate_text_cannot_spend_another_items_id(self):
+        due = (datetime.now().astimezone().date() + timedelta(days=2)).isoformat()
+        self.command("todo", "add", "Repeated", "--due", due)
+        self.command("todo", "add", "Repeated", "--due", due)
+        first, second = self.doc()["upcoming"]
+        before = self.raw()
+        code, _, err = self.write_status({"upcoming": [second]}, "--drop", second["id"])
+        self.assertEqual(code, 2, err)
+        self.assertIn(first["id"], err)
+        self.assertEqual(self.raw(), before)
+
+    def test_empty_match_and_short_id_prefix_are_refused(self):
+        self.command("question", "add", "Which form?")
+        ident = self.doc()["questions"][0]["id"]
+        before = self.raw()
+        for query in ("", ident[:3]):
+            code, _, err = self.command("question", "answer", query)
+            self.assertEqual(code, 2, err)
+            self.assertEqual(self.raw(), before)
+        self.assertEqual(self.command("question", "answer", ident[:4])[0], 0)
+
+    def test_malformed_status_file_names_path_and_move_aside(self):
+        with open(self.target, "w") as fh:
+            fh.write("{broken")
+        for action in (lambda: self.command("working-on", "new"),
+                       lambda: self.write_status({"working_on": "new"})):
+            code, _, err = action()
+            self.assertEqual(code, 2)
+            self.assertIn(self.target, err)
+            self.assertIn("move it aside", err)
+        with open(self.target) as fh:
+            self.assertEqual(fh.read(), "{broken")
+
+    def test_fallback_scan_is_sorted(self):
+        for filename, value in (("z.json", "last"), ("a.json", "first")):
+            with open(os.path.join(self.paths["status"], filename), "w") as fh:
+                json.dump({"session": "Former", "sessionId": "sid-9", "working_on": value}, fh)
+        original_glob = write_status.glob.glob
+        with mock.patch.object(write_status.glob, "glob", side_effect=lambda pattern: list(reversed(original_glob(pattern)))):
+            code, out, err = self.command("show", "--json")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["working_on"], "first")
+
+    def test_renamed_write_warns_about_watches_from_old_file(self):
+        self.write_status({"watches": [{"kind": "pr_stale", "repo": "example-org/widget", "days": 3}]})
+        self.reg("New Name", "sid-9", pid=300)
+        code, _, err = self.write_status({"working_on": "new"})
+        self.assertEqual(code, 0, err)
+        self.assertIn("drops the 1 watch", err)
+
+    def test_theirs_alias_adds_nonowner_item(self):
+        code, _, err = self.command("todo", "add", "Team event", "--due", "2026-12-10", "--theirs")
+        self.assertEqual(code, 0, err)
+        self.assertFalse(self.doc()["upcoming"][0]["yours"])
+
+    def test_not_yours_alias_adds_nonowner_item(self):
+        code, _, err = self.command("todo", "add", "Team event", "--due", "2026-12-10", "--not-yours")
+        self.assertEqual(code, 0, err)
+        self.assertFalse(self.doc()["upcoming"][0]["yours"])
+
+
+class StatusDocs(unittest.TestCase):
+    readme = Path(__file__).resolve().parents[1] / "README.md"
+
+    def test_setup_leads_with_status_and_uses_full_writes_for_loops(self):
+        instructions = self.readme.read_text().split("```markdown\n   ## fleetwatch: report your status", 1)[1]
+        instructions = instructions.split("   ```", 1)[0]
+        self.assertIn("fleetwatch status", instructions)
+        self.assertLess(instructions.index("fleetwatch status"), instructions.index("fleetwatch write-status"))
+        self.assertRegex(" ".join(instructions.split()), r"loop or schedule.*fleetwatch write-status")
+
+    def test_help_and_readme_describe_takeover_and_protected_omission(self):
+        notes = self.readme.read_text().split("### `fleetwatch write-status` in detail", 1)[1]
+        notes = notes.split("\n## ", 1)[0]
+        help_text = write_status.build_parser().format_help()
+        for source, text in (("README", notes), ("help", help_text)):
+            prose = " ".join(text.replace("`", "").split())
+            with self.subTest(source=source):
+                self.assertNotIn("Absent fields are not written", prose)
+                self.assertIn("A takeover carries the old file forward", prose)
+                self.assertIn("A write that omits upcoming is refused while a protected item is stored", prose)

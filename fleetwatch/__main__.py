@@ -15,12 +15,16 @@ def build_parser():
                "  archive             run | install | uninstall | status: the transcript archive\n"
                "  park [NAME]         mark a session finished for now, with a note\n"
                "  unpark [NAME]       take a session off the parked list\n"
+               "  plugins             sweep | schedule: remove the plugin updater's leftover temp clones\n"
                "  prune               move finished sessions' status files to .pruned/\n"
                "  write-status        write this session's status file from JSON on stdin\n"
+               "  status              change this session's to-dos, questions, or work\n"
                "  launch record       record a Codex or Antigravity launch from a Claude Code hook\n"
+               "  bulletin            add | pending | sent: the fleet lessons bulletin\n"
                "  jump NAME           raise a running session's iTerm2 tab\n"
                "  notify              desktop notifications when something new needs you\n"
                "  watch               run | report | ack | schedule: GitHub watches for stopped sessions\n"
+               "  persona             check | commit | show: person-registered module reads\n"
                "  iterm               install | status | uninstall the hotkey window\n"
                "  install [--dry-run] install and start every scheduled job, retiring older ones\n"
                "  uninstall           stop and remove every scheduled job\n"
@@ -65,6 +69,10 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     if "--demo" not in argv:
         migrate.migrate_defaults()
+    try:
+        sys.stdout.reconfigure(errors="replace")
+    except Exception:  # pragma: no cover
+        pass
     if argv[:1] == ["iterm"]:
         from . import overlay
         return overlay.main(argv[1:])
@@ -74,12 +82,24 @@ def main(argv=None):
     if argv[:1] == ["write-status"]:
         from . import write_status
         return write_status.main(argv[1:])
+    if argv[:1] == ["status"]:
+        from . import status
+        return status.main(argv[1:])
+    if argv[:1] == ["bulletin"]:
+        from . import bulletin
+        return bulletin.main(argv[1:])
     if argv[:1] == ["launch"]:
         from . import launch
         return launch.main(argv[1:])
     if argv[:1] == ["watch"]:
         from . import watches
         return watches.main(argv[1:])
+    if argv[:1] == ["persona"]:
+        from . import persona
+        return persona.main(argv[1:])
+    if argv[:1] == ["plugins"]:
+        from . import plugins
+        return plugins.main(argv[1:])
     if argv[:1] == ["prune"]:
         from . import prune
         return prune.main(argv[1:])
@@ -121,10 +141,6 @@ def main(argv=None):
                      ("jobs", args.jobs_dir), ("status", args.status_dir)):
         if val and not args.demo:
             paths[key] = val
-    try:
-        sys.stdout.reconfigure(errors="replace")
-    except Exception:  # pragma: no cover
-        pass
     interactive = sys.stdout.isatty() and sys.stdin.isatty()
     if args.once or args.json or not interactive:
         from .render_text import snapshot

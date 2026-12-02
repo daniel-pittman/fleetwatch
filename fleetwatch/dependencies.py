@@ -276,9 +276,15 @@ class Job:
                         if p.exists():
                             ctx.say("  kept %s while %s is loaded" % (_home(p), label))
                     return False
-        elif loaded is None and self.installed(m):
-            ctx.say("  %s cannot be asked whether %s is loaded (%s); if it is: %s"
-                    % (m.name, label, m.why_not(), _unload_hint(m, label)))
+        elif loaded is None:
+            existing = [p for p in self._files(m) if p.exists()]
+            if existing:
+                ctx.say("  %s cannot be asked whether %s is loaded (%s); if it is: %s"
+                        % (m.name, label, m.why_not(), _unload_hint(m, label)))
+                for p in existing:
+                    ctx.say("  %s %s because %s may still be loaded"
+                            % ("would keep" if ctx.dry_run else "kept", _home(p), label))
+            return True
         for p in self._files(m):
             if not p.exists():
                 continue
@@ -400,6 +406,8 @@ JOBS = (
                   "sweep removes them", legacy=(archive.LEGACY_LABEL,), last_run=lambda: None,
                   own_live_install=lambda out: archive.install(out),
                   own_live_uninstall=lambda out: archive.uninstall(out), checks_last_run=False),
+    _schedule_job(schedule.PLUGINS, "plugins sweep", "removes the plugin updater's leftover temp clones from "
+                  "the plugin cache"),
 )
 
 FOLDERS = (
@@ -424,7 +432,13 @@ TOOLS = (
     Tool("terminal-notifier", "a click on a notification raising its session",
          "banners still show through osascript; a click does nothing", platforms=("darwin",)),
     Tool("notify-send", "desktop notifications", "notifications print one line instead", platforms=("linux",)),
+    Tool("git", "routing a worktree session's transcript to its repository's index during an index refresh",
+         "a session in a worktree is not matched to its main checkout, so it routes by folder alone"),
     Tool("pdftotext", "reading PDF files in reference folders", "those files are skipped"),
+    Tool("pdftoppm", "reading scanned PDF files in reference folders (pages are rendered for tesseract)",
+         "a scanned PDF fails to convert and is skipped; PDFs with a text layer still read"),
+    Tool("zstd", "reading compressed Codex sessions (.jsonl.zst) during an index refresh",
+         "compressed Codex sessions are skipped; uncompressed ones still read"),
     Tool("pandoc", "reading Office files in reference folders", "those files are skipped"),
     Tool("soffice", "reading older Office files in reference folders", "those files are skipped"),
     Tool("tesseract", "reading scanned files in reference folders", "those files are skipped"),
@@ -586,7 +600,8 @@ def markdown():
              "| Job | What it does | Runs | launchd label (macOS) | systemd unit | Its own install | Replaces |",
              "|---|---|---|---|---|---|---|"]
     for j in JOBS:
-        runs = "kept running" if j.interval_s is None else "every %d minutes" % (j.interval_s // 60)
+        runs = ("kept running" if j.interval_s is None else "every day" if j.interval_s == 86400
+                else "every %d minutes" % (j.interval_s // 60))
         lines.append("| %s | %s (`%s`) | %s | `%s` | `%s` | `%s` | %s |" % (
             j.name, j.purpose, j.command, runs, j.label, j.unit, j.own_install,
             ", ".join("`%s`" % x for x in j.legacy) or ""))
