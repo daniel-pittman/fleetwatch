@@ -9,8 +9,14 @@ def ses(sid, helper_sid=None):
 
 
 def needs(sid, *more):
-    """A Needs-you row; `more` names a child, as in needs(sid, "q", "1")."""
+    """A Needs-you row; `more` names a child, as in needs(sid, "h", ("s", helper_sid))."""
     return views.node_key("needs", ("s", sid), *more)
+
+
+def question(sid, asker_sid, question_id):
+    """A question row under sid's Needs-you row: who asked it (the session or a helper of it), and the ID
+    its status file gives the question."""
+    return needs(sid, "q", (("s", asker_sid), ("id", question_id)))
 
 
 def names(lst, kind):

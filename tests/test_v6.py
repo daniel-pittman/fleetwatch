@@ -102,9 +102,17 @@ class EnterTests(Env):
                 # Needs you: the session row, its own question, a helper's question, a stuck-helper line
                 needs = app.lists[0]
                 self.assertEqual(await self.enter_on(app, pilot, 0, rowkeys.needs("s1")), [TTY])
-                self.assertEqual(await self.enter_on(app, pilot, 0, rowkeys.needs("s1", "q", "1")), [TTY])
-                # question 2 belongs to helper wt-helper-1, which has its own iTerm tab
-                self.assertEqual(await self.enter_on(app, pilot, 0, rowkeys.needs("s1", "q", "2")), [HELPER_TTY])
+                # A question row is keyed by who asked it and which question it is; these have no IDs of
+                # their own, so each is found by the text it shows.
+                def asked(text):
+                    return next(k for k in needs._order if text in needs._by_key[k].head.plain
+                                and needs._by_key[k].question)
+                own, helpers = asked("Which branch should the fix land on?"), asked("Helper question that rolls up")
+                self.assertTrue(own.startswith(rowkeys.needs("s1", "q", ("s", "s1")) + ":"), own)
+                self.assertTrue(helpers.startswith(rowkeys.needs("s1", "q", ("s", "s6")) + ":"), helpers)
+                self.assertEqual(await self.enter_on(app, pilot, 0, own), [TTY])
+                # the second question belongs to helper wt-helper-1, which has its own iTerm tab
+                self.assertEqual(await self.enter_on(app, pilot, 0, helpers), [HELPER_TTY])
                 # dated and undated to-do rows go to their session
                 up = next(k for k in app.lists[1]._order if "Mine for stuck" in app.lists[1]._by_key[k].head.plain)
                 self.assertEqual(await self.enter_on(app, pilot, 1, up), [TTY])
