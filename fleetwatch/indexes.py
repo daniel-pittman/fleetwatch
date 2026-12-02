@@ -437,33 +437,36 @@ CLASS_EXPANSION_CAP = 256
 
 
 def expand_classes(glob):
-    """Every literal a glob's character classes can spell (`[g]rades` gives `grades`), so the
-    never-index check reads names a class would otherwise hide. None when a class is negated,
-    empty, reversed, or the spellings pass CLASS_EXPANSION_CAP, since the names it can select
-    are then unknowable."""
+    """Every literal a glob's character classes can spell, or None if expansion is refused."""
+    spellings, _ = _expand_classes(glob)
+    return spellings
+
+
+def _expand_classes(glob):
+    """Expand literals for the never-index check, or give its reason for refusing."""
     out = [""]
     pos = 0
     for m in CLASS_RE.finditer(glob):
         if m.group(1):
-            return None
+            return None, "a negated character class"
         chars, body, i = [], m.group(2), 0
         while i < len(body):
             if i + 2 < len(body) and body[i + 1] == "-":
                 lo, hi = ord(body[i]), ord(body[i + 2])
                 if lo > hi:
-                    return None
+                    return None, "a reversed range in a character class"
                 chars += [chr(c) for c in range(lo, hi + 1)]
                 i += 3
             else:
                 chars.append(body[i])
                 i += 1
         if not chars:
-            return None
+            return None, "an empty character class"
         out = [o + glob[pos:m.start()] + c for o in out for c in dict.fromkeys(chars)]
         pos = m.end()
         if len(out) > CLASS_EXPANSION_CAP:
-            return None
-    return [o + glob[pos:] for o in out]
+            return None, "too many character class spellings"
+    return [o + glob[pos:] for o in out], None
 
 
 def docs_path_problem(path, include=()):
@@ -475,10 +478,10 @@ def docs_path_problem(path, include=()):
     checks = [(given, Path(given).parts, False),
               (os.path.realpath(given), Path(os.path.realpath(given)).parts, False)]
     for g in include:
-        spellings = expand_classes(str(g)) if CLASS_RE.search(str(g)) else [str(g)]
-        if spellings is None:
-            return ("refused: --include glob %r holds a character class this check cannot expand "
-                    "(negated, or too many spellings); write the folder and file names out" % g)
+        spellings, problem = _expand_classes(str(g))
+        if problem:
+            return ("refused: --include glob %r has %s. Write the folder and file names out."
+                    % (g, problem))
         checks += [(t, Path(given).parts + Path(t).parts, True) for t in spellings]
     try:
         from .memory.privacy_scan import RuleSet
