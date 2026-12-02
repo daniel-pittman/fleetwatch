@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from datetime import date
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from fleetwatch import bulletin  # noqa: E402
@@ -216,15 +217,22 @@ class PendingAndSent(Base):
         self.assertEqual(code, 10)
 
     def test_state_files_live_only_in_the_state_folder(self):
-        self.run_cmd("pending")
-        self.run_cmd("sent")
-        self.assertEqual(sorted(p.name for p in self.root.iterdir()), ["config", "lessons.md"])
-        for p in self.state.rglob("*"):
-            self.assertTrue(str(p.resolve()).startswith(str(self.root.resolve())))
+        decoy_home = self.root / "decoy-home"
+        decoy_cfg = self.root / "decoy-cfg"
+        decoy_home.mkdir()
+        decoy_cfg.mkdir()
+        with mock.patch.dict(os.environ, {"HOME": str(decoy_home), "FLEETWATCH_CONFIG_DIR": str(decoy_cfg)}):
+            self.run_cmd("pending")
+            self.run_cmd("sent")
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()),
+                         ["config", "decoy-cfg", "decoy-home", "lessons.md"])
+        self.assertEqual(sorted(p.suffix for p in self.state.glob("bulletin-*")), [".json", ".lock"])
+        self.assertEqual(list(decoy_home.rglob("*")), [])
+        self.assertEqual(list(decoy_cfg.rglob("*")), [])
 
 
 ESC = "\x1b[2J\x1b]0;owned\x07"
-SEPARATORS = (" ", " ", "\x85", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e")
+SEPARATORS = ("\u2028", "\u2029", "\x85", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e")
 
 
 class SeparatorsAndEscapes(Base):
@@ -240,7 +248,7 @@ class SeparatorsAndEscapes(Base):
         self.assertEqual(self.text(), SAMPLE)
 
     def test_a_separator_in_a_hand_edited_line_cannot_forge_a_section_or_bullet(self):
-        forged = "- **Real.** One line.  ## 2031-06-01 **Forged** - forged bullet (X)"
+        forged = "- **Real.** One line. \u2028## 2031-06-01\u2028**Forged**\u2028- forged bullet (X)"
         self.file.write_text(SAMPLE.replace("- **Gamma.** Tag before you build. (Session C)", forged),
                              encoding="utf-8")
         got = bulletin.entries(self.text())
@@ -255,18 +263,18 @@ class SeparatorsAndEscapes(Base):
         self.run_cmd("pending")
         self.run_cmd("sent")
         self.file.write_text(self.text().replace(
-            "(Session C)\n", "(Session C)\n- Bad %s line two (H)\n\n**Are%sa**\n- Second (H)\n" % (ESC, ESC)),
+            "(Session C)\n", "(Session C)\n- Bad %s line\u2028two (H)\n\n**Are%sa**\n- Second (H)\n" % (ESC, ESC)),
             encoding="utf-8")
         code, out, _ = self.run_cmd("pending")
         self.assertEqual(code, 10)
-        for ch in ("\x1b", "\x07", " "):
+        for ch in ("\x1b", "\x07", "\u2028"):
             self.assertNotIn(ch, out)
         self.assertIn("- Bad", out)
         code, out, _ = self.run_cmd("pending", "--json")
         self.assertTrue(out.isascii())
         for e in json.loads(out):
             for v in e.values():
-                for ch in ("\x1b", "\x07", " "):
+                for ch in ("\x1b", "\x07", "\u2028"):
                     self.assertNotIn(ch, v)
 
 
@@ -295,8 +303,14 @@ class EntryPoint(unittest.TestCase):
             root = Path(tmp).resolve()
             f = root / "lessons.md"
             f.write_text(SAMPLE, encoding="utf-8")
-            env = dict(os.environ, HOME=str(root / "home"), FLEETWATCH_CONFIG_DIR=str(root / "cfg"),
-                       FLEETWATCH_NO_MIGRATE="1", PYTHONPATH=str(ROOT), XDG_STATE_HOME=str(root / "state"))
+            decoy_home = root / "decoy-home"
+            decoy_data = root / "decoy-data"
+            decoy_state = root / "decoy-state"
+            for d in (decoy_home, decoy_data, decoy_state):
+                d.mkdir()
+            env = dict(os.environ, HOME=str(decoy_home), FLEETWATCH_CONFIG_DIR=str(root / "cfg"),
+                       FLEETWATCH_NO_MIGRATE="1", PYTHONPATH=str(ROOT),
+                       XDG_DATA_HOME=str(decoy_data), XDG_STATE_HOME=str(decoy_state))
             env.pop("FLEETWATCH_BULLETIN", None)
 
             def cli(*argv):
@@ -311,11 +325,10 @@ class EntryPoint(unittest.TestCase):
             code, out, _ = cli("pending")
             self.assertEqual(code, 10)
             self.assertIn("- Via the CLI. (CLI Test)", out)
-            written = [p for p in root.rglob("*") if p.is_file()]
-            self.assertTrue(written)
-            for p in written:
-                self.assertTrue(str(p).startswith(str(root)), p)
-            self.assertTrue((root / "cfg").is_dir())
+            self.assertEqual(sorted(p.suffix for p in (root / "cfg").glob("bulletin-*")), [".json", ".lock"])
+            self.assertEqual(list(decoy_home.rglob("*")), [])
+            self.assertEqual(list(decoy_data.rglob("*")), [])
+            self.assertEqual(list(decoy_state.rglob("*")), [])
 
     def test_env_names_the_default_file(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -335,7 +348,9 @@ class EntryPoint(unittest.TestCase):
             root = Path(tmp).resolve()
             f = root / "lessons.md"
             f.write_text(SAMPLE, encoding="utf-8")
-            base = dict(os.environ, HOME=str(root / "home"), FLEETWATCH_CONFIG_DIR=str(root / "cfg"),
+            decoy_home = root / "decoy-home"
+            decoy_home.mkdir()
+            base = dict(os.environ, HOME=str(decoy_home), FLEETWATCH_CONFIG_DIR=str(root / "cfg"),
                         FLEETWATCH_NO_MIGRATE="1", PYTHONPATH=str(ROOT))
             base.pop("FLEETWATCH_BULLETIN", None)
             for flag, env in ((["--file", "lessons.md"], base), ([], dict(base, FLEETWATCH_BULLETIN="lessons.md"))):
@@ -348,30 +363,36 @@ class EntryPoint(unittest.TestCase):
                 p = subprocess.run([sys.executable, "-m", "fleetwatch", "bulletin"] + flag + ["pending"],
                                    capture_output=True, text=True, env=env, cwd=str(root), timeout=60)
                 self.assertEqual(p.returncode, 10, p.stderr)
-            for p in root.rglob("*"):
-                self.assertTrue(str(p).startswith(str(root)), p)
+            self.assertEqual(sorted(p.suffix for p in (root / "cfg").glob("bulletin-*")), [".json", ".lock"])
+            self.assertEqual(list(decoy_home.rglob("*")), [])
 
 
     def test_pointer_and_lock_follow_the_config_folder_never_the_real_one(self):
         """With only HOME moved, and with FLEETWATCH_CONFIG_DIR set, the pointer record and lock land
-        in that folder and nowhere outside the temp tree."""
+        in that folder and leave a decoy home and config folder untouched."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             f = root / "lessons.md"
             f.write_text(SAMPLE, encoding="utf-8")
-            base = dict(os.environ, HOME=str(root / "home"), FLEETWATCH_NO_MIGRATE="1", PYTHONPATH=str(ROOT))
+            home_only = root / "home-only"
+            decoy_home = root / "decoy-home"
+            home_only.mkdir()
+            decoy_home.mkdir()
+            base = dict(os.environ, HOME=str(home_only), FLEETWATCH_NO_MIGRATE="1", PYTHONPATH=str(ROOT))
             for k in ("FLEETWATCH_BULLETIN", "FLEETWATCH_CONFIG_DIR", "XDG_CONFIG_HOME"):
                 base.pop(k, None)
-            for env, folder in ((base, root / "home" / ".config" / "fleetwatch"),
-                                (dict(base, FLEETWATCH_CONFIG_DIR=str(root / "cfg")), root / "cfg")):
+            cases = (
+                (base, home_only / ".config" / "fleetwatch", decoy_home),
+                (dict(base, HOME=str(decoy_home), FLEETWATCH_CONFIG_DIR=str(root / "cfg")), root / "cfg", decoy_home),
+            )
+            for env, folder, untouched in cases:
                 for verb in (["add", "--area", "Everyone", "Kept local.", "--by", "T"], ["pending"], ["sent"]):
                     p = subprocess.run([sys.executable, "-m", "fleetwatch", "bulletin", "--file", str(f)] + verb,
                                        capture_output=True, text=True, env=env, cwd=str(root), timeout=60)
                     self.assertIn(p.returncode, (0, 10), p.stderr)
                 names = sorted(p.suffix for p in folder.glob("bulletin-*"))
                 self.assertEqual(names, [".json", ".lock"], folder)
-            for p in root.rglob("*"):
-                self.assertTrue(str(p).startswith(str(root)), p)
+                self.assertEqual(list(untouched.rglob("*")), [])
 
 
 if __name__ == "__main__":
