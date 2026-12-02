@@ -713,7 +713,9 @@ def task_label(t):
 # ---------------------------------------------------------------- coming up
 
 DATE_ONLY = re.compile(r"\d{4}-\d{2}-\d{2}")
-SHORT_SUFFIX = re.compile(r"\s+(Development|Assistant|Planning)$")
+# settings.toml [board] name_suffixes as a compiled pattern, keyed on the file's path and
+# modification time so an edit applies at the next draw; None matches nothing.
+SHORT_SUFFIX = {"key": None, "pattern": None}
 MARKERS_UTF8 = {"yours": ("✎", 1), "checkin": ("•", 1), "deadline": ("⏰", 2), "deploy": ("▲", 1),
                 "meeting": ("●", 1), "milestone": ("◆", 1), "todo": ("•", 1)}
 MARKERS_ASCII = {"yours": "+", "checkin": "-", "deadline": "!", "deploy": "^", "meeting": "o",
@@ -724,8 +726,25 @@ BUCKET_ORDER = ("overdue", "this_week", "next_2_wk", "later", "no_date")
 
 
 def short_name(name):
-    """Session name without a trailing Development/Assistant/Planning, cut to about 22 characters."""
-    return trunc(SHORT_SUFFIX.sub("", clean(name)).strip(), 22, True)
+    """Session name without a trailing word from settings.toml [board] name_suffixes (default
+    none), cut to about 22 characters. A value that is not a list is ignored, and so is an entry
+    that is not a nonempty string, because the board must still draw."""
+    from . import settings
+    path = settings.settings_path()
+    try:
+        key = (path, os.stat(path).st_mtime_ns)
+    except OSError:
+        key = (path, None)
+    if SHORT_SUFFIX["key"] != key:
+        board = settings.load(path).get("board") if key[1] is not None else None
+        words = board.get("name_suffixes") if isinstance(board, dict) else None
+        words = [w.strip() for w in words if isinstance(w, str) and w.strip()] if isinstance(words, list) else []
+        SHORT_SUFFIX.update(key=key, pattern=re.compile(r"\s+(?:%s)$" % "|".join(map(re.escape, words)))
+                            if words else None)
+    text = clean(name).strip()
+    if SHORT_SUFFIX["pattern"] is not None:
+        text = SHORT_SUFFIX["pattern"].sub("", text).strip()
+    return trunc(text, 22, True)
 
 
 def parse_due(value):

@@ -216,11 +216,11 @@ class SortTests(Env):
 
     def test_needs_orders(self):
         want = {
-            "oldest": ["Stuck Session", "Alpha", "Asker Development", "Quiet One", "Beta"],
-            "count": ["Stuck Session", "Beta", "Asker Development", "Alpha", "Quiet One"],
-            "recent": ["Stuck Session", "Beta", "Alpha", "Asker Development", "Quiet One"],
+            "oldest": ["Stuck Session", "Alpha", "Asker", "Quiet One", "Beta"],
+            "count": ["Stuck Session", "Beta", "Asker", "Alpha", "Quiet One"],
+            "recent": ["Stuck Session", "Beta", "Alpha", "Asker", "Quiet One"],
             # Stuck Session owns the overdue item, so it leads even by name
-            "name": ["Stuck Session", "Alpha", "Asker Development", "Beta", "Quiet One"],
+            "name": ["Stuck Session", "Alpha", "Asker", "Beta", "Quiet One"],
         }
         async def go():
             app = self.app()
@@ -325,7 +325,7 @@ class GroupTests(Env):
                 self.assertTrue(app.grouped)
                 self.assertIn("grouped by project folder", app.sortline_plain[0])
                 self.assertIn("▾ Work · 1", app.lists[0].visible_text())
-                self.assertIn("▾ Other · 2", app.lists[0].visible_text())     # Asker Development, Quiet One
+                self.assertIn("▾ Other · 2", app.lists[0].visible_text())     # Asker, Quiet One
                 await pilot.press("3")
                 text = app.current.visible_text()
                 for head in ("▾ Work · 1", "▾ Personal · 1", "▾ Other ·"):
@@ -632,7 +632,7 @@ class OutputTests(unittest.TestCase):
         grouped = render_text.to_json(sections, stale, standin.NOW, 86400, warnings, groups=self.groups)
         rows = {r["name"]: r["group"] for sec in grouped["sections"].values() for r in sec}
         self.assertEqual(rows["Stuck Session"], "Mine")            # the stand-in registry cwd is /x
-        self.assertEqual(rows["Asker Development"], "Mine")        # a registry session; a status file alone is never a row
+        self.assertEqual(rows["Asker"], "Mine")        # a registry session; a status file alone is never a row
         self.assertEqual(json.loads(json.dumps(plain)), plain)
 
     def test_once_text_gets_group_headers_only_with_groups(self):

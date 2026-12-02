@@ -18,7 +18,9 @@ CI_WORKFLOW = Path(__file__).resolve().parent.parent / ".github" / "workflows" /
 MACOS_CONVERTERS_STEP = "Install the document converters (macOS)"
 BASH = shutil.which("bash")
 PATH_CHECK_STEP = "Check the document converters are on PATH"
-CHECKSUM_MSG = "Error: Cask libreoffice (26.8.3) reports different checksum"
+# Homebrew's own wording (ChecksumMismatchError in Library/Homebrew/exceptions.rb).
+CHECKSUM_MSG = ("Error: SHA-256 mismatch\nExpected: deadbeef\n  Actual: cafebabe\n"
+                "    File: /Users/alex/Library/Caches/Homebrew/downloads/x--LibreOffice.dmg")
 FORBIDDEN_FLAGS = (
     "--no-quarantine",
     "--no-verify",
@@ -186,6 +188,39 @@ class MacosCaskRetryTests(unittest.TestCase):
         cask_calls = [c for c in calls if c[:1] == ["install"] and "--cask" in c]
         self.assertEqual(len(cask_calls), 2)
 
+    def test_download_queue_checksum_wording_retries_once(self):
+        # Verbatim from a macOS CI leg; Homebrew's download queue prints it
+        # (Library/Homebrew/download_queue.rb, align_checksum_mismatch_message).
+        line = ("Error: Cask libreoffice (26.8.3) reports different checksum: "
+                "de943203795e5057785f65515063e2db5eb60b0bb6d8e2534fec59e5cc5fb988")
+        proc, calls, cached_dmg, other_dmg = self._run_step([(1, line), (0, "")])
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertFalse(cached_dmg.exists())
+        self.assertTrue(other_dmg.exists())
+        cask_calls = [c for c in calls if c[:1] == ["install"] and "--cask" in c]
+        self.assertEqual(len(cask_calls), 2)
+
+    def test_older_cask_checksum_wording_retries_once(self):
+        proc, calls, cached_dmg, other_dmg = self._run_step([
+            (1, "Error: Checksum for Cask 'libreoffice' does not match."),
+            (0, ""),
+        ])
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertFalse(cached_dmg.exists())
+        cask_calls = [c for c in calls if c[:1] == ["install"] and "--cask" in c]
+        self.assertEqual(len(cask_calls), 2)
+
+    def test_a_failure_that_only_mentions_a_checksum_does_not_retry(self):
+        for msg in ("==> Verifying checksum for libreoffice\nError: Failed to download resource 'libreoffice'",
+                    "Error: curl: (22) The requested URL returned error: 404 (checksum file)",
+                    "Warning: No checksum defined for cask 'libreoffice', skipping verification\nError: boom"):
+            with self.subTest(msg=msg):
+                proc, calls, cached_dmg, other_dmg = self._run_step([(1, msg), (0, "")])
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertTrue(cached_dmg.exists())
+                cask_calls = [c for c in calls if c[:1] == ["install"] and "--cask" in c]
+                self.assertEqual(len(cask_calls), 1)
+
     def test_checksum_retry_clears_every_libreoffice_download_in_the_cache(self):
         proc, calls, cached_dmg, other_dmg = self._run_step([(1, CHECKSUM_MSG), (0, "")])
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -308,6 +343,95 @@ class PathCheckTests(unittest.TestCase):
         proc = self._run(self._all_but("pdftotext"), absent_var="pdftotext2")
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("missing: pdftotext", proc.stdout)
+
+
+def load_workflow():
+    return yaml.safe_load(CI_WORKFLOW.read_text(encoding="utf-8"))
+
+
+LEAK_SCRIPT = CI_WORKFLOW.parent.parent.parent / "scripts" / "leak_check.py"
+
+
+class LeakJobTests(unittest.TestCase):
+    """The leak check runs as its own job that the gate requires, on the public rules only."""
+
+    def job(self):
+        jobs = load_workflow()["jobs"]
+        self.assertIn("leaks", jobs)
+        return jobs["leaks"]
+
+    def step(self, name):
+        (step,) = [s for s in self.job()["steps"] if s.get("name") == name]
+        return step
+
+    def test_the_gate_needs_the_leak_job_and_checks_its_result(self):
+        gate = load_workflow()["jobs"]["gate"]
+        self.assertIn("leaks", gate["needs"])
+        (check,) = gate["steps"]
+        self.assertEqual(check["env"]["LEAKS"], "${{ needs.leaks.result }}")
+        self.assertIn('[ "$LEAKS" = "success" ]', check["run"])
+
+    def test_checkout_takes_the_full_history_without_credentials(self):
+        (checkout,) = [s for s in self.job()["steps"] if "actions/checkout@" in s.get("uses", "")]
+        self.assertEqual(checkout["with"]["fetch-depth"], 0)
+        self.assertIs(checkout["with"]["persist-credentials"], False)
+
+    def test_no_secret_or_private_term_list_reaches_the_job(self):
+        text = yaml.safe_dump(self.job())
+        self.assertNotIn("secrets.", text)
+        self.assertNotIn("FLEETWATCH_LEAK_TERMS", text)
+        self.assertIn("Public rules only", self.step("Scan the tracked files")["run"])
+
+    def test_history_and_messages_scan_the_pull_requests_commits(self):
+        step = self.step("Scan the pull request's commits")
+        self.assertEqual(step["if"], "github.event_name == 'pull_request'")
+        self.assertEqual(step["env"], {"BASE_SHA": "${{ github.event.pull_request.base.sha }}",
+                                       "HEAD_SHA": "${{ github.event.pull_request.head.sha }}"})
+        self.assertIn('--messages "$BASE_SHA..$HEAD_SHA"', step["run"])
+        self.assertIn('--history "$BASE_SHA..$HEAD_SHA"', step["run"])
+
+    @unittest.skipUnless(BASH and shutil.which("git"), "needs bash and git")
+    def test_the_steps_pass_a_clean_pull_request_and_fail_one_that_added_a_home_path(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        repo = Path(tmp.name) / "repo"
+        (repo / "scripts").mkdir(parents=True)
+        shutil.copy(LEAK_SCRIPT, repo / "scripts" / "leak_check.py")
+        env = dict(os.environ, HOME=tmp.name, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                   GIT_AUTHOR_NAME="Dev", GIT_COMMITTER_NAME="Dev",
+                   GIT_AUTHOR_EMAIL="dev" + "@" + "example.com", GIT_COMMITTER_EMAIL="dev" + "@" + "example.com")
+        env.pop("FLEETWATCH_LEAK_TERMS", None)
+
+        def git(*args):
+            return subprocess.run(["git", "-C", str(repo)] + list(args), check=True, env=env,
+                                  capture_output=True, text=True).stdout.strip()
+
+        def commit(text):
+            (repo / "notes.txt").write_text(text, encoding="utf-8")
+            git("add", "-A")
+            git("commit", "-q", "-m", "update notes")
+            return git("rev-parse", "HEAD")
+
+        git("init", "-q", "-b", "main")
+        base = commit("clean\n")
+        clean_head = commit("still clean\n")
+        commit("see /" + "Users/" + "realperson/plan.md\n")
+        dirty_head = commit("clean again\n")
+
+        def run(name, head):
+            step = self.step(name)
+            return subprocess.run([BASH, "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
+                                  cwd=repo, env=dict(env, BASE_SHA=base, HEAD_SHA=head),
+                                  capture_output=True, text=True)
+
+        tree = run("Scan the tracked files", dirty_head)
+        self.assertEqual(tree.returncode, 0, tree.stdout + tree.stderr)
+        self.assertIn("Public rules only", tree.stdout)
+        clean = run("Scan the pull request's commits", clean_head)
+        self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
+        dirty = run("Scan the pull request's commits", dirty_head)
+        self.assertNotEqual(dirty.returncode, 0)
+        self.assertIn("notes.txt:1: home path", dirty.stdout)
 
 
 class DocToolsCommentTests(unittest.TestCase):

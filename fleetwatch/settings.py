@@ -11,6 +11,9 @@ it, because a guess could scrub less than you asked for or rename every stored e
     timezone = "Europe/Lisbon"        # day folders and displayed times
     owner_name = "Sam"                # sender label in transcripts: "Sam (user)"
 
+    [board]
+    name_suffixes = ["Team"]          # board: a trailing word cut from session names; default none
+
     [paths]
     data_dir = "~/.local/share/fleetwatch" # default $XDG_DATA_HOME/fleetwatch
     index_root = "..."                # default <data_dir>/indexes: one folder per index (corpus,

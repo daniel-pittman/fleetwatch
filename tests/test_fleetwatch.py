@@ -534,11 +534,11 @@ class JumpTests(unittest.TestCase):
 class NoDateTests(unittest.TestCase):
     def lines(self, width):
         e = Env()
-        e.reg("Billing API Development", "a", status="idle")
-        e.reg("Docs Server Development", "b", status="idle")
-        e.status("a.json", session="Billing API Development", updated=iso(-60),
+        e.reg("Billing API", "a", status="idle")
+        e.reg("Docs Server", "b", status="idle")
+        e.status("a.json", session="Billing API", updated=iso(-60),
                  remind=["Add ticket to trust mail (#643)"])
-        e.status("b.json", session="Docs Server Development", updated=iso(-60),
+        e.status("b.json", session="Docs Server", updated=iso(-60),
                  remind=["return contract v2 to legal with review request",
                          "log revision-history appendix when v2 ships"])
         sections, stale, warnings = e.run()
@@ -725,7 +725,7 @@ class ComingUpScreenTests(unittest.TestCase):
         ]
 
     def test_sections_between_for_you_and_nothing(self):
-        e = up_env(self.items(), name="Billing API Development", questions=["q"])
+        e = up_env(self.items(), name="Billing API", questions=["q"])
         e.reg("Other", "s2")
         text = render_env(e, width=120)
         for needle in ("FOR YOU", "COMING UP", "NOTHING FOR YOU"):
@@ -739,13 +739,12 @@ class ComingUpScreenTests(unittest.TestCase):
         self.assertIn("fleetwatch --horizon 90d", text)
         self.assertIn("NO DATE   Billing API  ✎ Add ticket to trust our mail", text)
         self.assertNotIn("Past milestone", text)
-        self.assertNotIn("Development)", text)
         self.assertTrue(all(len(ln) <= 120 for ln in text.splitlines()))
         ascii_text = render_env(e, width=120, utf8=False)
         ascii_text.encode("ascii")
 
     def test_rows_have_marker_date_and_right_aligned_session(self):
-        e = up_env(self.items(), name="Billing API Development")
+        e = up_env(self.items(), name="Billing API")
         lines = render_env(e, width=120).splitlines()
         row = [ln for ln in lines if "Feedback window opens" in ln][0]
         self.assertIn("◆", row)
