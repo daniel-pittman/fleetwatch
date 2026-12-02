@@ -188,6 +188,18 @@ class MacosCaskRetryTests(unittest.TestCase):
         cask_calls = [c for c in calls if c[:1] == ["install"] and "--cask" in c]
         self.assertEqual(len(cask_calls), 2)
 
+    def test_download_queue_checksum_wording_retries_once(self):
+        # Verbatim from a macOS CI leg; Homebrew's download queue prints it
+        # (Library/Homebrew/download_queue.rb, align_checksum_mismatch_message).
+        line = ("Error: Cask libreoffice (26.8.3) reports different checksum: "
+                "de943203795e5057785f65515063e2db5eb60b0bb6d8e2534fec59e5cc5fb988")
+        proc, calls, cached_dmg, other_dmg = self._run_step([(1, line), (0, "")])
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertFalse(cached_dmg.exists())
+        self.assertTrue(other_dmg.exists())
+        cask_calls = [c for c in calls if c[:1] == ["install"] and "--cask" in c]
+        self.assertEqual(len(cask_calls), 2)
+
     def test_older_cask_checksum_wording_retries_once(self):
         proc, calls, cached_dmg, other_dmg = self._run_step([
             (1, "Error: Checksum for Cask 'libreoffice' does not match."),

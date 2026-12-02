@@ -123,9 +123,11 @@ jobs:
           log="$(mktemp)"
           trap 'rm -f "$log"' EXIT
           # Homebrew's own wordings for a download that fails verification:
-          # "SHA-256 mismatch" (ChecksumMismatchError; "SHA256 mismatch" in older
-          # releases) and an older cask's "Checksum for Cask '<token>' does not match".
-          checksum_pattern='SHA-?256 mismatch|Checksum for Cask .+ does not match'
+          # "<cask> reports different checksum" (the download queue), "SHA-256 mismatch"
+          # (ChecksumMismatchError; "SHA256 mismatch" in older releases) and an older
+          # cask's "Checksum for Cask '<token>' does not match". A bare "checksum" is not
+          # enough: other failures mention one.
+          checksum_pattern='reports different checksum|SHA-?256 mismatch|Checksum for Cask .+ does not match'
           rc=0
           brew install --cask libreoffice >"$log" 2>&1 || rc=$?
           cat "$log"
