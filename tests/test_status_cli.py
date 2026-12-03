@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,9 @@ class StatusCLI(unittest.TestCase):
                  "(YYYY-MM-DD or an ISO date-time with an offset)\n")
     due_warning = ("fleetwatch write-status: warning: upcoming item %r has no due date; give it one "
                    "(--change '%s') or finish it with fleetwatch status todo done.")
+    ambiguous_due_warning = ("fleetwatch write-status: warning: upcoming item %r has no due date; its text is "
+                             "ambiguous for --change. Give it a due date in upcoming or finish it with "
+                             "fleetwatch status todo done.")
 
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -27,9 +31,9 @@ class StatusCLI(unittest.TestCase):
             path.mkdir()
             self.env[key] = str(path)
         self.env.pop("FLEETWATCH_PS_CMD", None)
-        record = Path(self.env["FLEETWATCH_SESSIONS_DIR"]) / f"{os.getpid()}.json"
-        record.write_text(json.dumps({"name": "Event Planning", "sessionId": "event-sid",
-                                      "pid": os.getpid()}))
+        self.record = Path(self.env["FLEETWATCH_SESSIONS_DIR"]) / f"{os.getpid()}.json"
+        self.record.write_text(json.dumps({"name": "Event Planning", "sessionId": "event-sid",
+                                           "pid": os.getpid()}))
         self.target = Path(self.env["FLEETWATCH_STATUS_DIR"]) / "event-planning.json"
         self.cwd = root
 
@@ -38,9 +42,9 @@ class StatusCLI(unittest.TestCase):
                               env=self.env, input="" if payload is None else json.dumps(payload),
                               capture_output=True, text=True, timeout=30)
 
-    def store(self, *items):
+    def store(self, *items, **fields):
         doc = {"session": "Event Planning", "sessionId": "event-sid",
-               "updated": datetime.now().astimezone().isoformat(), "upcoming": list(items)}
+               "updated": datetime.now().astimezone().isoformat(), "upcoming": list(items), **fields}
         self.target.write_text(json.dumps(doc))
 
     def test_write_refuses_every_yours_value(self):
@@ -84,6 +88,47 @@ class StatusCLI(unittest.TestCase):
                                  (1, "", self.due_error % item["what"]))
         self.assertFalse(self.target.exists())
 
+    def test_write_finishes_stored_undated_items(self):
+        for ident in ({"id": "abcd1234"}, {}):
+            with self.subTest(ident=ident):
+                item = {"what": "Pick a venue", "kind": "todo", **ident}
+                self.store(item)
+                result = self.cli("write-status", payload={"upcoming": [dict(item, done=True)]})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"removed {ident.get('id', '(no id)')}: Pick a venue", result.stderr)
+                self.assertNotIn("warning:", result.stderr)
+                self.assertEqual(json.loads(self.target.read_text())["upcoming"], [])
+
+    def test_write_discards_new_undated_done_item(self):
+        item = {"what": "Pick a venue", "kind": "todo", "done": True}
+        result = self.cli("write-status", payload={"upcoming": [item]})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("warning:", result.stderr)
+        self.assertEqual(json.loads(self.target.read_text())["upcoming"], [])
+
+    def test_write_refuses_new_reminders(self):
+        label = "Pick a venue"
+        message = ("fleetwatch write-status: bad remind item 'Pick a venue': every to-do needs a due date "
+                   "(YYYY-MM-DD or an ISO date-time with an offset); use upcoming with a due date\n")
+        cases = (([], [label]), (["Send the form"], [label]), ([label], [label, label]))
+        for prior, submitted in cases:
+            with self.subTest(prior=prior, submitted=submitted):
+                self.store(remind=prior)
+                before = self.target.read_bytes()
+                result = self.cli("write-status", payload={"remind": submitted})
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (1, "", message))
+                self.assertEqual(self.target.read_bytes(), before)
+
+    def test_write_warns_once_per_carried_reminder(self):
+        reminders = ["Pick a venue", "Pick a venue"]
+        self.store(remind=reminders)
+        result = self.cli("write-status", payload={"remind": reminders})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([line for line in result.stderr.splitlines() if "warning:" in line],
+                         ["fleetwatch write-status: warning: remind item 'Pick a venue' has no due date; "
+                          "move it to upcoming with a due date."] * 2)
+        self.assertEqual(json.loads(self.target.read_text())["remind"], reminders)
+
     def test_write_warns_once_per_unchanged_undated_item_then_dates_only_that_item(self):
         venue = {"what": "Pick a venue", "kind": "todo", "id": "abcd1234"}
         form = {"what": "Send the form", "kind": "deadline"}
@@ -91,9 +136,8 @@ class StatusCLI(unittest.TestCase):
         result = self.cli("write-status", payload={"upcoming": [venue, form, form], "working_on": "Planning"})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([line for line in result.stderr.splitlines() if "warning:" in line],
-                         [self.due_warning % (venue["what"], venue["id"]),
-                          self.due_warning % (form["what"], form["what"]),
-                          self.due_warning % (form["what"], form["what"])])
+                         [self.due_warning % (venue["what"], venue["id"])] +
+                         [self.ambiguous_due_warning % form["what"]] * 2)
         before = json.loads(self.target.read_text())
         dated = dict(venue, due="2026-12-10T09:00:00-07:00")
         args = ("write-status", "--change", venue["id"])
@@ -111,6 +155,44 @@ class StatusCLI(unittest.TestCase):
         self.assertEqual((result.returncode, result.stderr), (0, ""))
         self.assertEqual(json.loads(result.stdout)["upcoming"], [dict(item, due="2026-12-10")])
 
+    def test_warning_uses_stored_text_when_status_show_displays_an_unsaved_id(self):
+        legacy = {"what": "Pick a venue", "kind": "todo"}
+        self.store(legacy)
+        result = self.cli("status", "show")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        ident = next(line.split()[0] for line in result.stdout.splitlines() if "Pick a venue" in line)
+        item = dict(legacy, id=ident)
+        dated = dict(item, due="2026-12-10")
+        preview = self.cli("write-status", "--dry-run", payload={"upcoming": [item]})
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        self.assertIn(self.due_warning % (legacy["what"], legacy["what"]), preview.stderr)
+        result = self.cli("write-status", "--change", legacy["what"], payload={"upcoming": [dated]})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(self.target.read_text())["upcoming"], [dated])
+
+    def test_warning_does_not_suggest_ambiguous_text_for_change(self):
+        legacy = {"what": "Pick a venue", "kind": "todo"}
+        dated = dict(legacy, due="2026-12-10")
+        for prior, submitted in (([dated, legacy], [dated, legacy]), ([legacy], [legacy, dated])):
+            with self.subTest(prior=prior, submitted=submitted):
+                self.store(*prior)
+                result = self.cli("write-status", payload={"upcoming": submitted})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("its text is ambiguous for --change", result.stderr)
+                self.assertNotIn("(--change 'Pick a venue')", result.stderr)
+                dated_items = [dict(item, due=item.get("due", "2026-12-11")) for item in submitted]
+                result = self.cli("write-status", payload={"upcoming": dated_items})
+                self.assertEqual((result.returncode, "warning:" in result.stderr), (0, False), result.stderr)
+
+    def test_warning_quotes_text_that_starts_with_a_dash_and_contains_quotes(self):
+        item = {"what": "-- Review Alex's \"draft\"", "kind": "todo"}
+        self.store(item)
+        result = self.cli("write-status", "--dry-run", payload={"upcoming": [item]})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        options, _ = result.stderr.split("give it one (", 1)[1].split(") or finish", 1)
+        result = self.cli("write-status", *shlex.split(options), payload={"upcoming": [dict(item, due="2026-12-10")]})
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_unchanged_undated_items_can_be_reordered_with_the_same_text(self):
         venue = {"what": "Pick a venue", "kind": "todo"}
         deadline = dict(venue, due="2026-12-10")
@@ -119,7 +201,66 @@ class StatusCLI(unittest.TestCase):
         result = self.cli("write-status", payload={"upcoming": [venue, deadline, checkin]})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([line for line in result.stderr.splitlines() if "warning:" in line],
-                         [self.due_warning % (venue["what"], venue["what"])] * 2)
+                         [self.ambiguous_due_warning % venue["what"]] * 2)
+
+    def test_explicit_id_stays_with_undated_carry_in_either_order(self):
+        legacy = {"what": "Pick a venue", "kind": "todo", "id": "abcd1234"}
+        dated = {"what": legacy["what"], "kind": "todo", "due": "2026-12-10"}
+        for submitted in ([dated, legacy], [legacy, dated]):
+            with self.subTest(submitted=submitted):
+                self.store(legacy)
+                result = self.cli("write-status", payload={"upcoming": submitted})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(self.target.read_text())["upcoming"], submitted)
+
+    def test_explicit_id_on_dated_item_cannot_make_an_undated_copy_a_carry(self):
+        legacy = {"what": "Pick a venue", "kind": "todo"}
+        stored = dict(legacy, id="abcd1234")
+        self.store(stored)
+        before = self.target.read_bytes()
+        result = self.cli("write-status", payload={"upcoming": [legacy, dict(stored, due="2026-12-10")]})
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (1, "", self.due_error % legacy["what"]))
+        self.assertEqual(self.target.read_bytes(), before)
+
+    def test_omitted_id_follows_exact_match_among_same_text_items(self):
+        legacy = {"what": "Pick a venue", "kind": "todo"}
+        dated = dict(legacy, due="2026-12-10")
+        for identified, idless in ((legacy, dated), (dated, legacy)):
+            for submitted in ([idless, identified], [identified, idless]):
+                with self.subTest(identified=identified, submitted=submitted):
+                    stored = dict(identified, id="abcd1234")
+                    self.store(stored, idless)
+                    result = self.cli("write-status", payload={"upcoming": submitted})
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(self.target.read_text())["upcoming"],
+                                     [stored if item == identified else item for item in submitted])
+
+    def test_rename_carry_reserves_stopped_items_id(self):
+        legacy = {"what": "Pick a venue", "kind": "todo"}
+        dated = dict(legacy, id="abcd1234", due="2026-12-10")
+        self.store(legacy)
+        stopped = self.target.with_name("new-name.json")
+        stopped.write_text(json.dumps({"session": "New Name", "sessionId": "stopped", "upcoming": [dated]}))
+        self.record.write_text(json.dumps({"name": "New Name", "sessionId": "event-sid", "pid": os.getpid()}))
+        result = self.cli("write-status", payload={"upcoming": [legacy]})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(stopped.read_text())["upcoming"], [legacy, dated])
+
+    def test_omitted_id_prefers_same_kind_then_first_same_text(self):
+        dated = {"what": "Pick a venue", "kind": "todo", "due": "2026-12-10"}
+        stored = dict(dated, id="abcd1234")
+        checkin = dict(dated, kind="checkin")
+        self.store(stored)
+        result = self.cli("write-status", payload={"upcoming": [checkin, dated]})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(self.target.read_text())["upcoming"], [checkin, stored])
+
+        self.store(stored)
+        later = dict(dated, due="2026-12-11")
+        latest = dict(dated, due="2026-12-12")
+        result = self.cli("write-status", "--change", stored["id"], payload={"upcoming": [later, latest]})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(self.target.read_text())["upcoming"], [dict(later, id=stored["id"]), latest])
 
     def test_only_unchanged_existing_items_can_stay_undated(self):
         item = {"what": "Pick a venue", "kind": "todo", "id": "abcd1234"}
@@ -137,9 +278,26 @@ class StatusCLI(unittest.TestCase):
                                  (1, "", self.due_error % submitted[-1]["what"]))
                 self.assertEqual(self.target.read_bytes(), before)
 
+    def test_undated_legacy_items_can_be_carried_with_reader_normalization(self):
+        what = "Pick a venue"
+        cases = (({"what": what, "kind": None, "id": "abcd1234"}, {"what": what, "kind": None}),
+                 ({"what": what, "kind": "legacy"}, {"what": what, "kind": "milestone"}),
+                 ({"what": "  Pick a venue  ", "kind": "todo"}, {"what": "  Pick a venue  ", "kind": "todo"}),
+                 ({"what": "  Pick a venue  ", "kind": "todo", "id": "abcd1234"},
+                  {"what": what, "kind": "todo", "id": "abcd1234"}))
+        for prior, submitted in cases:
+            with self.subTest(prior=prior, submitted=submitted):
+                self.store(prior)
+                result = self.cli("write-status", payload={"upcoming": [submitted]})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(self.due_warning % (what, prior.get("id", what)), result.stderr)
+                expected = {**prior, "what": what, "kind": submitted.get("kind") or "milestone"}
+                self.assertEqual(json.loads(self.target.read_text())["upcoming"], [expected])
+
     def test_status_intents_accept_stored_undated_items(self):
         venue = {"what": "Pick a venue", "id": "abcd1234", "yours": False}
-        self.store(venue, {"what": "Book the band"}, {"what": "Find a florist"})
+        reminders = ["Check the guest list"]
+        self.store(venue, {"what": "Book the band"}, {"what": "Find a florist"}, remind=reminders)
         for args in (("working-on", "Planning"), ("question", "add", "How many guests?"),
                      ("question", "answer", "How many guests?"), ("todo", "done", "Book the band"),
                      ("todo", "remove", "Find a florist"), ("todo", "add", "Send invitations", "--due", "2026-12-10"),
@@ -150,9 +308,11 @@ class StatusCLI(unittest.TestCase):
                 self.assertEqual((result.returncode, result.stderr), (0, ""))
                 doc = json.loads(self.target.read_text())
                 self.assertEqual(doc["upcoming"][0], {"what": venue["what"], "id": venue["id"]})
+                self.assertEqual(doc["remind"], reminders)
         result = self.cli("status", "clear", "--upcoming")
         self.assertEqual((result.returncode, result.stderr), (0, ""))
         self.assertEqual(json.loads(self.target.read_text())["upcoming"], [])
+        self.assertEqual(json.loads(self.target.read_text())["remind"], reminders)
 
     def test_status_todo_add_requires_due(self):
         result = self.cli("status", "todo", "add", "Pick a venue")

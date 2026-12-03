@@ -817,20 +817,28 @@ def parse_due(value):
     return dt.astimezone(LOCAL_TZ), True
 
 
+def upcoming_text(raw):
+    what = raw.get("what")
+    return clean(what).strip() if isinstance(what, str) else ""
+
+
+def upcoming_kind(raw):
+    kind = raw.get("kind")
+    return kind if isinstance(kind, str) and kind in KINDS else "milestone"
+
+
 def parse_upcoming_item(raw):
     """One normalized item from a status-file entry; ValueError when it is malformed."""
     if not isinstance(raw, dict):
         raise ValueError("not an object")
-    what = clean(raw.get("what")).strip() if isinstance(raw.get("what"), str) else ""
+    what = upcoming_text(raw)
     if not what:
         raise ValueError("no what")
     due, has_time = (None, False)
     if raw.get("due") is not None:
         due, has_time = parse_due(raw["due"])
     # Old status files can contain `yours` with any value. It has no effect on reading.
-    kind = raw.get("kind")
-    kind = kind if isinstance(kind, str) and kind in KINDS else "milestone"
-    return {"what": what, "due": due, "has_time": has_time, "kind": kind}
+    return {"what": what, "due": due, "has_time": has_time, "kind": upcoming_kind(raw)}
 
 
 def session_upcoming(sf, label, warnings):

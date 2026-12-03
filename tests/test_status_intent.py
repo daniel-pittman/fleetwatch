@@ -404,8 +404,10 @@ class StatusIntent(Tree):
 
     def test_clear_takes_over_stopped_session_and_keeps_items(self):
         self.write_status({"persona": "Robin", "working_on": "old", "questions": ["Keep?"],
-                           "upcoming": [{"what": "Keep task", "due": "2026-12-10"}],
-                           "remind": ["Keep note"]})
+                           "upcoming": [{"what": "Keep task", "due": "2026-12-10"}]})
+        legacy = {**self.doc(), "remind": ["Keep note"]}
+        with open(self.target, "w") as fh:
+            json.dump(legacy, fh)
         self.command("working-on", "old")  # assign stable IDs to both items
         previous = self.doc()
         self.reg("My Session", "sid-new", pid=300)
@@ -816,6 +818,11 @@ class StatusIntent(Tree):
 
 class StatusDocs(unittest.TestCase):
     readme = Path(__file__).resolve().parents[1] / "README.md"
+
+    def test_docs_explain_that_change_cannot_remove_a_due_date(self):
+        protection = next(line for line in self.readme.read_text().splitlines()
+                          if line.startswith("- Every stored upcoming item is protected"))
+        self.assertIn("An open item with a due date must keep a due date, even with `--change`.", protection)
 
     def test_15_upgrade_documents_refusals_and_recovery(self):
         prose = self.readme.read_text().split("### `fleetwatch status` for single changes", 1)[1]
