@@ -662,8 +662,9 @@ def sessions_nodes(view, stale, now, sort="recent", grouping=None, ready=0):
     out = []
 
     def group_todos(group_rows):
-        names = {x["name"] for x in group_rows}
-        return [r for r in todos if r["sessions"] and r["sessions"][0] in names]
+        homes = {ident(x["r"]) for x in group_rows}
+        # The first report assigns the merged item to its top-level session.
+        return [r for r in todos if r["owners"] and r["owners"][0][0] in homes]
 
     if grouping is None:
         groups = {"working": [], "quiet": [], "idle": []}
