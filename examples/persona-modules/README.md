@@ -1,27 +1,38 @@
 # Example persona modules
 
-Three modules for `fleetwatch persona check`, written to the module contract and using only the public `gh`
+Four modules for `fleetwatch persona check`, written to the module contract and using only the public `gh`
 CLI and the Python 3 standard library. They are examples: fleetwatch never imports or runs them from this
 repository, and `pip install` does not install them. Copy one, read it, and change it to suit.
 
-All three call `gh api --method GET` (the REST API) rather than `gh pr list` and its siblings, which draw on the
+All four call `gh api --method GET` (the REST API) rather than `gh pr list` and its siblings, which draw on the
 account's GraphQL quota. Each takes `OWNER/REPO` first, refuses anything that is not that shape before it makes a
 call, checks every `gh` exit status, and on any failed call or listing it cannot show complete prints one line to
 stderr and exits 2. None prints a mark: these sources have no read pointer.
 
 | Module | Reads | Item | Key |
 |---|---|---|---|
-| `gh_prs.py OWNER/REPO` | open pull requests, then each one's details (for its comment count) and reviews | `pr-<n>` | head sha, review decision, each reviewer's latest state, comment count |
+| `gh_prs.py OWNER/REPO` | open pull requests, each one's details (for its comment count) and reviews, and each author's write access | `pr-<n>` | head sha, review decision, each reviewer's latest state, comment count |
+| `gh_closed_prs.py OWNER/REPO [--hours N]` | pull requests closed since the last check minus 3 hours, or in the last N hours (default 24), capped at 30 days, plus each merged PR's details and each author's write access | `closed-<n>` | `merged:<merge_commit_sha[:12]>` or `closed` |
 | `gh_ci_runs.py OWNER/REPO [--hours N] [--skip-skipped]` | workflow runs created since the last check minus 3 hours, or in the last N hours (default 24), whichever is longer; capped at 30 days | `run-<id>` | `status:conclusion` |
 | `gh_outside_issues.py OWNER/REPO` | open issues whose author is not an owner, member or collaborator | `issue-<n>` | comment count |
 
 Details that differ from `gh pr list`:
 
+- Author labels in `gh_prs.py` and `gh_closed_prs.py`: summaries add `(bot)` for a login ending in `[bot]` or
+  of type `Bot`, `(outside)` when the author lacks write access, and nothing for the team. Write access comes
+  from `repos/OWNER/REPO/collaborators/<login>/permission`, cached per run, never guessed from
+  `author_association`: `permission` or `role_name` in `admin`, `maintain` or `write` is the team; HTTP 404
+  means outside; any other error is a failed read. In `gh_prs.py`, the author label does not enter the item's
+  key.
 - REST has no review decision. `gh_prs.py` derives it: each reviewer's latest approval, change request or dismissal
   decides, any change request wins, else any approval, else `REVIEW_REQUIRED`. A trailing `[bot]` is stripped from
   reviewer logins, and a review with no user is `ghost`. A review state other than those three (`COMMENTED`,
   `PENDING`, or one GitHub adds later) is no decision. The comment count is the pull request's own `comments`
   field; a missing or non-integer count is a failed read, and so is more than 300 open pull requests.
+- `gh_closed_prs.py` pages `pulls?state=closed&sort=updated&direction=desc` until `updated_at` passes the window
+  start, keeping PRs whose `closed_at` falls inside the window, and fetches `pulls/<n>` for merged PRs to get
+  `merged_by`. Past the 30-day cap, a `window` item names the span not read. More than 500 closed pull requests
+  in the window (499 when a `window` item is emitted) is a failed read.
 - `gh_ci_runs.py` fails when it reads fewer runs than the listing's `total_count` or when the `--hours` window
   holds more than 500 runs. It reads the last `--hours` when `FLEETWATCH_SINCE` is missing, invalid, or out of
   range, or when the extended window exceeds the item limit. The `window` item names the span skipped by the
@@ -42,7 +53,7 @@ repository, a worktree or a sandbox an agent can write to, so keep the modules a
 repository and worktree. Copy the modules into a folder of your own:
 
     mkdir -p ~/.config/fleetwatch/persona-modules ~/.config/fleetwatch/persona
-    cp gh_prs.py gh_ci_runs.py gh_outside_issues.py ~/.config/fleetwatch/persona-modules/
+    cp gh_prs.py gh_closed_prs.py gh_ci_runs.py gh_outside_issues.py ~/.config/fleetwatch/persona-modules/
     chmod 700 ~/.config/fleetwatch ~/.config/fleetwatch/persona-modules ~/.config/fleetwatch/persona
     chmod 700 ~/.config/fleetwatch/persona-modules/*.py
     cp example.toml ~/.config/fleetwatch/persona/NAME.toml     # then edit the paths, repo and persona name
