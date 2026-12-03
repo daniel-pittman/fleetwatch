@@ -709,6 +709,8 @@ The examples in `examples/persona-modules/` use the public `gh` CLI:
 
 Copy one to your own trusted module folder, make it executable, and register its absolute or `~/` path; fleetwatch never imports it automatically.
 
+The CI runs example reads the last `--hours` (24 by default) or extends the lookback to `FLEETWATCH_SINCE` minus three hours, up to 30 days. If the extended window exceeds the item limit, it retries the `--hours` window. A `window` item names the skipped span and leaves room for at most 499 run items. An `--hours` window with more than 500 runs fails the read.
+
 State lives under `<state dir>/persona/<NAME>/`, with one baseline and pending file per module, and `<state dir>/persona/<NAME>/modules/<id>/` for private module caches. Engine state holds item ids, key digests, cleaned summaries (up to 300 characters), times, and optional marks. It never holds stderr. A changed item's line shows its new summary followed by `(was: <previous summary>)`; older baselines without summaries still load and omit the `was` part. Output is cleaned to one line and capped at 500 characters per line. A first run reports every item. Give a module a new id when you change what its arguments read. This is not a sandbox: modules run as you, and these checks cannot protect against a program already running as you. Persona modules support macOS and Linux.
 
 ## Session memory and search
