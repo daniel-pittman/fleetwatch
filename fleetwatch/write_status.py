@@ -395,7 +395,7 @@ def ensure_ids(doc):
 
 
 def item_label(item):
-    return data.clean(item.get("what", "")) if isinstance(item, dict) else ""
+    return data.upcoming_text(item) if isinstance(item, dict) else ""
 
 
 def _matches_selector(item, selector):
@@ -430,12 +430,12 @@ def _effective_due(value):
 
 
 def _same_idless_text(item, replacement):
-    return not item.get("id") and not replacement.get("id") and item.get("what") == replacement.get("what")
+    return not item.get("id") and not replacement.get("id") and item_label(item) == item_label(replacement)
 
 
 def _same_upcoming(old, item):
-    return (old.get("due") == item.get("due") and old.get("what") == item.get("what") and
-            old.get("kind", "milestone") == item.get("kind", "milestone") and
+    return (old.get("due") == item.get("due") and item_label(old) == item_label(item) and
+            data.upcoming_kind(old) == data.upcoming_kind(item) and
             bool(old.get("done")) == bool(item.get("done")) and
             (not old.get("id") or not item.get("id") or old["id"] == item["id"]))
 
@@ -460,7 +460,7 @@ def _pair_upcoming(before, after):
     remaining = {i: x for i, x in remaining.items() if x.get("id") not in old_ids}
     # Reserve exact carries before a same-text item with a different date or kind can take them.
     pair_matches(_same_upcoming)
-    pair_matches(lambda old, item: not item.get("id") and old.get("what") == item.get("what"))
+    pair_matches(lambda old, item: not item.get("id") and item_label(old) == item_label(item))
     pair_matches(lambda old, item: item_label(old).casefold() == item_label(item).casefold())
     return pairs
 
@@ -551,9 +551,9 @@ def guard_changes(old, doc, drops, changes, submitted_count):
         weakened = False
         if replacement and not done:
             same_id = item.get("id") and replacement.get("id") == item["id"]
-            changed_text = same_id and item.get("what") != replacement.get("what")
+            changed_text = same_id and item_label(item) != item_label(replacement)
             changed_kind = ((same_id or _same_idless_text(item, replacement))
-                            and item.get("kind", "milestone") != replacement.get("kind", "milestone"))
+                            and data.upcoming_kind(item) != data.upcoming_kind(replacement))
             later_due = due is not None and (replacement_due is None or replacement_due > due)
             weakened = changed_text or changed_kind or later_due
         if not done and ((replacement is None and not named_drop) or (weakened and not named_change)):
@@ -575,7 +575,7 @@ def carry_ids(old, doc):
         for old_index, index in _pair_upcoming(prior, upcoming).items():
             stored, entry = prior[old_index], upcoming[index]
             ident = stored.get("id")
-            if ident and ident not in used and not entry.get("id") and stored.get("what") == entry.get("what"):
+            if ident and ident not in used and not entry.get("id") and item_label(stored) == item_label(entry):
                 entry["id"] = ident
                 used.add(ident)
 

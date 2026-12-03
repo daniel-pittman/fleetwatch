@@ -819,6 +819,11 @@ class StatusIntent(Tree):
 class StatusDocs(unittest.TestCase):
     readme = Path(__file__).resolve().parents[1] / "README.md"
 
+    def test_docs_explain_that_change_cannot_remove_a_due_date(self):
+        protection = next(line for line in self.readme.read_text().splitlines()
+                          if line.startswith("- Every stored upcoming item is protected"))
+        self.assertIn("An open item with a due date must keep a due date, even with `--change`.", protection)
+
     def test_15_upgrade_documents_refusals_and_recovery(self):
         prose = self.readme.read_text().split("### `fleetwatch status` for single changes", 1)[1]
         prose = prose.split("\n## ", 1)[0]

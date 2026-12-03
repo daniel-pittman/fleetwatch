@@ -278,6 +278,22 @@ class StatusCLI(unittest.TestCase):
                                  (1, "", self.due_error % submitted[-1]["what"]))
                 self.assertEqual(self.target.read_bytes(), before)
 
+    def test_undated_legacy_items_can_be_carried_with_reader_normalization(self):
+        what = "Pick a venue"
+        cases = (({"what": what, "kind": None, "id": "abcd1234"}, {"what": what, "kind": None}),
+                 ({"what": what, "kind": "legacy"}, {"what": what, "kind": "milestone"}),
+                 ({"what": "  Pick a venue  ", "kind": "todo"}, {"what": "  Pick a venue  ", "kind": "todo"}),
+                 ({"what": "  Pick a venue  ", "kind": "todo", "id": "abcd1234"},
+                  {"what": what, "kind": "todo", "id": "abcd1234"}))
+        for prior, submitted in cases:
+            with self.subTest(prior=prior, submitted=submitted):
+                self.store(prior)
+                result = self.cli("write-status", payload={"upcoming": [submitted]})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(self.due_warning % (what, prior.get("id", what)), result.stderr)
+                expected = {**prior, "what": what, "kind": submitted.get("kind") or "milestone"}
+                self.assertEqual(json.loads(self.target.read_text())["upcoming"], [expected])
+
     def test_status_intents_accept_stored_undated_items(self):
         venue = {"what": "Pick a venue", "id": "abcd1234", "yours": False}
         reminders = ["Check the guest list"]
