@@ -431,45 +431,35 @@ def _same_idless_text(item, replacement):
     return not item.get("id") and not replacement.get("id") and item.get("what") == replacement.get("what")
 
 
-def _unchanged_undated(old, item):
-    return (old.get("due") is None and item.get("due") is None and old.get("what") == item.get("what") and
+def _same_upcoming(old, item):
+    return (old.get("due") == item.get("due") and old.get("what") == item.get("what") and
             old.get("kind", "milestone") == item.get("kind", "milestone") and
             bool(old.get("done")) == bool(item.get("done")) and
             (not old.get("id") or not item.get("id") or old["id"] == item["id"]))
 
 
 def _pair_upcoming(before, after):
-    """Pair stored and replacement indexes by ID, unchanged undated content, then legacy text."""
+    """Pair stored and replacement indexes by ID, unchanged content, then legacy text."""
     pairs = {}
     stored = {i: x for i, x in enumerate(before) if isinstance(x, dict)}
     remaining = {i: x for i, x in enumerate(after) if isinstance(x, dict)}
     old_ids = {x["id"] for x in stored.values() if x.get("id")}
-    for old_index, item in stored.items():
-        if item.get("id"):
-            index = next((i for i, x in remaining.items() if x.get("id") == item["id"]), None)
+
+    def pair_matches(matches):
+        for old_index, item in stored.items():
+            if old_index in pairs:
+                continue
+            index = next((i for i, x in remaining.items() if matches(item, x)), None)
             if index is not None:
                 pairs[old_index] = index
                 remaining.pop(index)
 
+    pair_matches(lambda old, item: old.get("id") and old["id"] == item.get("id"))
     remaining = {i: x for i, x in remaining.items() if x.get("id") not in old_ids}
-    # Reserve unchanged undated items before the guard's broader text fallback. Two legacy
-    # items can have the same text with different dates or kinds, in either payload order.
-    for old_index, item in stored.items():
-        if old_index not in pairs and item.get("due") is None:
-            index = next((i for i, x in remaining.items() if _unchanged_undated(item, x)), None)
-            if index is not None:
-                pairs[old_index] = index
-                remaining.pop(index)
-
-    for old_index, item in stored.items():
-        if old_index in pairs:
-            continue
-        label = item_label(item).casefold()
-        matches = [(i, x) for i, x in remaining.items() if item_label(x).casefold() == label]
-        if matches:
-            index, _ = next((m for m in matches if _same_idless_text(item, m[1])), matches[0])
-            pairs[old_index] = index
-            remaining.pop(index)
+    # Reserve exact carries before a same-text item with a different date or kind can take them.
+    pair_matches(_same_upcoming)
+    pair_matches(lambda old, item: not item.get("id") and old.get("what") == item.get("what"))
+    pair_matches(lambda old, item: item_label(old).casefold() == item_label(item).casefold())
     return pairs
 
 
@@ -481,7 +471,7 @@ def _check_due_dates(submitted, prior):
             continue
         old = prior.get(index, {})
         label = shown(item["what"], None)
-        if not _unchanged_undated(old, item):
+        if not _same_upcoming(old, item):
             raise StatusError("bad upcoming item %r: %s" % (label, DUE_REQUIRED))
         selector = shown(old.get("id") or item.get("id") or label, None)
         warnings.append("upcoming item %r has no due date; give it one (--change %r) or finish it with "
@@ -552,21 +542,29 @@ def guard_changes(old, doc, drops, changes, submitted_count):
 
 def carry_ids(old, doc):
     """A full write keeps IDs when the caller supplies the same item without its ID."""
-    for field, text_key in (("upcoming", "what"), ("questions", "q")):
-        prior = old.get(field, []) if isinstance(old, dict) else []
-        for index, entry in enumerate(doc.get(field, [])):
-            if field == "questions" and isinstance(entry, str):
-                same = [x for x in prior if isinstance(x, dict) and x.get("q") == entry and x.get("id")]
-                if len(same) == 1:
-                    doc[field][index] = {"q": entry, "id": same[0]["id"]}
-                continue
-            if not isinstance(entry, dict) or entry.get("id"):
-                continue
-            text = entry.get(text_key)
-            same = [x for x in prior if isinstance(x, dict) and x.get(text_key) == text and x.get("id")]
-            if len(same) == 1:
-                entry["id"] = same[0]["id"]
-    return doc
+    if not isinstance(old, dict):
+        return
+    upcoming, questions = doc.get("upcoming", []), doc.get("questions", [])
+    used = {x["id"] for entries in (upcoming, questions) for x in entries if isinstance(x, dict) and x.get("id")}
+    prior = old.get("upcoming", [])
+    if isinstance(prior, list):
+        for old_index, index in _pair_upcoming(prior, upcoming).items():
+            stored, entry = prior[old_index], upcoming[index]
+            ident = stored.get("id")
+            if ident and ident not in used and not entry.get("id") and stored.get("what") == entry.get("what"):
+                entry["id"] = ident
+                used.add(ident)
+
+    prior = old.get("questions", [])
+    for index, entry in enumerate(questions):
+        text = entry.get("q") if isinstance(entry, dict) else entry
+        if isinstance(entry, dict) and entry.get("id"):
+            continue
+        same = [x for x in prior if isinstance(x, dict) and x.get("q") == text and x.get("id")]
+        if len(same) == 1 and same[0]["id"] not in used:
+            ident = same[0]["id"]
+            questions[index] = {**(entry if isinstance(entry, dict) else {"q": text}), "id": ident}
+            used.add(ident)
 
 
 def _holds(entries, entry):
@@ -695,7 +693,6 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
                 doc["unnamed"] = True
             else:
                 doc.pop("unnamed", None)
-            carry_ids(old, doc)
             # A rename onto a stopped session's name carries that session's open items: they are
             # already in `old` (current() merged them), and go into this write whatever its payload
             # holds, since the caller has never seen them. A watch the payload omits is still noted.
@@ -706,6 +703,7 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
             dropped = max(0, dropped_watches(old, doc) - len(carried.get("watches", [])))
             for field, entries in carried.items():
                 doc[field] = list(doc.get(field, [])) + [x for x in entries if not _holds(doc.get(field, []), x)]
+            carry_ids(old, doc)
             removed_q = removed_questions(old, doc)
             removed, warnings = guard_changes(old, doc, args.drop, args.change, len(payload.get("upcoming", [])))
             if "remind" in payload:

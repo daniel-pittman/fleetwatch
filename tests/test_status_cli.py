@@ -27,9 +27,9 @@ class StatusCLI(unittest.TestCase):
             path.mkdir()
             self.env[key] = str(path)
         self.env.pop("FLEETWATCH_PS_CMD", None)
-        record = Path(self.env["FLEETWATCH_SESSIONS_DIR"]) / f"{os.getpid()}.json"
-        record.write_text(json.dumps({"name": "Event Planning", "sessionId": "event-sid",
-                                      "pid": os.getpid()}))
+        self.record = Path(self.env["FLEETWATCH_SESSIONS_DIR"]) / f"{os.getpid()}.json"
+        self.record.write_text(json.dumps({"name": "Event Planning", "sessionId": "event-sid",
+                                           "pid": os.getpid()}))
         self.target = Path(self.env["FLEETWATCH_STATUS_DIR"]) / "event-planning.json"
         self.cwd = root
 
@@ -161,6 +161,65 @@ class StatusCLI(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([line for line in result.stderr.splitlines() if "warning:" in line],
                          [self.due_warning % (venue["what"], venue["what"])] * 2)
+
+    def test_explicit_id_stays_with_undated_carry_in_either_order(self):
+        legacy = {"what": "Pick a venue", "kind": "todo", "id": "abcd1234"}
+        dated = {"what": legacy["what"], "kind": "todo", "due": "2026-12-10"}
+        for submitted in ([dated, legacy], [legacy, dated]):
+            with self.subTest(submitted=submitted):
+                self.store(legacy)
+                result = self.cli("write-status", payload={"upcoming": submitted})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(self.target.read_text())["upcoming"], submitted)
+
+    def test_explicit_id_on_dated_item_cannot_make_an_undated_copy_a_carry(self):
+        legacy = {"what": "Pick a venue", "kind": "todo"}
+        stored = dict(legacy, id="abcd1234")
+        self.store(stored)
+        before = self.target.read_bytes()
+        result = self.cli("write-status", payload={"upcoming": [legacy, dict(stored, due="2026-12-10")]})
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (1, "", self.due_error % legacy["what"]))
+        self.assertEqual(self.target.read_bytes(), before)
+
+    def test_omitted_id_follows_exact_match_among_same_text_items(self):
+        legacy = {"what": "Pick a venue", "kind": "todo"}
+        dated = dict(legacy, due="2026-12-10")
+        for identified, idless in ((legacy, dated), (dated, legacy)):
+            for submitted in ([idless, identified], [identified, idless]):
+                with self.subTest(identified=identified, submitted=submitted):
+                    stored = dict(identified, id="abcd1234")
+                    self.store(stored, idless)
+                    result = self.cli("write-status", payload={"upcoming": submitted})
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(self.target.read_text())["upcoming"],
+                                     [stored if item == identified else item for item in submitted])
+
+    def test_rename_carry_reserves_stopped_items_id(self):
+        legacy = {"what": "Pick a venue", "kind": "todo"}
+        dated = dict(legacy, id="abcd1234", due="2026-12-10")
+        self.store(legacy)
+        stopped = self.target.with_name("new-name.json")
+        stopped.write_text(json.dumps({"session": "New Name", "sessionId": "stopped", "upcoming": [dated]}))
+        self.record.write_text(json.dumps({"name": "New Name", "sessionId": "event-sid", "pid": os.getpid()}))
+        result = self.cli("write-status", payload={"upcoming": [legacy]})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(stopped.read_text())["upcoming"], [legacy, dated])
+
+    def test_omitted_id_prefers_same_kind_then_first_same_text(self):
+        dated = {"what": "Pick a venue", "kind": "todo", "due": "2026-12-10"}
+        stored = dict(dated, id="abcd1234")
+        checkin = dict(dated, kind="checkin")
+        self.store(stored)
+        result = self.cli("write-status", payload={"upcoming": [checkin, dated]})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(self.target.read_text())["upcoming"], [checkin, stored])
+
+        self.store(stored)
+        later = dict(dated, due="2026-12-11")
+        latest = dict(dated, due="2026-12-12")
+        result = self.cli("write-status", "--change", stored["id"], payload={"upcoming": [later, latest]})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(self.target.read_text())["upcoming"], [dict(later, id=stored["id"]), latest])
 
     def test_only_unchanged_existing_items_can_stay_undated(self):
         item = {"what": "Pick a venue", "kind": "todo", "id": "abcd1234"}
