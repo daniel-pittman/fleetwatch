@@ -207,24 +207,41 @@ def _load(path, pending=False):
         return None
     except (OSError, ValueError, UnicodeError, RecursionError) as exc:
         raise PersonaError(f"unreadable; move {path} aside ({exc})") from None
-    def valid_item(item):
-        if isinstance(item, str):
-            return bool(DIGEST.fullmatch(item))
-        return (isinstance(item, dict) and set(item) == {"key", "summary"}
-                and isinstance(item["key"], str) and DIGEST.fullmatch(item["key"])
-                and isinstance(item["summary"], str)
-                and not any(0xd800 <= ord(c) <= 0xdfff for c in item["summary"]))
-
     keys = {"v", "checked_at", "items"} | ({"mark"} if pending else set())
     if (not isinstance(value, dict) or set(value) - keys or set(value) < {"v", "checked_at", "items"}
             or type(value["v"]) is not int or value["v"] != 1 or not isinstance(value["checked_at"], str)
             or not STAMP.fullmatch(value["checked_at"]) or not isinstance(value["items"], dict)
             or len(value["items"]) > 500 or any(not isinstance(k, str) or not ITEM.fullmatch(k)
-            or not valid_item(v) for k, v in value["items"].items())
+            or not isinstance(v, str) or not DIGEST.fullmatch(v) for k, v in value["items"].items())
             or ("mark" in value and (not pending or not isinstance(value["mark"], str) or not 1 <= len(value["mark"]) <= 512
                 or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in value["mark"])))):
         raise PersonaError(f"unreadable; move {path} aside")
     return value
+
+
+def _load_summaries(path, checked_at):
+    # 500 summaries of 300 characters fit even when JSON escapes each character as a surrogate pair.
+    limit = 2 * 1024 * 1024
+    try:
+        with open(path, "rb") as fh:
+            content = fh.read(limit + 1)
+        if len(content) > limit:
+            return {}
+        value = json.loads(content.decode("utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    if not isinstance(value, dict) or value.get("checked_at") != checked_at:
+        return {}
+    items = value.get("items")
+    if not isinstance(items, dict) or len(items) > 500:
+        return {}
+    for ident, item in items.items():
+        if (not ITEM.fullmatch(ident) or not isinstance(item, dict) or set(item) != {"key", "summary"}
+                or not isinstance(item["key"], str) or not DIGEST.fullmatch(item["key"])
+                or not isinstance(item["summary"], str)
+                or any(0xd800 <= ord(c) <= 0xdfff for c in item["summary"])):
+            return {}
+    return items
 
 
 def _digest(key):
@@ -425,10 +442,6 @@ def cmd_check(cfg, out):
                         results[ident] = futures[ident].result()
                     except (PersonaError, OSError) as exc:
                         failures.append((ident, str(exc)))
-        for ident, reason in failures:
-            path = _state_path(folder, {"id": ident}, "pending")
-            if os.path.exists(path):
-                os.unlink(path)
         changes = []
         for mod in cfg["modules"]:
             ident = mod["id"]
@@ -437,12 +450,14 @@ def cmd_check(cfg, out):
             items, mark = results[ident]
             base = baselines[ident]
             old = base["items"] if base else {}
-            fresh = {item: {"key": digest, "summary": summary} for item, digest, summary in items}
+            old_summaries = _load_summaries(_state_path(folder, mod, "summaries"), base["checked_at"]) if base else {}
+            fresh = {item: digest for item, digest, _ in items}
             for item, digest, summary in items:
                 if item not in old:
                     changes.append(("NEW", ident, item, summary))
-                elif (old[item]["key"] if isinstance(old[item], dict) else old[item]) != digest:
-                    previous = old[item].get("summary") if isinstance(old[item], dict) else None
+                elif old[item] != digest:
+                    prior = old_summaries.get(item)
+                    previous = prior["summary"] if prior is not None and prior["key"] == old[item] else None
                     detail = summary + (" (was: " + clean(previous)[:300] + ")" if previous is not None else "")
                     changes.append(("CHANGED", ident, item, detail))
             if mod["report_gone"]:
@@ -451,12 +466,24 @@ def cmd_check(cfg, out):
             pending = {"v": 1, "checked_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "items": fresh}
             if mark is not None:
                 pending["mark"] = mark
+            summaries = {item: {"key": digest, "summary": summary} for item, digest, summary in items}
+            summary_path = _state_path(folder, mod, "pending-summaries")
+            try:
+                _atomic(summary_path, {"checked_at": pending["checked_at"], "items": summaries})
+            except OSError:
+                with contextlib.suppress(OSError):
+                    os.unlink(summary_path)
             try:
                 _atomic(_state_path(folder, mod, "pending"), pending)
             except OSError as exc:
                 failures.append((ident, "cannot write pending: " + str(exc)))
                 changes = [change for change in changes if change[1] != ident]
         for ident, reason in failures:
+            mod = {"id": ident}
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(_state_path(folder, mod, "pending"))
+            with contextlib.suppress(OSError):
+                os.unlink(_state_path(folder, mod, "pending-summaries"))
             emit(out, "FAIL", ident, "(" + clean(reason)[:120] + ")")
         for change in changes:
             emit(out, *change)
@@ -505,6 +532,8 @@ def cmd_commit(cfg, names, out):
                     continue
                 pending = {key: value for key, value in pending.items() if key != "mark"}
                 _atomic(path, pending)
+            with contextlib.suppress(OSError):
+                os.replace(_state_path(folder, mod, "pending-summaries"), _state_path(folder, mod, "summaries"))
             os.replace(path, _state_path(folder, mod, "baseline"))
             emit(out, "COMMITTED", mod["id"], pending["checked_at"])
         if not had_pending:
