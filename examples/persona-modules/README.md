@@ -12,7 +12,7 @@ These sources have no read pointer and emit no marks.
 | Module | Reads | Item | Key |
 |---|---|---|---|
 | `gh_prs.py OWNER/REPO` | open pull requests, each one's details (for its comment count) and reviews, and each author's write access | `pr-<n>` | head sha, review decision, each reviewer's latest state, comment count |
-| `gh_closed_prs.py OWNER/REPO [--hours N]` | pull requests closed since the last check minus 3 hours, or in the last N hours (default 24), capped at 30 days, plus each merged PR's details and each author's write access | `closed-<n>` | `merged:<merge_commit_sha[:12]>` or `closed` |
+| `gh_closed_prs.py OWNER/REPO [--hours N]` | pull requests closed since the last check minus 3 hours, or in the last N hours (default 24), capped at 30 days, plus each merged PR's details and each author's write access | `closed-<n>` | `merged:<merge_commit_sha[:12]>` or `closed:<closed_at>` |
 | `gh_ci_runs.py OWNER/REPO [--hours N] [--skip-skipped]` | workflow runs created since the last check minus 3 hours, or in the last N hours (default 24), whichever is longer; capped at 30 days | `run-<id>` | `status:conclusion` |
 | `gh_outside_issues.py OWNER/REPO` | open issues whose author is not an owner, member or collaborator | `issue-<n>` | comment count |
 

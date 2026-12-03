@@ -4,7 +4,7 @@
 Reads `pulls?state=closed&sort=updated&direction=desc` page by page until `updated_at` passes the
 window start, keeping PRs whose `closed_at` falls in the window (`FLEETWATCH_SINCE` minus 3 hours,
 at least `--hours` default 24, at most 30 days), plus merge details and author write access.
-Item `closed-<n>`; key `merged:<merge_commit_sha[:12]>` or `closed` (plus `window` past 30 days).
+Item `closed-<n>`; key `merged:<merge_commit_sha[:12]>` or `closed:<closed_at>` (plus `window` past 30 days).
 HTTP 404 on collaborator permission means outside. HTTP 403 disables labels with a notice.
 Exits 2 with one stderr line on other errors or a listing that exceeds the item limit.
 """
@@ -164,7 +164,7 @@ def main(argv):
             summary = "PR #%d by %s merged by %s into %s as %s: %s" % (
                 n, who, login(detail.get("merged_by")), base, sha, title)
         else:
-            key = "closed"
+            key = "closed:" + pr["closed_at"]
             summary = "PR #%d by %s closed without merge: %s" % (n, who, title)
         items.append({"id": "closed-%d" % n, "key": key, "summary": summary})
     if unread_start is not None:

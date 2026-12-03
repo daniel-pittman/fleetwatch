@@ -243,7 +243,7 @@ class GhClosedPrs(Base):
         self.assertEqual(items["closed-17"]["key"], "merged:1a2b3c4d5e6f")
         self.assertEqual(items["closed-17"]["summary"],
                          "PR #17 by alex (outside) merged by sam into main as 1a2b3c4d5e6f: Fix the widget")
-        self.assertEqual(items["closed-18"]["key"], "closed")
+        self.assertEqual(items["closed-18"]["key"], "closed:" + ts)
         self.assertEqual(items["closed-18"]["summary"],
                          "PR #18 by dependabot (bot) closed without merge: Bump x")
         self.assertTrue(any("state=closed&sort=updated&direction=desc" in c for c in self.calls()), self.calls())
@@ -582,6 +582,23 @@ class ReadmeSetup(unittest.TestCase):
 
 @unittest.skipUnless(have_engine(), "needs fleetwatch.persona")
 class EngineWithExample(Base):
+    def test_reclosed_pr_changes_even_when_the_summary_is_unchanged(self):
+        now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+        first_close = (now - datetime.timedelta(hours=2)).strftime(FMT)
+        second_close = (now - datetime.timedelta(hours=1)).strftime(FMT)
+        path = "repos/%s/pulls state=closed" % REPO
+        entry = closed_pr(17, first_close, first_close)
+        fw = self.configure_engine("gh_closed_prs.py", "closed_prs", {path: [entry]}, report_gone=False)
+        first = fw("check", "demo")
+        self.assertEqual(first.returncode, 10, first.stdout + first.stderr)
+        self.assertIn("NEW closed_prs closed-17", first.stdout)
+        self.assertEqual(fw("commit", "demo").returncode, 0)
+        with open(self.fixture, "w") as fh:
+            json.dump({path: [dict(entry, updated_at=second_close, closed_at=second_close)]}, fh)
+        second = fw("check", "demo")
+        self.assertEqual(second.returncode, 10, second.stdout + second.stderr)
+        self.assertIn("CHANGED closed_prs closed-17", second.stdout)
+
     def test_read_only_pr_modules_list_every_pr_and_report_labels_once(self):
         now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
         ts = (now - datetime.timedelta(hours=1)).strftime(FMT)
