@@ -6,7 +6,7 @@ import sys
 import threading
 import time
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -211,7 +211,7 @@ class StatusIntent(Tree):
         self.assertEqual(self.command("todo", "add", "Send form", "--due", due)[0], 0)
         item = self.doc()["upcoming"][0]
         self.assertRegex(item["id"], r"^[0-9a-f]{8}$")
-        self.assertTrue(item["yours"])
+        self.assertNotIn("yours", item)
         self.assertEqual(self.command("question", "add", "Which form?")[0], 0)
         q = self.doc()["questions"][0]
         self.assertRegex(q["id"], r"^[0-9a-f]{8}$")
@@ -309,34 +309,94 @@ class StatusIntent(Tree):
         self.assertIn("Send form", err)
         self.assertEqual(self.doc()["sessionId"], "sid-9")
 
-    def test_near_due_nonowner_is_protected_but_far_due_is_not(self):
-        near = (datetime.now().astimezone().date() + timedelta(days=7)).isoformat()
-        far = (datetime.now().astimezone().date() + timedelta(days=8)).isoformat()
-        self.write_status({"upcoming": [{"what": "Near event", "due": near},
-                                         {"what": "Far event", "due": far}]})
+    def test_guard_compares_timed_due_with_end_of_local_day(self):
+        self.enterContext(mock.patch.object(data, "LOCAL_TZ", timezone(timedelta(hours=-7))))
+        code, _, err = self.command("todo", "add", "Send form", "--due", "2026-12-03T09:00-07:00")
+        self.assertEqual(code, 0, err)
+        item = self.doc()["upcoming"][0]
+        before = self.raw()
+        date_only = {"upcoming": [dict(item, due="2026-12-03")]}
+        code, _, err = self.write_status(date_only)
+        self.assertEqual(code, 2, err)
+        self.assertIn("refusing to change protected item 'Send form'", err)
+        self.assertEqual(self.raw(), before)
+        code, _, err = self.write_status(date_only, "--change", item["id"])
+        self.assertEqual(code, 0, err)
+        code, _, err = self.write_status({"upcoming": [dict(item, due="2026-12-03T18:00-07:00")]})
+        self.assertEqual(code, 0, err)
+        self.assertTrue(self.doc()["upcoming"][0]["due"].startswith("2026-12-03T18:00"))
+
+    def test_guard_accepts_whitespace_around_stored_due(self):
+        item = {"what": "Send form", "due": "2026-12-03"}
+        code, _, err = self.write_status({"upcoming": [item]})
+        self.assertEqual(code, 0, err)
+        doc = self.doc()
+        doc["upcoming"][0]["due"] = "  2026-12-03 \t"
+        with open(self.target, "w") as fh:
+            json.dump(doc, fh)
+        code, _, err = self.write_status({"upcoming": [item]})
+        self.assertEqual(code, 0, err)
+
+    def test_far_future_item_is_protected(self):
+        far = (datetime.now().astimezone().date() + timedelta(days=90)).isoformat()
+        payload = {"upcoming": [{"what": "Far event", "due": far}]}
+        self.assertEqual(self.write_status(payload)[0], 0)
         before = self.raw()
         code, _, err = self.write_status({"upcoming": []})
         self.assertEqual(code, 2)
-        self.assertIn("Near event", err)
-        self.assertEqual(self.raw(), before)
-        code, _, err = self.write_status({"upcoming": [{"what": "Near event", "due": near}]})
-        self.assertEqual(code, 0)
-        self.assertIn("removed", err)
         self.assertIn("Far event", err)
+        self.assertEqual(self.raw(), before)
+        self.assertEqual(self.write_status({"upcoming": []}, "--drop", "Far event")[0], 0)
+        self.assertEqual(self.doc()["upcoming"], [])
+        self.assertEqual(self.write_status(payload)[0], 0)
+        self.assertEqual(self.command("todo", "done", "Far event")[0], 0)
+        self.assertEqual(self.doc()["upcoming"], [])
 
-    def test_ownership_change_requires_named_override_and_done_marker_completes(self):
-        due = (datetime.now().astimezone().date() + timedelta(days=3)).isoformat()
-        self.write_status({"upcoming": [{"what": "Owner task", "due": due, "yours": True}]})
-        old = self.raw()
-        payload = {"upcoming": [{"what": "Owner task", "due": due, "yours": False}]}
-        self.assertEqual(self.write_status(payload)[0], 2)
-        self.assertEqual(self.raw(), old)
-        self.assertEqual(self.write_status(payload, "--change", "Owner task")[0], 0)
-        self.write_status({"upcoming": [{"what": "Owner task", "due": due, "yours": True}]})
-        code, _, err = self.write_status({"upcoming": [{"what": "Owner task", "due": due,
-                                                         "yours": True, "done": True}]})
+    def test_removing_the_legacy_key_needs_no_override(self):
+        item = {"what": "Send the form", "due": "2026-12-10", "id": "aaaa0001"}
+        with open(self.target, "w") as fh:
+            json.dump({"sessionId": "sid-9", "upcoming": [dict(item, yours=True)]}, fh)
+        code, _, err = self.write_status({"upcoming": [item]})
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("yours", err)
+        self.assertEqual(self.doc()["upcoming"][0]["id"], item["id"])
+
+    def test_done_marker_completes_an_item(self):
+        item = {"what": "Send the form", "yours": False}
+        self.assertEqual(self.write_status({"upcoming": [item]})[0], 0)
+        code, _, err = self.write_status({"upcoming": [dict(item, done=True)]})
         self.assertEqual(code, 0, err)
         self.assertEqual(self.doc()["upcoming"], [])
+
+    def test_legacy_false_warns_once_per_item_per_write_and_true_is_silent(self):
+        one = {"what": "Rotate the staging key", "due": "2026-12-10", "yours": False}
+        later = dict(one, due="2026-12-11")
+        two = {"what": "Send the form", "due": "2026-12-10", "yours": False}
+        three = {"what": "Review the draft", "due": "2026-12-10", "yours": True}
+        warning = ('fleetwatch write-status: warning: upcoming item %r says "yours": false; '
+                   "every upcoming item is now shown to you. Keep a session's own task in its notes, "
+                   "not in upcoming. The yours key is refused from the next release.")
+        for _ in range(2):
+            code, _, err = self.write_status({"upcoming": [one, one, later, two, three]})
+            self.assertEqual(code, 0, err)
+            warnings = [line for line in err.splitlines() if "warning:" in line]
+            self.assertEqual(warnings, [warning % one["what"], warning % later["what"], warning % two["what"]])
+
+    def test_full_write_strips_the_legacy_key(self):
+        item = {"what": "Send the form", "due": "2026-12-10", "yours": True}
+        code, _, err = self.write_status({"upcoming": [item]})
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("yours", self.doc()["upcoming"][0])
+
+    def test_status_edit_strips_legacy_keys(self):
+        items = [{"what": "Send the form", "yours": value} for value in (True, False, "yes")]
+        with open(self.target, "w") as fh:
+            json.dump({"sessionId": "sid-9", "upcoming": items}, fh)
+        code, _, err = self.command("working-on", "Reading the form")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(self.doc()["upcoming"]), len(items))
+        for item in self.doc()["upcoming"]:
+            self.assertNotIn("yours", item)
 
     def test_duplicate_items_cannot_be_silently_collapsed_or_named_ambiguously(self):
         due = (datetime.now().astimezone().date() + timedelta(days=2)).isoformat()
@@ -382,7 +442,14 @@ class StatusIntent(Tree):
         self.command("question", "add", "Keep?")
         self.command("todo", "add", "Keep task", "--due", "2026-12-10")
         previous = self.doc()
+        legacy = {**previous, "upcoming": [dict(previous["upcoming"][0], yours=False)]}
+        with open(self.target, "w") as fh:
+            json.dump(legacy, fh)
         self.reg("My Session", "sid-next", pid=300)
+        code, out, err = self.write_status({"working_on": "new"}, "--dry-run")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["upcoming"], previous["upcoming"])
+        self.assertEqual(self.doc(), legacy)
         code, out, err = self.write_status({"working_on": "new"})
         self.assertEqual(code, 0, err)
         self.assertIn("took over status file from session sid-9 (no longer running)", out)
@@ -489,7 +556,9 @@ class StatusIntent(Tree):
         self.assertEqual((now["session"], now["sessionId"]), ("Alpha", "sid-9"))
         self.assertEqual([x["id"] for x in now["upcoming"]], ["aaaa0001", "cccc3333"])
         self.assertEqual(now["upcoming"][0]["what"], "My task")
-        self.assertEqual(now["upcoming"][1], self.STOPPED_ALPHA["upcoming"][0])
+        self.assertEqual(now["upcoming"][1], {k: v for k, v in self.STOPPED_ALPHA["upcoming"][0].items()
+                                              if k != "yours"})
+        self.assertTrue(all("yours" not in item for item in now["upcoming"]))
         self.assertEqual(now["questions"], [{"q": "Mine?", "id": "aaaa0002"}, {"id": "dddd4444", "q": "Which form?"}])
         self.assertEqual(now["watches"], [{"kind": "pr_checks_failed", "repo": "Example-Org/Mine"},
                                           {"kind": "pr_stale", "repo": "example-org/widget", "days": 2}])
@@ -627,7 +696,7 @@ class StatusIntent(Tree):
         self.assertIn("removed question %s: Which form?" % ident, err)
         self.assertEqual(self.doc()["questions"], [])
 
-    def test_removing_due_from_protected_nonowner_needs_change(self):
+    def test_removing_due_from_protected_item_needs_change(self):
         due = (datetime.now().astimezone().date() + timedelta(days=3)).isoformat()
         self.write_status({"upcoming": [{"what": "Near event", "due": due, "yours": False}]})
         before = self.raw()
@@ -676,9 +745,10 @@ class StatusIntent(Tree):
             self.assertIn("removed %s: Broken task" % broken["id"], err)
             self.assertEqual(self.doc()["upcoming"], [other])
 
-    def test_owner_text_and_kind_edits_under_same_id_need_change(self):
-        self.command("todo", "add", "Original", "--due", "2026-12-10")
-        item = self.doc()["upcoming"][0]
+    def test_text_and_kind_edits_under_same_id_need_change(self):
+        item = {"what": "Original", "kind": "todo", "id": "aaaa0001"}
+        with open(self.target, "w") as fh:
+            json.dump({"sessionId": "sid-9", "upcoming": [dict(item, yours=False)]}, fh)
         before = self.raw()
         for edits in ({"what": "Rewritten"}, {"kind": "deadline"}):
             changed = {**item, **edits}
@@ -688,6 +758,24 @@ class StatusIntent(Tree):
             self.assertEqual(self.raw(), before)
         self.assertEqual(self.write_status({"upcoming": [{**item, "what": "Rewritten"}]},
                                            "--change", item["id"])[0], 0)
+
+    def test_kind_edits_on_items_without_ids_need_change(self):
+        for kind in ("deadline", "milestone"):
+            with self.subTest(kind=kind):
+                item = {"what": "Send form", "kind": kind}
+                old = {"upcoming": [item]}
+                code, _, err = self.write_status(old)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(self.doc()["upcoming"], [item])
+                changed = {"upcoming": [dict(item, kind="todo")]}
+                code, _, err = self.write_status(changed)
+                self.assertEqual(code, 2, err)
+                self.assertIn("use --change 'Send form'", err)
+                self.assertEqual(self.doc()["upcoming"], [item])
+                code, _, err = self.write_status(changed, "--change", "Send form")
+                self.assertEqual(code, 0, err)
+                self.assertEqual(self.doc()["upcoming"], changed["upcoming"])
+                self.assertEqual(self.write_status({"upcoming": []}, "--drop", "Send form")[0], 0)
 
     def test_duplicate_text_replacements_match_ids_before_text(self):
         earlier = (datetime.now().astimezone().date() + timedelta(days=2)).isoformat()
@@ -749,15 +837,15 @@ class StatusIntent(Tree):
         self.assertEqual(code, 0, err)
         self.assertIn("drops the 1 watch", err)
 
-    def test_theirs_alias_adds_nonowner_item(self):
-        code, _, err = self.command("todo", "add", "Team event", "--due", "2026-12-10", "--theirs")
-        self.assertEqual(code, 0, err)
-        self.assertFalse(self.doc()["upcoming"][0]["yours"])
-
-    def test_not_yours_alias_adds_nonowner_item(self):
-        code, _, err = self.command("todo", "add", "Team event", "--due", "2026-12-10", "--not-yours")
-        self.assertEqual(code, 0, err)
-        self.assertFalse(self.doc()["upcoming"][0]["yours"])
+    def test_theirs_and_alias_are_refused(self):
+        for flag in ("--theirs", "--not-yours"):
+            for date in ((), ("--due", "2026-12-10")):
+                with self.subTest(flag=flag, date=date):
+                    code, _, err = self.command("todo", "add", "Team event", *date, flag)
+                    self.assertEqual(code, 2, err)
+                    self.assertEqual(err, "fleetwatch status: --theirs was removed in 1.4: every to-do is shown to you; "
+                                     "keep a session's own task in its notes\n")
+                    self.assertFalse(os.path.exists(self.target))
 
 
 class StatusDocs(unittest.TestCase):

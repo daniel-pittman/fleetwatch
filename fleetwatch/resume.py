@@ -207,13 +207,13 @@ def read_personas(paths):
 
 
 def left_of(d):
-    """What a status file says about where its session left off: working_on, the first of your
+    """What a status file says about where its session left off: working_on, the first of its
     upcoming items (earliest dated, else an undated one), the question count and when it was written."""
     if not d:
         return None
-    mine = [i for i in data.session_upcoming(d, "", []) if i["yours"]]
-    dated = sorted((i for i in mine if i["due"]), key=lambda i: i["due"])
-    nxt = (dated or [i for i in mine if not i["due"]] or [None])[0]
+    items = data.session_upcoming(d, "", [])
+    dated = sorted((i for i in items if i["due"]), key=lambda i: i["due"])
+    nxt = (dated or items or [None])[0]
     return {"was": data.clean(d.get("working_on") or "").strip(), "updated": data.to_epoch(d.get("updated")),
             "questions": len(data.items_of(d.get("questions"))),
             "next": None if nxt is None else (nxt["due"].strftime("%b %-d") if nxt["due"] else "(no date)",

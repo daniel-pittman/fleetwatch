@@ -1,8 +1,10 @@
 """A stand-in for `gh api --method GET repos/...` that serves canned REST pages.
 
 FAKE_GH_FIXTURE names a JSON file mapping an endpoint path (no query) to the body for page 1 and
-"PATH page=N" to the body for page N; a page past the first with no entry is an empty list. A body of
-{"__fail__": 1} fails the call the way gh does. FAKE_GH_LOG gets one line per call, the endpoint as asked for.
+"PATH page=N" to the body for page N; when "PATH state=S" is present it is preferred for requests
+with query parameter state=S (and "PATH state=S page=N" for later pages). A page past the first with
+no entry is an empty list. A body of {"__fail__": 1} fails with HTTP 502 (or HTTP N when given an
+HTTP status code >= 100). FAKE_GH_LOG gets one line per call, the endpoint as asked for.
 """
 import json
 import os
@@ -32,7 +34,9 @@ def main(argv):
             return 64
         cutoff = match[1]
     page = int(params.get("page", "1"))
-    key = path if page == 1 else "%s page=%d" % (path, page)
+    state = params.get("state")
+    base = "%s state=%s" % (path, state) if state and ("%s state=%s" % (path, state)) in routes else path
+    key = base if page == 1 else "%s page=%d" % (base, page)
     if key not in routes:
         if page > 1:
             print("[]")
@@ -41,7 +45,10 @@ def main(argv):
         return 1
     body = routes[key]
     if isinstance(body, dict) and "__fail__" in body:
-        print("gh: server error (HTTP 502)", file=sys.stderr)
+        status = body["__fail__"]
+        code = status if isinstance(status, int) and not isinstance(status, bool) and status >= 100 else 502
+        msg = "Not Found" if code == 404 else "server error"
+        print("gh: %s (HTTP %d)" % (msg, code), file=sys.stderr)
         return 1
     if cutoff is not None and isinstance(body, dict):
         runs = body.get("workflow_runs", [])

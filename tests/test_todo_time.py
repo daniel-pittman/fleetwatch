@@ -18,12 +18,12 @@ def at(text):
     return datetime.fromisoformat(text).replace(tzinfo=data.LOCAL_TZ).timestamp()
 
 
-def item(what, due=None, kind="todo", yours=True, has_time=False, session="Sess"):
+def item(what, due=None, kind="todo", has_time=False, session="Sess"):
     d = None
     if due:
         d = datetime.fromisoformat(due).replace(tzinfo=data.LOCAL_TZ)
         has_time = has_time or "T" in due
-    return {"what": what, "due": d, "has_time": has_time, "kind": kind, "yours": yours, "session": session}
+    return {"what": what, "due": d, "has_time": has_time, "kind": kind, "session": session}
 
 
 def view_of(now, *items):
@@ -79,12 +79,12 @@ class StructureTests(unittest.TestCase):
             item("Today todo", "2026-10-18", "todo"),
             item("Missed", "2026-10-10", "deadline"),
             item("No date", None, "todo"),
-            item("Not mine", "2026-10-21", "milestone", yours=False))
+            item("Midweek review", "2026-10-21", "milestone"))
 
-    def test_top_level_groups_run_overdue_to_undated_then_also_noted(self):
+    def test_top_level_groups_run_overdue_to_undated(self):
         keys = [n.key for n in self.sample()]
-        self.assertEqual(keys, ["grp:1:t:overdue", "grp:1:t:today", "grp:1:t:tomorrow", "grp:1:t:d5",
-                                "grp:1:t:month", "grp:1:t:later", "grp:1:t:undated", "upg:other"])
+        self.assertEqual(keys, ["grp:1:t:overdue", "grp:1:t:today", "grp:1:t:tomorrow", "grp:1:t:d3",
+                                "grp:1:t:d5", "grp:1:t:month", "grp:1:t:later", "grp:1:t:undated"])
 
     def test_empty_groups_are_left_out(self):
         keys = [n.key for n in self.nodes(item("Only one", "2026-10-19", "todo"))]
@@ -115,12 +115,10 @@ class StructureTests(unittest.TestCase):
         self.assertEqual(friday.head.plain, "Fri Oct 23 · 4")
         self.assertEqual(friday.head_shut.plain, "Fri Oct 23 · 4 · 2 todo · 1 deadline · 1 meeting")
 
-    def test_undated_items_are_a_flat_group_and_also_noted_is_untouched(self):
+    def test_undated_items_are_a_flat_group(self):
         nodes = self.sample()
         undated = next(n for n in nodes if n.key == "grp:1:t:undated")
         self.assertEqual([c.key.split(":", 1)[0] for c in undated.children], ["todo"])
-        other = nodes[-1]
-        self.assertEqual(other.head.plain, "Also noted · 1")
 
     def test_rows_inside_a_kind_follow_the_chosen_sort(self):
         nodes = self.nodes(item("B thing", "2026-10-23", session="Zed"), item("A thing", "2026-10-23", session="Amy"),
@@ -206,8 +204,7 @@ class GroupKeyTests(Env):
                 await boot(app, pilot)
                 await pilot.press("2")
                 lst = app.lists[views.TODO_TAB]
-                await pilot.press("z")                              # nothing closed yet: this opens all
-                await pilot.press("z")                              # now closes every group
+                await pilot.press("z")                              # all groups start open
                 text = lst.visible_text()
                 self.assertIn("▸ Overdue", text)
                 self.assertRegex(text, r"▸ .* · \d+ · \d+ \w+")

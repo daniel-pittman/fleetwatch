@@ -636,22 +636,19 @@ def build_view(sections, now, horizon_days=DEFAULT_HORIZON_DAYS, stale=(), holds
         (orphans if looks_generated(r) else rows).append(r)
     up_warnings, up_items = [], []
 
-    def reported(r, label, only_yours):
+    def reported(r, label):
         out = []
         for src in [r] + r["children"]:
             for i in session_upcoming(src["status"] or {}, label, up_warnings):
-                if i["yours"] or not only_yours:
-                    i["key"] = item_key(r.get("sessionId") or "name-" + label, i)
-                    # Which row the item is shown under (the top-level session's) and who reported it
-                    # (that session or one of its helpers) are two facts, kept apart.
-                    i["home"], i["owner"] = ident(r), reporter(src)
-                    out.append(i)
+                i["key"] = item_key(r.get("sessionId") or "name-" + label, i)
+                # Which row the item is shown under (the top-level session's) and who reported it
+                # (that session or one of its helpers) are two facts, kept apart.
+                i["home"], i["owner"] = ident(r), reporter(src)
+                out.append(i)
         return out
-    for r in rows:
-        up_items += reported(r, clean(r["name"]), False)
     gone = [r for r in stale if r.get("parent") is None and not looks_generated(r)]
-    for r in gone:
-        up_items += reported(r, clean(r["name"]), True)
+    for r in rows + gone:
+        up_items += reported(r, clean(r["name"]))
     item_keys = {i["key"] for i in up_items}
     held_items = [i for i in up_items if holds and holds.status(i["key"], now)] if holds else []
     held_ids = {id(i) for i in held_items}
@@ -715,9 +712,7 @@ def gone_row(r, name, now):
 
 
 def task_kind(row, now):
-    """Which Needs-you kind an item is: overdue, today, undated, else None. Only your items count."""
-    if not row["yours"]:
-        return None
+    """Which Needs-you kind an item is: overdue, today, undated, else None."""
     if row["due"] is None:
         return "undated"
     if row["red"]:
@@ -780,10 +775,7 @@ DATE_ONLY = re.compile(r"\d{4}-\d{2}-\d{2}")
 # settings.toml [board] name_suffixes as a compiled pattern, keyed on the file's path and
 # modification time so an edit applies at the next draw; None matches nothing.
 SHORT_SUFFIX = {"key": None, "pattern": None}
-MARKERS_UTF8 = {"yours": ("✎", 1), "checkin": ("•", 1), "deadline": ("⏰", 2), "deploy": ("▲", 1),
-                "meeting": ("●", 1), "milestone": ("◆", 1), "todo": ("•", 1)}
-MARKERS_ASCII = {"yours": "+", "checkin": "-", "deadline": "!", "deploy": "^", "meeting": "o",
-                 "milestone": "*", "todo": "-"}
+ITEM_MARKER = "✎"
 BUCKET_LABELS = {"overdue": "OVERDUE", "this_week": "THIS WEEK", "next_2_wk": "NEXT 2 WK",
                  "later": "LATER", "no_date": "NO DATE"}
 BUCKET_ORDER = ("overdue", "this_week", "next_2_wk", "later", "no_date")
@@ -835,12 +827,10 @@ def parse_upcoming_item(raw):
     due, has_time = (None, False)
     if raw.get("due") is not None:
         due, has_time = parse_due(raw["due"])
-    yours = raw.get("yours", False)
-    if not isinstance(yours, bool):
-        raise ValueError("yours is not a boolean")
+    # Old status files can contain `yours` with any value. It has no effect on reading.
     kind = raw.get("kind")
     kind = kind if isinstance(kind, str) and kind in KINDS else "milestone"
-    return {"what": what, "due": due, "has_time": has_time, "kind": kind, "yours": yours}
+    return {"what": what, "due": due, "has_time": has_time, "kind": kind}
 
 
 def session_upcoming(sf, label, warnings):
@@ -860,8 +850,7 @@ def session_upcoming(sf, label, warnings):
         item["session"] = label
         out.append(item)
     for text, _since in items_of(sf.get("remind")):
-        out.append({"what": text, "due": None, "has_time": False, "kind": "todo", "yours": True,
-                    "session": label})
+        out.append({"what": text, "due": None, "has_time": False, "kind": "todo", "session": label})
     return out
 
 
@@ -897,7 +886,6 @@ def build_timeline(items, now, horizon_days=DEFAULT_HORIZON_DAYS):
             row["keys"].append(it["key"])
         if it["session"] not in row["sessions"]:
             row["sessions"].append(it["session"])
-        row["yours"] = row["yours"] or it["yours"]
     buckets = {k: [] for k in BUCKET_ORDER}
     beyond = []
     for row in merged.values():
@@ -906,19 +894,13 @@ def build_timeline(items, now, horizon_days=DEFAULT_HORIZON_DAYS):
         due = row["due"]
         row["past"], row["red"], row["beyond"] = False, False, False
         if due is None:
-            if row["yours"]:
-                row["bucket"] = "no_date"
-                buckets["no_date"].append(row)
+            row["bucket"] = "no_date"
+            buckets["no_date"].append(row)
             continue
         delta = (due.date() - today).days
         row["past"] = delta < 0 or (row["has_time"] and due < now_dt)
         if row["past"]:
-            if row["yours"] or row["kind"] == "deadline":
-                row["bucket"], row["red"] = "overdue", True
-            elif delta >= -1:
-                row["bucket"] = "this_week"
-            else:
-                continue
+            row["bucket"], row["red"] = "overdue", True
         elif delta <= 7:
             row["bucket"] = "this_week"
         elif delta <= 21:

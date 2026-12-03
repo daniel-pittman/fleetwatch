@@ -18,8 +18,8 @@ from textual.strip import Strip
 from textual.widgets import ContentSwitcher, Input, OptionList, Static
 from textual.widgets.option_list import Option
 
-from . import (config, data, find, hangup, holds, index_health, iterm, park, prune, radar, resume, send, views,
-               watches)
+from . import (config, data, find, hangup, holds, index_health, iterm, park, persona, prune, radar, resume,
+               send, views, watches)
 
 STATUS_SECONDS = 10.0
 RESCAN_SECONDS = 60.0
@@ -79,6 +79,10 @@ HELP_NOTES = [
     "A Watches section on Needs you lists what a stopped session's watches found on GitHub: counts and issue "
     "or PR numbers only. Enter goes to the owner session, which reads them with `fleetwatch watch report`.",
     "Snoozed and done to-dos are the board's own memory; it never edits a session's status file.",
+    "Group headers show nonzero counts of what needs you: prompts, questions, overdue, due today and other "
+    "to-dos. In a narrow terminal those shorten to ! prompt, ? question, ⏰ overdue, ◷ due today and ✎ to-do.",
+    "Sessions shows the last persona check. The Personas section on Needs you flags live sessions whose "
+    "last check failed or is older than three times their cadence. Enter jumps to the session and t opens Tell.",
 ]
 HELP_RESUME = [
     ("Enter", "resume here: fleetwatch exits and this terminal becomes the session"),
@@ -156,9 +160,10 @@ class Snapshot:
     """One collection: the view, counts, header, groups and the data the jump needs."""
 
     def __init__(self, sections, stale, now, warnings, horizon, jump=None, groups=None, cfg_warning=None,
-                 prune_plan=None, held=None, indexes=None, watch_rows=None):
+                 prune_plan=None, held=None, indexes=None, watch_rows=None, persona_health=None):
         self.now = now
         self.watches = list(watch_rows or [])
+        self.persona_health = persona_health or {}
         self.indexes = indexes if indexes is not None else index_health.Result()
         self.held = held or {}
         self.prune_plan = prune_plan or prune.Plan({}, now, config.default_prune())
@@ -176,6 +181,14 @@ class Snapshot:
         now, stale = self.now, self.stale
         self.holds = holds
         self.view = data.build_view(self.sections, now, self.horizon, stale, holds)
+        self.persona_flags = []
+        for x in self.view["rows"]:
+            check = views.session_persona(x["r"], self.persona_health, now)
+            x["persona_health"] = check
+            if (x["r"]["live"] and check
+                    and (check["problem"] or check["bad_record"] or check["failed"]
+                         or check["late_cadence"] is not None)):
+                self.persona_flags.append(x)
         self.counts = views.tab_counts(self.view, stale)
         self.warnings = self.base_warnings + self.view["up_warnings"]
         # By name for what only has a name (Ctrl-K's list, the session picker, a record with no ID);
@@ -210,11 +223,12 @@ class Snapshot:
             self.groups.names(), fallback=lambda name: self.groups.of(
                 name, (self.gone.get(name) or {}).get("cwd"), (self.gone.get(name) or {}).get("sessionId")))
         bad = len(index_health.problem_rows(self.indexes.rows, now))
-        self.header = views.header_text(self.view, self.counts, now, self.warnings, False, bad, len(self.watches))
-        self.header_mid = views.header_text(self.view, self.counts, now, self.warnings, False, bad,
-                                            len(self.watches), stamp=False)
-        self.header_short = views.header_text(self.view, self.counts, now, self.warnings, True, bad,
-                                              len(self.watches))
+        header_args = dict(index_problems=bad, watch_flags=len(self.watches), persona_flags=len(self.persona_flags),
+                           persona_failed=any(check["problem"] or check["bad_record"] or check["failed"]
+                                              for check in (x["persona_health"] for x in self.persona_flags)))
+        self.header = views.header_text(self.view, self.counts, now, self.warnings, **header_args)
+        self.header_mid = views.header_text(self.view, self.counts, now, self.warnings, stamp=False, **header_args)
+        self.header_short = views.header_text(self.view, self.counts, now, self.warnings, short=True, **header_args)
 
     def _tty(self, rec, name):
         """(tty, None) when the record has an iTerm2 tab, else (None, reason)."""
@@ -301,7 +315,7 @@ def gather(paths, window_s, horizon):
     warnings += [prune_warning] if prune_warning else []
     plan = prune.make_plan(paths, now, records, settings)
     return Snapshot(sections, stale, now, warnings, horizon, iterm.jump_context(), groups, cfg_warning, plan,
-                    resume.held_map(records), index_health.load(), watches.board_rows(now))
+                    resume.held_map(records), index_health.load(), watches.board_rows(now), persona.board_health(now))
 
 
 class FoldList(ScrollView, can_focus=True):
@@ -379,7 +393,13 @@ class FoldList(ScrollView, can_focus=True):
             self._by_key[node.key] = node
             glyph = (OPEN if self.is_open(node) else SHUT) if node.expandable else " "
             first = len(lines)
-            head = node.head if self.is_open(node) or node.head_shut is None else node.head_shut
+            if not self.is_open(node) and node.head_shut is not None:
+                head = node.head_shut
+            elif node.head_forms:
+                room = width - depth * 2 - 2 - node.hang
+                head = next((f for f in node.head_forms if f.cell_len <= room), node.head_forms[-1])
+            else:
+                head = node.head
             if node.expandable:
                 self._glyph_x[len(lines)] = depth * 2
             for ln in wrap(Text(glyph + " "), head, depth * 2, node.hang):
@@ -1426,7 +1446,8 @@ class FleetwatchApp(App):
         tabs, self.needs_seen = views.build_tabs(
             snap.view, snap.stale, snap.now, self.sorts, snap.grouping if self.grouped else None,
             self.needs_seen, len(snap.prune_plan.candidates), snap.indexes.rows, owners, snap.watches, snap.held,
-            todo_group=self.todo_group, folders=snap.grouping, holds=self.holds, show_held=self.show_held)
+            todo_group=self.todo_group, folders=snap.grouping, holds=self.holds, show_held=self.show_held,
+            personas=snap.persona_flags)
         for lst, nodes in zip(self.lists, tabs):
             lst.set_nodes(nodes)
         index_list = self.lists[views.INDEXES_TAB]
@@ -1438,6 +1459,7 @@ class FleetwatchApp(App):
         if self.snapshot:
             counts[0] += len(index_health.problem_rows(self.snapshot.indexes.rows, self.snapshot.now))
             counts[0] += len(self.snapshot.watches)
+            counts[0] += len(self.snapshot.persona_flags)
         return counts + [len(self.resume_rows), len(self.snapshot.indexes.rows) if self.snapshot else 0]
 
     def index_owner(self, h):

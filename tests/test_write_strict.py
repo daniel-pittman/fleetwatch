@@ -18,11 +18,14 @@ def up(*items):
 
 
 class StrictUpcomingTests(unittest.TestCase):
-    def test_his_item_without_a_date_is_refused_with_the_checkin_hint(self):
+    def test_legacy_true_item_is_accepted_without_a_date(self):
+        out = validate(up({"what": "Send the form", "kind": "todo", "yours": True}))
+        self.assertEqual(out["upcoming"], [{"what": "Send the form", "kind": "todo"}])
+
+    def test_nonboolean_yours_is_refused(self):
         with self.assertRaises(StatusError) as cm:
-            validate(up({"what": "Call ITS", "kind": "todo", "yours": True}))
-        self.assertIn("needs a due date", str(cm.exception))
-        self.assertIn('"kind": "checkin"', str(cm.exception))
+            validate(up({"what": "Mine", "yours": "yes"}))
+        self.assertEqual("bad upcoming item 'Mine' (yours is not a boolean)", str(cm.exception))
 
     def test_date_under_another_name_is_refused_with_did_you_mean(self):
         for key in ("when", "date", "by", "deadline"):

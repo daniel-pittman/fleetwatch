@@ -150,7 +150,7 @@
       "due": "2026-10-19T10:00:00-06:00",
       "has_time": true,
       "kind": "meeting",
-      "yours": false,
+      "yours": true,
       "sessions": [
         "Worker"
       ],
@@ -174,7 +174,7 @@
       "due": "2026-10-28T00:00:00-06:00",
       "has_time": false,
       "kind": "deploy",
-      "yours": false,
+      "yours": true,
       "sessions": [
         "Asker",
         "Worker"
@@ -223,7 +223,7 @@
       "due": "2027-03-01T00:00:00-07:00",
       "has_time": false,
       "kind": "milestone",
-      "yours": false,
+      "yours": true,
       "sessions": [
         "Asker"
       ],

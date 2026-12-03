@@ -249,15 +249,18 @@ class SortTests(Env):
             out = []
             for line in app.lists[1].visible_text().split("\n"):
                 for w in ("Overdue thing", "Pens down", "Faculty interviews", "Email the registrar",
-                          "Write the ITS ticket", "Dev deploy", "Spring launch"):
+                          "Write the ITS ticket", "Dev deploy", "Spring launch", "Team meeting"):
                     if w in line:
                         out.append(w)
             return out
-        # undated first (by session, then text), then dated in the sort; Also noted stays closed
+        # Undated first (by session, then text), then dated in the chosen sort.
+        undated = ["Email the registrar", "Write the ITS ticket"]
+        by_date = ["Overdue thing", "Team meeting", "Pens down", "Dev deploy", "Faculty interviews", "Spring launch"]
         want = {
-            "date": ["Email the registrar", "Write the ITS ticket", "Overdue thing", "Pens down", "Faculty interviews"],
-            "overdue": ["Email the registrar", "Write the ITS ticket", "Overdue thing", "Pens down", "Faculty interviews"],
-            "session": ["Email the registrar", "Write the ITS ticket", "Pens down", "Overdue thing", "Faculty interviews"],
+            "date": undated + by_date,
+            "overdue": undated + by_date,
+            "session": undated + ["Pens down", "Dev deploy", "Spring launch", "Overdue thing", "Team meeting",
+                                  "Faculty interviews"],
         }
         async def go():
             app = self.app()

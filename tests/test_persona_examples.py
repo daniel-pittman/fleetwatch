@@ -82,15 +82,25 @@ def review(user, state):
 
 
 class GhPrs(Base):
-    def routes(self, reviews=None, comments=3):
-        return {
-            "repos/%s/pulls" % REPO: [pr(17)],
-            "repos/%s/pulls/17" % REPO: dict(pr(17), comments=comments),
+    def routes(self, reviews=None, comments=3, user="alex", user_type=None, perm=None, assoc=None):
+        entry = pr(17, user=user)
+        if user_type is not None:
+            entry["user"] = {"login": user, "type": user_type}
+        if assoc is not None:
+            entry["author_association"] = assoc
+        out = {
+            "repos/%s/pulls" % REPO: [entry],
+            "repos/%s/pulls/17" % REPO: dict(entry, comments=comments),
             "repos/%s/pulls/17/reviews" % REPO: reviews or [],
         }
+        if perm is None:
+            perm = {"permission": "write"}
+        if perm != "404":
+            out["repos/%s/collaborators/%s/permission" % (REPO, user)] = perm
+        return out
 
-    def one(self, reviews=None, comments=3):
-        return self.items(self.run_module("gh_prs.py", [REPO], self.routes(reviews, comments)))["pr-17"]
+    def one(self, reviews=None, comments=3, **kw):
+        return self.items(self.run_module("gh_prs.py", [REPO], self.routes(reviews, comments, **kw)))["pr-17"]
 
     def test_summary_layout_and_decisions(self):
         it = self.one([review("sam", "APPROVED")])
@@ -165,6 +175,207 @@ class GhPrs(Base):
             routes["repos/%s/pulls" % REPO + ("" if page == 1 else " page=%d" % page)] = \
                 [pr(n) for n in range((page - 1) * 100 + 1, min(page * 100, 301) + 1)]
         self.assertFailed(self.run_module("gh_prs.py", [REPO], routes))
+
+    def test_outside_author_labeled_and_key_unchanged(self):
+        team = self.one([review("sam", "APPROVED")], user="alex", perm={"permission": "write"})
+        outside = self.one([review("sam", "APPROVED")], user="pat", perm="404", assoc="OWNER")
+        self.assertEqual(outside["summary"], "PR #17 by pat (outside): head 9f2c1ab4, APPROVED (sam:APPROVED), "
+                                             "3 comments: Fix the widget cache")
+        self.assertEqual(outside["key"], "9f2c1ab4:APPROVED:sam=APPROVED:3")
+        self.assertEqual(outside["key"], team["key"])
+
+    def test_author_labels_cache_and_permission_failure(self):
+        maint = self.one(user="sam", perm={"permission": "read", "role_name": "maintain"})
+        self.assertIn("PR #17 by sam: ", maint["summary"])
+        triage = self.one(user="pat", perm={"permission": "read", "role_name": "triage"})
+        self.assertIn("PR #17 by pat (outside): ", triage["summary"])
+        os.remove(self.log)
+        bot_suffix = self.one(user="dependabot[bot]", perm="404")
+        self.assertIn("PR #17 by dependabot (bot): ", bot_suffix["summary"])
+        bot_type = self.one(user="release-bot", user_type="Bot", perm="404")
+        self.assertIn("PR #17 by release-bot (bot): ", bot_type["summary"])
+        self.assertFalse([c for c in self.calls() if "/collaborators/" in c], self.calls())
+        routes = {
+            "repos/%s/pulls" % REPO: [pr(1, user="pat"), pr(2, user="pat")],
+            "repos/%s/pulls/1" % REPO: dict(pr(1, user="pat"), comments=0),
+            "repos/%s/pulls/1/reviews" % REPO: [],
+            "repos/%s/pulls/2" % REPO: dict(pr(2, user="pat"), comments=0),
+            "repos/%s/pulls/2/reviews" % REPO: [],
+        }
+        os.remove(self.log)
+        got = self.items(self.run_module("gh_prs.py", [REPO], routes))
+        self.assertIn("by pat (outside): ", got["pr-1"]["summary"])
+        self.assertIn("by pat (outside): ", got["pr-2"]["summary"])
+        perm_calls = [c for c in self.calls() if "/collaborators/pat/permission" in c]
+        self.assertEqual(len(perm_calls), 1, perm_calls)
+        self.assertFailed(self.run_module("gh_prs.py", [REPO], self.routes(user="pat", perm={"__fail__": 500})))
+
+
+def closed_pr(n, updated, closed, merged=None, sha=None, base="main", user="alex",
+              user_type="User", title="Fix the widget", assoc="NONE"):
+    return {
+        "number": n, "title": title, "state": "closed",
+        "user": None if user is None else {"login": user, "type": user_type},
+        "updated_at": updated, "closed_at": closed, "merged_at": merged,
+        "merge_commit_sha": sha, "base": {"ref": base}, "author_association": assoc,
+    }
+
+
+class GhClosedPrs(Base):
+    path = "repos/%s/pulls" % REPO
+
+    def read(self, routes, args=(), since=None):
+        return self.run_module("gh_closed_prs.py", [REPO] + list(args), routes, since)
+
+    def test_merged_and_closed_without_merge(self):
+        now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+        ts = (now - datetime.timedelta(hours=2)).strftime(FMT)
+        p17 = closed_pr(17, ts, ts, merged=ts, sha="1a2b3c4d5e6f7890abcdef", base="main",
+                        user="alex", title="Fix the widget")
+        p18 = closed_pr(18, ts, ts, merged=None, sha=None, base="main",
+                        user="dependabot[bot]", user_type="Bot", title="Bump x")
+        routes = {
+            self.path: [p17, p18],
+            "repos/%s/pulls/17" % REPO: dict(p17, merged_by={"login": "sam"}),
+        }
+        items = self.items(self.read(routes))
+        self.assertEqual(set(items), {"closed-17", "closed-18"})
+        self.assertEqual(items["closed-17"]["key"], "merged:1a2b3c4d5e6f")
+        self.assertEqual(items["closed-17"]["summary"],
+                         "PR #17 by alex (outside) merged by sam into main as 1a2b3c4d5e6f: Fix the widget")
+        self.assertEqual(items["closed-18"]["key"], "closed:" + ts)
+        self.assertEqual(items["closed-18"]["summary"],
+                         "PR #18 by dependabot (bot) closed without merge: Bump x")
+        self.assertTrue(any("state=closed&sort=updated&direction=desc" in c for c in self.calls()), self.calls())
+        self.assertFalse(any("/pulls/18" in c for c in self.calls()), self.calls())
+
+    def test_old_closed_pr_excluded_and_paging_stops_past_window(self):
+        now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+        recent = (now - datetime.timedelta(hours=2)).strftime(FMT)
+        old = (now - datetime.timedelta(days=5)).strftime(FMT)
+        page1 = [
+            closed_pr(1, recent, recent, user="alex", title="Recent"),
+            closed_pr(2, recent, old, user="alex", title="Commented recently but closed long ago"),
+        ] + [closed_pr(n, recent, recent, user="alex") for n in range(3, 100)] + [
+            closed_pr(100, old, old, user="alex", title="Older than window"),
+        ]
+        routes = {
+            self.path: page1,
+            self.path + " page=2": {"__fail__": 500},
+            "repos/%s/collaborators/alex/permission" % REPO: {"permission": "write"},
+        }
+        items = self.items(self.read(routes))
+        self.assertIn("closed-1", items)
+        self.assertNotIn("closed-2", items)
+        self.assertNotIn("closed-100", items)
+        self.assertEqual(len(items), 98)
+        self.assertFalse(any("page=2" in c for c in self.calls()), self.calls())
+
+    def test_author_labels_permissions_cache_and_500_failure(self):
+        now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+        ts = (now - datetime.timedelta(hours=1)).strftime(FMT)
+        routes = {
+            self.path: [
+                closed_pr(1, ts, ts, user="admin-u", title="Admin PR"),
+                closed_pr(2, ts, ts, user="maint-u", title="Maintain PR"),
+                closed_pr(3, ts, ts, user="write-u", title="Write PR"),
+                closed_pr(4, ts, ts, user="read-u", assoc="OWNER", title="Read PR"),
+                closed_pr(5, ts, ts, user="outsider", assoc="MEMBER", title="404 PR"),
+                closed_pr(6, ts, ts, user="outsider", title="Second 404 PR"),
+                closed_pr(7, ts, ts, user="dep[bot]", user_type="User", title="Suffix bot"),
+                closed_pr(8, ts, ts, user="auto-bot", user_type="Bot", title="Type bot"),
+            ],
+            "repos/%s/collaborators/admin-u/permission" % REPO: {"permission": "admin"},
+            "repos/%s/collaborators/maint-u/permission" % REPO: {"permission": "read", "role_name": "maintain"},
+            "repos/%s/collaborators/write-u/permission" % REPO: {"permission": "write"},
+            "repos/%s/collaborators/read-u/permission" % REPO: {"permission": "read", "role_name": "triage"},
+        }
+        items = self.items(self.read(routes))
+        self.assertEqual(items["closed-1"]["summary"], "PR #1 by admin-u closed without merge: Admin PR")
+        self.assertEqual(items["closed-2"]["summary"], "PR #2 by maint-u closed without merge: Maintain PR")
+        self.assertEqual(items["closed-3"]["summary"], "PR #3 by write-u closed without merge: Write PR")
+        self.assertEqual(items["closed-4"]["summary"], "PR #4 by read-u (outside) closed without merge: Read PR")
+        self.assertEqual(items["closed-5"]["summary"], "PR #5 by outsider (outside) closed without merge: 404 PR")
+        self.assertEqual(items["closed-6"]["summary"], "PR #6 by outsider (outside) closed without merge: Second 404 PR")
+        self.assertEqual(items["closed-7"]["summary"], "PR #7 by dep (bot) closed without merge: Suffix bot")
+        self.assertEqual(items["closed-8"]["summary"], "PR #8 by auto-bot (bot) closed without merge: Type bot")
+        calls = self.calls()
+        self.assertEqual(len([c for c in calls if "/collaborators/outsider/permission" in c]), 1, calls)
+        self.assertFalse([c for c in calls if "dep" in c or "auto-bot" in c], calls)
+
+        fail_routes = {
+            self.path: [closed_pr(9, ts, ts, user="err-u", title="Error PR")],
+            "repos/%s/collaborators/err-u/permission" % REPO: {"__fail__": 500},
+        }
+        self.assertFailed(self.read(fail_routes))
+
+    def test_over_500_closed_prs_fails_with_exit_2(self):
+        now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+        ts = (now - datetime.timedelta(hours=1)).strftime(FMT)
+        routes = {"repos/%s/collaborators/alex/permission" % REPO: {"permission": "write"}}
+        for page in range(1, 7):
+            lo, hi = (page - 1) * 100 + 1, min(page * 100, 501)
+            routes[self.path + ("" if page == 1 else " page=%d" % page)] = [
+                closed_pr(n, ts, ts, user="alex") for n in range(lo, hi + 1)]
+        p = self.read(routes)
+        self.assertFailed(p)
+        self.assertIn("500", p.stderr)
+
+    def test_forty_five_day_since_emits_window_item(self):
+        now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+        since = (now - datetime.timedelta(days=45)).strftime(FMT)
+        in_cap = (now - datetime.timedelta(days=20)).strftime(FMT)
+        out_cap = (now - datetime.timedelta(days=35)).strftime(FMT)
+        routes = {
+            self.path: [
+                closed_pr(10, in_cap, in_cap, user="alex", title="Within 30 days"),
+                closed_pr(11, out_cap, out_cap, user="alex", title="Past 30-day cap"),
+            ],
+            "repos/%s/collaborators/alex/permission" % REPO: {"permission": "write"},
+        }
+        items = self.items(self.read(routes, since=since))
+        self.assertEqual(set(items), {"closed-10", "window"})
+        self.assertEqual(items["window"]["key"], since)
+        self.assertIn((now - datetime.timedelta(days=45, hours=3)).strftime(FMT), items["window"]["summary"])
+
+    def test_malformed_or_underflow_since_falls_back_to_hours(self):
+        now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+        ts_recent = (now - datetime.timedelta(hours=6)).strftime(FMT)
+        ts_old = (now - datetime.timedelta(hours=20)).strftime(FMT)
+        routes = {
+            self.path: [
+                closed_pr(1, ts_recent, ts_recent, user="alex"),
+                closed_pr(2, ts_old, ts_old, user="alex"),
+            ],
+            "repos/%s/collaborators/alex/permission" % REPO: {"permission": "write"},
+        }
+        for bad in ("not-a-date", "0001-01-01T02:59:59Z"):
+            items = self.items(self.read(routes, ["--hours", "12"], since=bad))
+            self.assertEqual(set(items), {"closed-1"})
+
+    def test_failed_and_malformed_calls_fail(self):
+        now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+        ts = (now - datetime.timedelta(hours=1)).strftime(FMT)
+        p = self.read({self.path: {"__fail__": 1}})
+        self.assertFailed(p)
+        self.assertIn("gh api failed", p.stderr)
+        p = self.read({self.path: {"not": "a list"}})
+        self.assertFailed(p)
+        self.assertIn("unexpected response shape", p.stderr)
+        p17 = closed_pr(17, ts, ts, merged=ts, sha="1a2b3c4d5e6f", user="alex")
+        p = self.read({
+            self.path: [p17],
+            "repos/%s/pulls/17" % REPO: {"__fail__": 1},
+            "repos/%s/collaborators/alex/permission" % REPO: {"permission": "write"},
+        })
+        self.assertFailed(p)
+        self.assertIn("gh api failed", p.stderr)
+        p = self.read({
+            self.path: [closed_pr(18, ts, ts, user="alex")],
+            "repos/%s/collaborators/alex/permission" % REPO: {},
+        })
+        self.assertFailed(p)
+        self.assertIn("unexpected response shape", p.stderr)
 
 
 def run_entry(i, status="completed", conclusion="success", created=None):
@@ -326,7 +537,7 @@ class GhOutsideIssues(Base):
 
 class BadRepoRefused(Base):
     def test_refused_before_any_gh_call(self):
-        for name in ("gh_prs.py", "gh_ci_runs.py", "gh_outside_issues.py"):
+        for name in ("gh_prs.py", "gh_closed_prs.py", "gh_ci_runs.py", "gh_outside_issues.py"):
             for bad in ("../../etc/passwd", "--hostname=evil", "a b/c", "owner/repo/extra", "owner/..", "owner",
                         "owner/repo?x=1"):
                 p = self.run_module(name, [bad], {})
@@ -337,13 +548,13 @@ class BadRepoRefused(Base):
 
 class ModeAndSize(unittest.TestCase):
     def test_modules_are_executable_stdlib_and_short(self):
-        for name in ("gh_prs.py", "gh_ci_runs.py", "gh_outside_issues.py"):
+        for name in ("gh_prs.py", "gh_closed_prs.py", "gh_ci_runs.py", "gh_outside_issues.py"):
             path = os.path.join(EXAMPLES, name)
             self.assertTrue(os.stat(path).st_mode & stat.S_IXUSR, name)
             with open(path) as fh:
                 lines = fh.read().splitlines()
             self.assertEqual(lines[0], "#!/usr/bin/env python3")
-            self.assertLessEqual(len(lines), 120, name)
+            self.assertLessEqual(len(lines), 180, name)
 
 
 class ReadmeSetup(unittest.TestCase):
@@ -371,6 +582,61 @@ class ReadmeSetup(unittest.TestCase):
 
 @unittest.skipUnless(have_engine(), "needs fleetwatch.persona")
 class EngineWithExample(Base):
+    def test_reclosed_pr_changes_even_when_the_summary_is_unchanged(self):
+        now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+        first_close = (now - datetime.timedelta(hours=2)).strftime(FMT)
+        second_close = (now - datetime.timedelta(hours=1)).strftime(FMT)
+        path = "repos/%s/pulls state=closed" % REPO
+        entry = closed_pr(17, first_close, first_close)
+        fw = self.configure_engine("gh_closed_prs.py", "closed_prs", {path: [entry]}, report_gone=False)
+        first = fw("check", "demo")
+        self.assertEqual(first.returncode, 10, first.stdout + first.stderr)
+        self.assertIn("NEW closed_prs closed-17", first.stdout)
+        self.assertEqual(fw("commit", "demo").returncode, 0)
+        with open(self.fixture, "w") as fh:
+            json.dump({path: [dict(entry, updated_at=second_close, closed_at=second_close)]}, fh)
+        second = fw("check", "demo")
+        self.assertEqual(second.returncode, 10, second.stdout + second.stderr)
+        self.assertIn("CHANGED closed_prs closed-17", second.stdout)
+
+    def test_read_only_pr_modules_list_every_pr_and_report_labels_once(self):
+        now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+        ts = (now - datetime.timedelta(hours=1)).strftime(FMT)
+        opened = [pr(21, user="alex"), pr(22, user="pat"), pr(23, user="robot[bot]")]
+        closed = [closed_pr(n, ts, ts, user=p["user"]["login"]) for n, p in enumerate(opened, 17)]
+        denied = "repos/%s/collaborators/pat/permission" % REPO
+        routes = {
+            "repos/%s/pulls state=open" % REPO: opened,
+            "repos/%s/pulls state=closed" % REPO: closed,
+            denied: {"__fail__": 403},
+        }
+        for entry in opened:
+            detail = "repos/%s/pulls/%d" % (REPO, entry["number"])
+            routes[detail] = dict(entry, comments=0)
+            routes[detail + "/reviews"] = []
+        fw = self.configure_modules([("gh_prs.py", "prs", True), ("gh_closed_prs.py", "closed_prs", False)], routes)
+        first = fw("check", "demo")
+        self.assertEqual(first.returncode, 10, first.stdout + first.stderr)
+        for module, kind, entries in (("prs", "pr", opened), ("closed_prs", "closed", closed)):
+            for entry in entries:
+                n = entry["number"]
+                self.assertIn(f"NEW {module} {kind}-{n} PR #{n} by ", first.stdout)
+            self.assertEqual(first.stdout.count(f"NEW {module} labels "), 1)
+        self.assertEqual(first.stdout.count("Author labels need push access"), 2)
+        self.assertNotIn("(outside)", first.stdout)
+        self.assertNotIn("(bot)", first.stdout)
+        self.assertEqual(fw("commit", "demo").returncode, 0)
+        quiet = fw("check", "demo")
+        self.assertEqual(quiet.returncode, 0, quiet.stdout + quiet.stderr)
+        self.assertTrue(quiet.stdout.startswith("QUIET demo since "), quiet.stdout)
+        routes[denied] = {"__fail__": 500}
+        with open(self.fixture, "w") as fh:
+            json.dump(routes, fh)
+        failed = fw("check", "demo")
+        self.assertEqual(failed.returncode, 2)
+        self.assertIn("FAIL prs", failed.stdout)
+        self.assertIn("FAIL closed_prs", failed.stdout)
+
     def test_check_commit_quiet_check(self):
         self.check_commit_quiet_check()
 
@@ -420,7 +686,37 @@ class EngineWithExample(Base):
         self.assertEqual(shown.returncode, 0, shown.stdout + shown.stderr)
         self.assertIn("trust ok", shown.stdout)
 
+    def test_prs_and_closed_prs_new_then_quiet(self):
+        now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+        ts = (now - datetime.timedelta(hours=1)).strftime(FMT)
+        p17 = closed_pr(17, ts, ts, merged=ts, sha="1a2b3c4d5e6f7890", base="main",
+                        user="alex", title="Fix the widget")
+        p21 = pr(21, sha="deadbeef1111", user="pat", title="Add widget option")
+        routes = {
+            "repos/%s/pulls state=open" % REPO: [p21],
+            "repos/%s/pulls/21" % REPO: dict(p21, comments=1),
+            "repos/%s/pulls/21/reviews" % REPO: [],
+            "repos/%s/pulls state=closed" % REPO: [p17],
+            "repos/%s/pulls/17" % REPO: dict(p17, merged_by={"login": "sam"}),
+        }
+        fw = self.configure_modules([
+            ("gh_prs.py", "prs", True),
+            ("gh_closed_prs.py", "closed_prs", False),
+        ], routes)
+        first = fw("check", "demo")
+        self.assertEqual(first.returncode, 10, first.stdout + first.stderr)
+        self.assertIn("NEW prs pr-21 PR #21 by pat (outside): ", first.stdout)
+        self.assertIn("NEW closed_prs closed-17 PR #17 by alex (outside) merged by sam into main as 1a2b3c4d5e6f: ",
+                      first.stdout)
+        self.assertEqual(fw("commit", "demo").returncode, 0)
+        quiet = fw("check", "demo")
+        self.assertEqual(quiet.returncode, 0, quiet.stdout + quiet.stderr)
+        self.assertTrue(quiet.stdout.startswith("QUIET demo"), quiet.stdout)
+
     def configure_engine(self, name, ident, routes, report_gone=True):
+        return self.configure_modules([(name, ident, report_gone)], routes)
+
+    def configure_modules(self, specs, routes):
         # The engine refuses group- or world-writable configs, modules and folders, so every mode is set
         # explicitly rather than left to the umask.
         mods = os.path.join(self.tmp, "modules")
@@ -428,15 +724,19 @@ class EngineWithExample(Base):
         for folder in (mods, cfg, os.path.join(cfg, "persona")):
             os.mkdir(folder)
             os.chmod(folder, 0o700)
-        module = os.path.join(mods, name)
-        shutil.copy(os.path.join(EXAMPLES, name), module)
-        os.chmod(module, 0o700)
+        blocks = ['path = ["%s", "%s", "/usr/bin", "/bin"]' % (self.bin, os.path.dirname(sys.executable))]
+        for name, ident, report_gone in specs:
+            module = os.path.join(mods, name)
+            shutil.copy(os.path.join(EXAMPLES, name), module)
+            os.chmod(module, 0o700)
+            blocks.append(
+                '[[module]]\nid = "%s"\npath = "%s"\nargs = ["%s"]\nreport_gone = %s\n'
+                'env_pass = ["FAKE_GH_FIXTURE", "FAKE_GH_LOG"]' % (
+                    ident, module, REPO, str(report_gone).lower()))
         toml = os.path.join(cfg, "persona", "demo.toml")
         with open(os.open(toml, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as fh:
             os.fchmod(fh.fileno(), 0o600)
-            fh.write('path = ["%s", "%s", "/usr/bin", "/bin"]\n[[module]]\nid = "%s"\n'
-                     'path = "%s"\nargs = ["%s"]\nreport_gone = %s\nenv_pass = ["FAKE_GH_FIXTURE", "FAKE_GH_LOG"]\n' % (
-                         self.bin, os.path.dirname(sys.executable), ident, module, REPO, str(report_gone).lower()))
+            fh.write("\n".join(blocks) + "\n")
         with open(self.fixture, "w") as fh:
             json.dump(routes, fh)
         env = {"PATH": "/usr/bin:/bin", "HOME": self.tmp, "PYTHONPATH": ROOT, "FLEETWATCH_NO_MIGRATE": "1",

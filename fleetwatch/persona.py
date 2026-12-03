@@ -16,7 +16,9 @@ import tempfile
 import threading
 import time
 import tomllib
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from . import settings
@@ -26,6 +28,16 @@ ITEM = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/#@+=-]{0,119}\Z")
 ENV_NAME = re.compile(r"[A-Z_][A-Z0-9_]{0,63}\Z")
 DIGEST = re.compile(r"[0-9a-f]{16}\Z")
 STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\Z")
+TERMINAL_ESCAPE = re.compile(
+    r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]"
+    r"|(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)"
+    r"|(?:\x1b[P^_X]|[\x90\x98\x9e\x9f])[^\x1b\x9c]*(?:\x1b\\|\x9c)"
+    r"|\x1b[ -/]*[0-~]"
+)
+CHECK_RECORD = "last-check.json"
+CHECK_FAILURE_LIMIT = 33
+CHECK_REASON_LIMIT = 120
+CHECK_FUTURE_S = 5 * 60
 LINE_LIMIT = 500
 DEFAULT_PATH = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
 REFUSED = {"PATH", "HOME", "USER", "LOGNAME", "SHELL", "IFS", "ENV", "BASH_ENV", "CDPATH"}
@@ -37,12 +49,45 @@ class PersonaError(Exception):
     pass
 
 
+@dataclass(frozen=True)
+class _PathProblem:
+    path: str
+    cause: str
+    remedy: str
+
+    def __str__(self):
+        return f"{self.path}: {self.cause}; {self.remedy}"
+
+
+class _ConfigPathError(PersonaError):
+    def __init__(self, message, path, cause):
+        super().__init__(message)
+        self.path = path
+        self.cause = cause
+
+
 def clean(value):
     """Make an untrusted field safe on one physical terminal line."""
-    s = str(value)
-    s = "".join(" " if (ord(c) < 32 or 127 <= ord(c) <= 159 or c in "\u2028\u2029\u200e\u200f\ufeff"
-                      or 0x202a <= ord(c) <= 0x202e or 0x2066 <= ord(c) <= 0x2069) else c for c in s)
+    s = "".join(" " if unicodedata.category(c) in {"Cc", "Cf", "Cs", "Zl", "Zp"} else c for c in str(value))
     return " ".join(s.split())
+
+
+def _health_reason(value):
+    return clean(TERMINAL_ESCAPE.sub("", str(value)))[:CHECK_REASON_LIMIT].rstrip()
+
+
+def _board_path_reason(path, cause):
+    cause = _health_reason(cause)
+    path = clean(TERMINAL_ESCAPE.sub("", path))
+    tail = "/".join(path.rsplit("/", 2)[-2:])
+    if tail != path:
+        tail = "…/" + tail
+    room = 60 - len(cause) - len(" ()")
+    if room < 2:
+        return cause[:60].rstrip()
+    if len(tail) > room:
+        tail = "…" + tail[-(room - 1):]
+    return f"{cause} ({tail})"
 
 
 def emit(out, verb, module, *fields):
@@ -57,33 +102,38 @@ def fail(out, kind, message, limit=None):
 
 def trust_problem(path, is_module=False):
     """Return the first path trust problem, or None."""
+    problem = _path_trust_problem(path, is_module)
+    return str(problem) if problem else None
+
+
+def _path_trust_problem(path, is_module=False):
     try:
         resolved = os.path.realpath(path)
         if resolved != path:
-            return f"{path}: symbolic link or noncanonical path; use {resolved}"
+            return _PathProblem(path, "symbolic link or noncanonical path", f"use {resolved}")
         st = os.lstat(path)
         if not stat.S_ISREG(st.st_mode):
-            return f"{path}: not a regular file; use a regular file"
+            return _PathProblem(path, "not a regular file", "use a regular file")
         if st.st_uid not in (os.geteuid(), 0):
-            return f"{path}: wrong owner; use your own or root-owned file"
+            return _PathProblem(path, "wrong owner", "use your own or root-owned file")
         if st.st_mode & 0o022:
-            return f"{path}: group or world writable; remove write permission"
+            return _PathProblem(path, "group or world writable", "remove write permission")
         if is_module and not st.st_mode & stat.S_IXUSR:
-            return f"{path}: not executable by owner; add owner execute permission"
+            return _PathProblem(path, "not executable by owner", "add owner execute permission")
         parent = os.path.dirname(path)
         while True:
             st = os.lstat(parent)
             if not stat.S_ISDIR(st.st_mode):
-                return f"{parent}: not a directory; use a directory"
+                return _PathProblem(parent, "not a directory", "use a directory")
             if st.st_uid not in (os.geteuid(), 0):
-                return f"{parent}: wrong owner; use your own or root-owned directory"
+                return _PathProblem(parent, "wrong owner", "use your own or root-owned directory")
             if st.st_mode & 0o022 and not (st.st_mode & stat.S_ISVTX and st.st_mode & stat.S_IWOTH):
-                return f"{parent}: group or world writable; remove write permission"
+                return _PathProblem(parent, "group or world writable", "remove write permission")
             if parent == "/":
                 break
             parent = os.path.dirname(parent)
     except OSError as exc:
-        return f"{path}: {exc.strerror}; check the path"
+        return _PathProblem(path, exc.strerror, "check the path")
     return None
 
 
@@ -114,17 +164,19 @@ def load_config(name):
         raise PersonaError("invalid persona name")
     path = os.path.join(settings.config_dir(), "persona", name + ".toml")
     if not os.path.lexists(path):
-        raise PersonaError(f"no persona config at {path}")
-    problem = trust_problem(path)
+        raise _ConfigPathError(f"no persona config at {path}", path, "no persona config")
+    problem = _path_trust_problem(path)
     if problem:
-        raise PersonaError("trust config " + problem)
+        raise _ConfigPathError(f"trust config {problem}", problem.path, problem.cause)
     try:
         with open(path, "rb") as fh:
             content = fh.read(65537)
         if len(content) > 65536:
             raise PersonaError("config file exceeds 64 KiB")
         raw = tomllib.loads(content.decode("utf-8"))
-    except (OSError, ValueError, UnicodeError, RecursionError, tomllib.TOMLDecodeError) as exc:
+    except OSError as exc:
+        raise _ConfigPathError(str(exc), path, exc.strerror or str(exc)) from None
+    except (ValueError, RecursionError) as exc:
         raise PersonaError(str(exc)) from None
     if set(raw) - {"timeout_s", "path", "module"}:
         raise PersonaError("unknown top-level key: " + ", ".join(sorted(set(raw) - {"timeout_s", "path", "module"})))
@@ -166,14 +218,14 @@ def _trust_all(cfg):
     if os.geteuid() == 0:
         return None, "refusing to run modules as root"
     for mod in cfg["modules"]:
-        problem = trust_problem(mod["path"], True)
+        problem = _path_trust_problem(mod["path"], True)
         if problem:
             return mod["id"], problem
     return None
 
 
-def _state_dir(cfg):
-    return os.path.join(settings.state_dir(), "persona", cfg["name"])
+def _state_dir(name):
+    return os.path.join(settings.state_dir(), "persona", name)
 
 
 def _mkdir(path):
@@ -200,10 +252,26 @@ def _atomic(path, value):
             os.unlink(temp)
 
 
-def _load(path, pending=False):
+def _read_state_json(path, limit):
+    def open_regular(path, flags):
+        return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+    with open(path, "rb", opener=open_regular) as fh:
+        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            raise ValueError("state file is not regular")
+        content = fh.read(limit + 1)
+    if len(content) > limit:
+        raise ValueError("state file exceeds size limit")
+    return json.loads(content.decode("utf-8"))
+
+
+def _load(path, pending=False, *, limit=None):
     try:
-        with open(path, "r", encoding="utf-8") as fh:
-            value = json.load(fh)
+        if limit is None:
+            with open(path, "r", encoding="utf-8") as fh:
+                value = json.load(fh)
+        else:
+            value = _read_state_json(path, limit)
     except FileNotFoundError:
         return None
     except (OSError, ValueError, UnicodeError, RecursionError) as exc:
@@ -218,6 +286,106 @@ def _load(path, pending=False):
                 or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in value["mark"])))):
         raise PersonaError(f"unreadable; move {path} aside")
     return value
+
+
+def _record_check(folder, result, failures=()):
+    value = {
+        "v": 1,
+        "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "result": result,
+        "failed": [{"module": ident, "reason": _health_reason(reason)}
+                   for ident, reason in failures[:CHECK_FAILURE_LIMIT]],
+    }
+    with contextlib.suppress(OSError):
+        _atomic(os.path.join(folder, CHECK_RECORD), value)
+
+
+def _read_check(folder):
+    value = _read_state_json(os.path.join(folder, CHECK_RECORD), 64 * 1024)
+    if (not isinstance(value, dict) or set(value) != {"v", "at", "result", "failed"}
+            or type(value["v"]) is not int or value["v"] != 1
+            or not isinstance(value["at"], str) or not STAMP.fullmatch(value["at"])
+            or value["result"] not in ("quiet", "changes", "failed")
+            or not isinstance(value["failed"], list) or len(value["failed"]) > CHECK_FAILURE_LIMIT
+            or bool(value["failed"]) != (value["result"] == "failed")):
+        raise ValueError("invalid check record")
+    failed = []
+    for entry in value["failed"]:
+        if (not isinstance(entry, dict) or set(entry) != {"module", "reason"}
+                or not isinstance(entry["module"], str) or not NAME.fullmatch(entry["module"])
+                or not isinstance(entry["reason"], str) or len(entry["reason"]) > CHECK_REASON_LIMIT):
+            raise ValueError("invalid check failure")
+        failed.append((clean(entry["module"]), _health_reason(entry["reason"])))
+    return datetime.fromisoformat(value["at"]).timestamp(), failed
+
+
+def _newest_baseline(folder, modules, latest):
+    stamps = []
+    future = False
+    for mod in modules:
+        try:
+            # The biggest baseline written by _atomic has 500 ASCII IDs of up to 120 characters.
+            base = _load(_state_path(folder, mod, "baseline"), limit=128 * 1024)
+            if base is not None:
+                checked = datetime.fromisoformat(base["checked_at"]).timestamp()
+                if checked <= latest:
+                    stamps.append(checked)
+                else:
+                    future = True
+        except (PersonaError, OSError, ValueError, OverflowError, RecursionError):
+            continue
+    return max(stamps, default=None), future
+
+
+def _config_names():
+    folder = os.path.join(settings.config_dir(), "persona")
+    return sorted(x[:-5] for x in os.listdir(folder) if x.endswith(".toml") and NAME.fullmatch(x[:-5]))
+
+
+def board_health(now):
+    """Read persona health without running modules. Timestamps are absolute epoch seconds."""
+    try:
+        names = _config_names()
+    except (OSError, ValueError, RecursionError):
+        return {}
+    health = {}
+    latest = now + CHECK_FUTURE_S
+    for name in names:
+        modules = None
+        problem = None
+        try:
+            cfg = load_config(name)
+            modules = cfg["modules"]
+            refusal = _trust_all(cfg)
+            if refusal:
+                _, reason = refusal
+                problem = (_board_path_reason(reason.path, reason.cause) if isinstance(reason, _PathProblem)
+                           else _health_reason(reason))
+        except _ConfigPathError as exc:
+            problem = _board_path_reason(exc.path, exc.cause)
+        except (PersonaError, OSError, ValueError, RecursionError) as exc:
+            problem = _health_reason(exc)
+        checked, source, failed, bad_record = None, None, [], False
+        folder = None
+        try:
+            folder = _state_dir(name)
+            at, failures = _read_check(folder)
+            if at > latest:
+                bad_record = True
+            else:
+                checked, failed, source = at, failures, "record"
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, OverflowError, RecursionError):
+            bad_record = True
+        if source is None and folder is not None and modules is not None:
+            checked, future = _newest_baseline(folder, modules, latest)
+            bad_record = bad_record or future
+            if checked is not None:
+                source = "baseline"
+        health[name] = {"modules": len(modules) if modules is not None else None, "problem": problem,
+                        "checked": checked, "source": source, "failed": failed, "bad_record": bad_record}
+    return health
 
 
 def _load_summaries(path, checked_at):
@@ -343,7 +511,7 @@ def run_module(cfg, mod, action, folder, since="", mark=None):
         code = proc.wait()
         if code:
             first = next((x for x in stderr.decode("utf-8", "replace").splitlines() if x.strip()), "")
-            raise PersonaError(f"{'signal ' + str(-code) if code < 0 else 'exit ' + str(code)}: {clean(first)[:120]}")
+            raise PersonaError(f"{'signal ' + str(-code) if code < 0 else 'exit ' + str(code)}: {_health_reason(first)}")
         return bytes(stdout)
     finally:
         selector.close()
@@ -416,7 +584,7 @@ def _locked(folder):
 
 
 def cmd_check(cfg, out):
-    folder = _state_dir(cfg)
+    folder = _state_dir(cfg["name"])
     with _locked(folder):
         baselines = {}
         failures = []
@@ -493,11 +661,14 @@ def cmd_check(cfg, out):
         for change in changes:
             emit(out, *change)
         if failures:
+            _record_check(folder, "failed", failures)
             return 2
         if changes:
+            _record_check(folder, "changes")
             return 10
         times = [x["checked_at"] for x in baselines.values() if x]
         emit(out, "QUIET", cfg["name"], "since", min(times) if times else "first run")
+        _record_check(folder, "quiet")
         return 0
 
 
@@ -506,7 +677,7 @@ def cmd_commit(cfg, names, out):
     unknown = [name for name in names if name not in known]
     if unknown:
         return fail(out, "config", "unknown module " + unknown[0])
-    folder = _state_dir(cfg)
+    folder = _state_dir(cfg["name"])
     with _locked(folder):
         had_pending = False
         failed = False
@@ -548,9 +719,8 @@ def cmd_commit(cfg, names, out):
 
 def cmd_show(name, out):
     if name is None:
-        folder = os.path.join(settings.config_dir(), "persona")
         try:
-            names = sorted(x[:-5] for x in os.listdir(folder) if x.endswith(".toml") and NAME.fullmatch(x[:-5]))
+            names = _config_names()
         except FileNotFoundError:
             names = []
         except OSError as exc:
@@ -569,7 +739,7 @@ def cmd_show(name, out):
     failed = False
     for mod in cfg["modules"]:
         problem = trust_problem(mod["path"], True)
-        path = _state_path(_state_dir(cfg), mod, "baseline")
+        path = _state_path(_state_dir(cfg["name"]), mod, "baseline")
         try:
             base = _load(path)
             stamp = base["checked_at"] if base else "none"
@@ -615,6 +785,10 @@ def main(argv, out=None, err=None):
         problem = _trust_all(cfg)
         if problem:
             ident, reason = problem
+            if args.action == "check" and ident is not None:
+                folder = _state_dir(cfg["name"])
+                with contextlib.suppress(PersonaError, OSError), _locked(folder):
+                    _record_check(folder, "failed", [("trust", reason)])
             return fail(out, "trust " + ident if ident else "trust", reason)
         old_int = signal.signal(signal.SIGINT, _interrupt)
         old_term = signal.signal(signal.SIGTERM, _interrupt)

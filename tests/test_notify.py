@@ -416,22 +416,24 @@ class Observe(unittest.TestCase):
         self.assertEqual([i.name for i in over], ["Stuck Session"])
         self.assertNotIn("Overdue thing", repr([i.key for i in over]))      # no text in keys
 
-    def test_due_today_item_has_a_dated_key_and_no_text(self):
+    def test_due_today_items_have_dated_keys_and_no_text(self):
         today = datetime.fromtimestamp(time.time(), settings.LOCAL_TZ).date().isoformat()
         with tempfile.TemporaryDirectory() as root:
             paths = fleet(root, [("Newsletter", SID, "idle")], {"n.json": {
                 "session": "Newsletter", "sessionId": SID, "updated": datetime.now(timezone.utc).isoformat(),
                 "upcoming": [{"what": "Approve the draft", "due": today, "kind": "deadline", "yours": True},
-                             {"what": "Not mine", "due": today, "kind": "deadline"}]}})
+                             {"what": "Send the draft", "due": today, "kind": "deadline", "yours": False}]}})
             with mock.patch.object(notify, "index_items", return_value=[]), \
                     mock.patch.object(notify, "watch_items", return_value=[]):
                 items = notify.observe(paths, time.time(), ppids={})
         due = [i for i in items if i.kind == "due"]
-        self.assertEqual(len(due), 1)
-        self.assertEqual(due[0].variant, "today")
-        self.assertEqual(due[0].name, "Newsletter")
-        self.assertIn(today, due[0].key)
-        self.assertNotIn("Approve", repr(due[0].key))
+        self.assertEqual({i.text for i in due}, {"Approve the draft", "Send the draft"})
+        self.assertEqual(len(due), 2)
+        for item in due:
+            self.assertEqual(item.variant, "today")
+            self.assertEqual(item.name, "Newsletter")
+            self.assertIn(today, item.key)
+            self.assertNotIn(item.text, repr(item.key))
 
     def test_watch_hook_is_empty_when_the_module_is_absent(self):
         with mock.patch.dict(sys.modules, {"fleetwatch.watches": None}):

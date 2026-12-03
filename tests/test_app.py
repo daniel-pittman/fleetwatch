@@ -258,7 +258,7 @@ class AppTests(unittest.TestCase):
                 for i, (title, n) in enumerate(zip(("Needs you", "Your to-dos", "Sessions"),
                                                    snap.counts)):
                     self.assertIn("%d %s · %d" % (i + 1, title, n), plain)
-                self.assertEqual(snap.counts[1], 5)   # his 3 dated and 2 undated items, not Also noted
+                self.assertEqual(snap.counts[1], 8)   # 6 dated and 2 undated items
         run(go())
 
     def test_narrow_terminal_keeps_tab_bar_whole(self):
@@ -328,7 +328,7 @@ class AppTests(unittest.TestCase):
                 self.assertNotIn("1. Approve the schema change", lst.visible_text())
         run(go())
 
-    def test_todos_tab_orders_undated_then_dated_then_also_noted(self):
+    def test_todos_tab_orders_undated_then_all_dated_items(self):
         async def go():
             app = fapp.FleetwatchApp(self.w.snapshot, interval=3600,
                                      state_path=os.path.join(self.w.tmp.name, "state.json"))
@@ -337,26 +337,20 @@ class AppTests(unittest.TestCase):
                 await pilot.press("2", "G", "G")           # the flat list: time, folder, then no groups
                 lst = app.current
                 text = lst.visible_text()
-                for w in ("Email the registrar", "Write the ITS ticket", "Overdue thing",
-                          "Pens down for LA applications", "Faculty interviews"):
-                    self.assertIn(w, text)
                 order = [text.index(w) for w in ("Email the registrar", "Write the ITS ticket", "Overdue thing",
-                                                 "Pens down", "Faculty interviews", "Also noted")]
+                                                 "Team meeting", "Pens down", "Dev deploy", "Faculty interviews",
+                                                 "Spring launch")]
                 self.assertEqual(order, sorted(order))
                 keys = lst._order
                 self.assertTrue(all(k.startswith("todo:") for k in keys[:2]))
-                self.assertTrue(all(k.startswith("up:") for k in keys[2:5]))
-                self.assertEqual(keys[5], "upg:other")
-                self.assertIn("▸ Also noted · 3", text)
-                self.assertNotIn("Dev deploy", text)
-                lst.move_to("upg:other")
-                await pilot.press("enter")
-                text = lst.visible_text()
+                self.assertEqual(len(keys), 8)
+                self.assertTrue(all(k.startswith("up:") for k in keys[2:]))
                 self.assertIn("Dev deploy  Asker+Worker", text)
-                self.assertIn("Spring launch", text)
+                spring_key = keys[-1]
+                lst.move_to(spring_key)
                 await refresh(app, pilot)
                 self.assertIn("Spring launch", lst.visible_text())
-                self.assertEqual(lst.cursor, "upg:other")
+                self.assertEqual(lst.cursor, spring_key)
         run(go())
 
     def test_sessions_groups_and_helper_count(self):
