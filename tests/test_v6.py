@@ -678,6 +678,13 @@ class FooterTests(Env):
                 self.assertIn("m move", app.footer_plain)
         run(go())
 
+    def test_the_footer_names_the_tell_key(self):
+        # `t` types a message into the row's session; the footer must say so, or nobody finds it.
+        from fleetwatch.app import footer_text, DROP_ORDER
+        self.assertIn("t tell", footer_text(140, True).plain)
+        self.assertIn("t", DROP_ORDER)
+        self.assertEqual(DROP_ORDER[-1], "t")
+
     def test_narrow_widths_drop_the_least_important_and_keep_the_core(self):
         from fleetwatch.app import footer_text
         wide = footer_text(120, True).plain
