@@ -1,0 +1,17 @@
+cff-version: 1.2.0
+message: "If you use fleetwatch in your work, please cite it using these metadata."
+title: "fleetwatch"
+abstract: "A terminal dashboard for many Claude Code sessions at once: which ones need you, desktop notifications, and a searchable memory that survives compaction."
+type: software
+authors:
+  - family-names: "Pittman"
+    given-names: "Daniel"
+version: "1.3.1"
+date-released: "2026-12-03"
+license: MIT
+repository-code: "https://github.com/daniel-pittman/fleetwatch"
+keywords:
+  - claude-code
+  - developer-tools
+  - terminal-dashboard
+  - session-memory
