@@ -18,36 +18,27 @@ def up(*items):
 
 
 class StrictUpcomingTests(unittest.TestCase):
-    def test_legacy_true_item_is_accepted_without_a_date(self):
-        out = validate(up({"what": "Send the form", "kind": "todo", "yours": True}))
-        self.assertEqual(out["upcoming"], [{"what": "Send the form", "kind": "todo"}])
-
-    def test_nonboolean_yours_is_refused(self):
-        with self.assertRaises(StatusError) as cm:
-            validate(up({"what": "Mine", "yours": "yes"}))
-        self.assertEqual("bad upcoming item 'Mine' (yours is not a boolean)", str(cm.exception))
-
     def test_date_under_another_name_is_refused_with_did_you_mean(self):
         for key in ("when", "date", "by", "deadline"):
             with self.assertRaises(StatusError) as cm:
-                validate(up({"what": "Call ITS", key: "2026-11-12", "yours": True}))
+                validate(up({"what": "Call ITS", key: "2026-11-12"}))
             self.assertIn("unknown key %r" % key, str(cm.exception), key)
             self.assertIn("did you mean due?", str(cm.exception), key)
 
     def test_other_unknown_key_is_refused_without_the_due_hint(self):
         with self.assertRaises(StatusError) as cm:
-            validate(up({"what": "A", "due": "2026-11-12", "yours": True, "note": "x"}))
+            validate(up({"what": "A", "due": "2026-11-12", "note": "x"}))
         self.assertIn("unknown key 'note'", str(cm.exception))
         self.assertNotIn("did you mean", str(cm.exception))
 
     def test_unknown_kind_is_refused(self):
         with self.assertRaises(StatusError) as cm:
-            validate(up({"what": "A", "due": "2026-11-12", "kind": "task", "yours": True}))
+            validate(up({"what": "A", "due": "2026-11-12", "kind": "task"}))
         self.assertIn("kind 'task' is not one of", str(cm.exception))
 
     def test_good_items_still_pass(self):
-        out = validate(up({"what": "Tag", "due": "2026-11-17", "kind": "deadline", "yours": True},
-                          {"what": "Check ITS", "due": "2026-11-12", "kind": "checkin", "yours": True},
+        out = validate(up({"what": "Tag", "due": "2026-11-17", "kind": "deadline"},
+                          {"what": "Check ITS", "due": "2026-11-12", "kind": "checkin"},
                           {"what": "Go-live", "due": "2026-11-17", "kind": "deploy"},
                           {"what": "Not his, no date", "kind": "milestone"}))
         self.assertEqual([i["what"] for i in out["upcoming"]],
@@ -64,7 +55,7 @@ class RefusalReachesTheCaller(Tree):
 
     def test_refused_write_prints_the_rule_and_writes_nothing(self):
         self.reg("My Session", "sid-9", pid=300)
-        code, out, err = self.run_ws([], '{"upcoming": [{"what": "A", "when": "2026-11-12", "yours": true}]}')
+        code, out, err = self.run_ws([], '{"upcoming": [{"what": "A", "when": "2026-11-12"}]}')
         self.assertNotEqual(code, 0)
         self.assertIn("did you mean due?", err)
         self.assertEqual(os.listdir(self.paths["status"]), [])

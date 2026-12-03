@@ -118,16 +118,20 @@ def validate_scope(value):
     return scope
 
 
-UPCOMING_KEYS = ("what", "due", "kind", "yours", "id", "done")
+UPCOMING_KEYS = ("what", "due", "kind", "id", "done")
 # Keys sessions reach for when they mean `due`; naming the fix teaches the session at once
 DUE_SYNONYMS = ("when", "date", "by", "deadline", "due_date", "on")
 
 
 def _check_upcoming_shape(x):
     """Refuse an upcoming item a reader would misread: an unknown key (it would be dropped, so
-    a date under the wrong name is lost) or an unknown kind. The legacy flag must be a boolean."""
+    a date under the wrong name is lost), the removed yours key or an unknown kind."""
     if not isinstance(x, dict):
         return  # parse_upcoming_item names this one
+    if "yours" in x:
+        raise StatusError("bad upcoming item %r: the yours key was removed in 1.5; every upcoming item is "
+                          "shown to you. Keep a session's own task in its notes, not in upcoming."
+                          % shown(x.get("what", "?"), None))
     if x.get("done") is not None and not isinstance(x["done"], bool):
         raise StatusError("bad upcoming item: done must be a boolean")
     if "id" in x:
@@ -140,12 +144,10 @@ def _check_upcoming_shape(x):
     if kind is not None and kind not in data.KINDS:
         raise StatusError("bad upcoming item: kind %r is not one of %s"
                           % (data.clean(str(kind)), ", ".join(sorted(data.KINDS))))
-    if "yours" in x and not isinstance(x["yours"], bool):
-        raise StatusError("bad upcoming item %r (yours is not a boolean)" % shown(x.get("what", "?"), None))
 
 
-def validate(payload, warnings=None):
-    """The cleaned fields from stdin, with optional warnings. Malformed input raises StatusError."""
+def validate(payload):
+    """The cleaned fields of a status payload. Malformed input raises StatusError."""
     if not isinstance(payload, dict):
         raise StatusError("the payload must be a JSON object")
     extra = sorted(set(payload) - set(FIELDS) - set(STAMPED))
@@ -186,7 +188,6 @@ def validate(payload, warnings=None):
             if not isinstance(val, list):
                 raise StatusError("upcoming must be a list")
             items = []
-            warned = set()
             for x in val:
                 _check_upcoming_shape(x)
                 try:
@@ -201,13 +202,6 @@ def validate(payload, warnings=None):
                     clean_item["id"] = x["id"]
                 if x.get("done"):
                     clean_item["done"] = True
-                if warnings is not None and x.get("yours") is False:
-                    identity = x.get("id") or (item["what"], item["kind"], item["due"], item["has_time"])
-                    if identity not in warned:
-                        warned.add(identity)
-                        warnings.append('upcoming item %r says "yours": false; every upcoming item is now '
-                                        "shown to you. Keep a session's own task in its notes, not in upcoming. "
-                                        "The yours key is refused from the next release." % item["what"])
                 items.append(clean_item)
             out[key] = items
         elif key == "watches":
@@ -628,10 +622,7 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
             payload = json.loads(raw)
         except ValueError as exc:
             raise StatusError("stdin is not valid JSON (%s)" % data.clean(exc)[:60]) from None
-        warnings = []
-        doc = build_document(validate(payload, warnings), name, sid, now)
-        for warning in warnings:
-            print("fleetwatch write-status: warning: " + warning, file=err)
+        doc = build_document(validate(payload), name, sid, now)
         if "cadence_min" in payload and "working_on" not in payload:
             print("fleetwatch write-status: note: a looping session should write working_on every firing",
                   file=err)
