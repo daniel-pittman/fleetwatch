@@ -673,17 +673,6 @@ class StatusIntent(Tree):
         self.assertIn("removed question %s: Which form?" % ident, err)
         self.assertEqual(self.doc()["questions"], [])
 
-    def test_removing_due_from_protected_item_needs_change(self):
-        due = (datetime.now().astimezone().date() + timedelta(days=3)).isoformat()
-        self.write_status({"upcoming": [{"what": "Near event", "due": due}]})
-        before = self.raw()
-        replacement = {"upcoming": [{"what": "Near event"}]}
-        code, _, err = self.write_status(replacement)
-        self.assertEqual(code, 2, err)
-        self.assertIn("--change", err)
-        self.assertEqual(self.raw(), before)
-        self.assertEqual(self.write_status(replacement, "--change", "Near event")[0], 0)
-
     def test_invalid_due_names_item_for_stored_and_new_values(self):
         self.write_status({"upcoming": [{"what": "Real task", "due": "2026-12-10"}]})
         doc = self.doc()
@@ -723,7 +712,7 @@ class StatusIntent(Tree):
             self.assertEqual(self.doc()["upcoming"], [other])
 
     def test_text_and_kind_edits_under_same_id_need_change(self):
-        item = {"what": "Original", "kind": "todo", "id": "aaaa0001"}
+        item = {"what": "Original", "kind": "todo", "id": "aaaa0001", "due": "2026-12-10"}
         with open(self.target, "w") as fh:
             json.dump({"sessionId": "sid-9", "upcoming": [dict(item, yours=False)]}, fh)
         before = self.raw()
@@ -739,7 +728,7 @@ class StatusIntent(Tree):
     def test_kind_edits_on_items_without_ids_need_change(self):
         for kind in ("deadline", "milestone"):
             with self.subTest(kind=kind):
-                item = {"what": "Send form", "kind": kind}
+                item = {"what": "Send form", "kind": kind, "due": "2026-12-10"}
                 old = {"upcoming": [item]}
                 code, _, err = self.write_status(old)
                 self.assertEqual(code, 0, err)

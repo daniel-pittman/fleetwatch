@@ -429,31 +429,80 @@ def _same_idless_text(item, replacement):
     return not item.get("id") and not replacement.get("id") and item.get("what") == replacement.get("what")
 
 
-def guard_changes(old, doc, drops, changes):
-    """Refuse silent removal or weakening of any stored upcoming item."""
+def _unchanged_undated(old, item):
+    return (old.get("due") is None and item.get("due") is None and old.get("what") == item.get("what") and
+            old.get("kind", "milestone") == item.get("kind", "milestone") and
+            bool(old.get("done")) == bool(item.get("done")) and
+            (not old.get("id") or not item.get("id") or old["id"] == item["id"]))
+
+
+def _pair_upcoming(before, after):
+    """Pair stored and replacement indexes by ID, unchanged undated content, then legacy text."""
+    pairs = {}
+    stored = {i: x for i, x in enumerate(before) if isinstance(x, dict)}
+    remaining = {i: x for i, x in enumerate(after) if isinstance(x, dict)}
+    old_ids = {x["id"] for x in stored.values() if x.get("id")}
+    for old_index, item in stored.items():
+        if item.get("id"):
+            index = next((i for i, x in remaining.items() if x.get("id") == item["id"]), None)
+            if index is not None:
+                pairs[old_index] = index
+                remaining.pop(index)
+
+    remaining = {i: x for i, x in remaining.items() if x.get("id") not in old_ids}
+    # Reserve unchanged undated items before the guard's broader text fallback. Two legacy
+    # items can have the same text with different dates or kinds, in either payload order.
+    for old_index, item in stored.items():
+        if old_index not in pairs and item.get("due") is None:
+            index = next((i for i, x in remaining.items() if _unchanged_undated(item, x)), None)
+            if index is not None:
+                pairs[old_index] = index
+                remaining.pop(index)
+
+    for old_index, item in stored.items():
+        if old_index in pairs:
+            continue
+        label = item_label(item).casefold()
+        matches = [(i, x) for i, x in remaining.items() if item_label(x).casefold() == label]
+        if matches:
+            index, _ = next((m for m in matches if _same_idless_text(item, m[1])), matches[0])
+            pairs[old_index] = index
+            remaining.pop(index)
+    return pairs
+
+
+def _check_due_dates(submitted, prior):
+    """Require dates in the payload, except for unchanged undated items from the stored file."""
+    warnings = []
+    for index, item in enumerate(submitted):
+        if item.get("due") is not None:
+            continue
+        old = prior.get(index, {})
+        label = shown(item["what"], None)
+        if not _unchanged_undated(old, item):
+            raise StatusError("bad upcoming item %r: every to-do needs a due date "
+                              "(YYYY-MM-DD or an ISO date-time with an offset)" % label)
+        selector = shown(old.get("id") or item.get("id") or label, None)
+        warnings.append("upcoming item %r has no due date; give it one (--change %r) or finish it with "
+                        "fleetwatch status todo done." % (label, selector))
+    return warnings
+
+
+def guard_changes(old, doc, drops, changes, submitted_count):
+    """Check submitted due dates and protect stored upcoming items from silent loss or weakening."""
     before = old.get("upcoming", []) if isinstance(old, dict) else []
     after = doc.get("upcoming", [])
     if not isinstance(before, list):
-        return []
+        return [], _check_due_dates(after[:submitted_count], {})
+    pairs = _pair_upcoming(before, after)
+    warnings = _check_due_dates(after[:submitted_count], {index: before[i] for i, index in pairs.items()})
     removed = []
     named_drops = _named_items(before, drops, "drop")
     named_changes = _named_items(before, changes, "change")
-    old_ids = {x.get("id") for x in before if isinstance(x, dict) and x.get("id")}
-    reserved_after = {i for i, x in enumerate(after) if isinstance(x, dict) and x.get("id") in old_ids}
-    used_after = set()
     for old_index, item in enumerate(before):
         if not isinstance(item, dict):
             continue
-        matches = [(i, x) for i, x in enumerate(after) if i not in used_after and isinstance(x, dict) and
-                   item.get("id") and x.get("id") == item["id"]]
-        if not matches:
-            matches = [(i, x) for i, x in enumerate(after) if i not in used_after and i not in reserved_after and
-                       isinstance(x, dict) and
-                       item_label(x).casefold() == item_label(item).casefold()]
-        replacement = None
-        if matches:
-            index, replacement = next((m for m in matches if _same_idless_text(item, m[1])), matches[0])
-            used_after.add(index)
+        replacement = after[pairs[old_index]] if old_index in pairs else None
         named_drop = old_index in named_drops
         named_change = old_index in named_changes
         done = bool(replacement and replacement.get("done"))
@@ -484,7 +533,7 @@ def guard_changes(old, doc, drops, changes):
             raise StatusError("refusing to %s protected item %r; use --%s %r or fleetwatch status todo %s"
                               % (action, item_label(item), action, item.get("id") or item_label(item),
                                  "done" if action == "drop" else "remove"), 2)
-    return removed
+    return removed, warnings
 
 
 def carry_ids(old, doc):
@@ -623,9 +672,6 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
         except ValueError as exc:
             raise StatusError("stdin is not valid JSON (%s)" % data.clean(exc)[:60]) from None
         doc = build_document(validate(payload), name, sid, now)
-        if "cadence_min" in payload and "working_on" not in payload:
-            print("fleetwatch write-status: note: a looping session should write working_on every firing",
-                  file=err)
         with locked(paths["status"]):
             taken, aside = [], []
             old = current(paths["status"], name, sid, paths["sessions"], taken, aside)
@@ -647,13 +693,18 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
             for field, entries in carried.items():
                 doc[field] = list(doc.get(field, [])) + [x for x in entries if not _holds(doc.get(field, []), x)]
             removed_q = removed_questions(old, doc)
-            removed = guard_changes(old, doc, args.drop, args.change)
+            removed, warnings = guard_changes(old, doc, args.drop, args.change, len(payload.get("upcoming", [])))
             doc["upcoming"] = [x for x in doc.get("upcoming", []) if not x.get("done")] if "upcoming" in doc else doc.get("upcoming", [])
             if "upcoming" not in payload and not taken and not carried.get("upcoming"):
                 doc.pop("upcoming", None)
             dropped_scope = "scope" not in doc and isinstance(old, dict) and bool(old.get("scope"))
             if not doc.get("scope"):
                 doc.pop("scope", None)
+            if "cadence_min" in payload and "working_on" not in payload:
+                print("fleetwatch write-status: note: a looping session should write working_on every firing",
+                      file=err)
+            for warning in warnings:
+                print("fleetwatch write-status: warning: " + warning, file=err)
             if args.dry_run:
                 print(_document_json(doc), file=out)
                 return 0

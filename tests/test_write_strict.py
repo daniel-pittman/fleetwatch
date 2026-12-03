@@ -39,10 +39,9 @@ class StrictUpcomingTests(unittest.TestCase):
     def test_good_items_still_pass(self):
         out = validate(up({"what": "Tag", "due": "2026-11-17", "kind": "deadline"},
                           {"what": "Check ITS", "due": "2026-11-12", "kind": "checkin"},
-                          {"what": "Go-live", "due": "2026-11-17", "kind": "deploy"},
-                          {"what": "Not his, no date", "kind": "milestone"}))
+                          {"what": "Go-live", "due": "2026-11-17", "kind": "deploy"}))
         self.assertEqual([i["what"] for i in out["upcoming"]],
-                         ["Tag", "Check ITS", "Go-live", "Not his, no date"])
+                         ["Tag", "Check ITS", "Go-live"])
         self.assertEqual(out["upcoming"][1]["kind"], "checkin")
 
 

@@ -10,6 +10,11 @@ from datetime import datetime
 
 
 class StatusCLI(unittest.TestCase):
+    due_error = ("fleetwatch write-status: bad upcoming item %r: every to-do needs a due date "
+                 "(YYYY-MM-DD or an ISO date-time with an offset)\n")
+    due_warning = ("fleetwatch write-status: warning: upcoming item %r has no due date; give it one "
+                   "(--change '%s') or finish it with fleetwatch status todo done.")
+
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.env = dict(os.environ, FLEETWATCH_NO_MIGRATE="1", FLEETWATCH_AGENTS_CMD="printf '[]'",
@@ -56,3 +61,87 @@ class StatusCLI(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         for n in range(3):
             self.assertIn(f"Needs a date: Review draft {n}", result.stdout)
+
+    def test_write_refuses_a_new_undated_item(self):
+        for due, fields in (({}, {}), ({"due": None}, {}), ({}, {"cadence_min": 15})):
+            with self.subTest(due=due, fields=fields):
+                item = {"what": "Pick a venue", "kind": "todo", **due}
+                result = self.cli("write-status", payload={"upcoming": [item], **fields})
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (1, "", self.due_error % item["what"]))
+        self.assertFalse(self.target.exists())
+
+    def test_write_warns_once_per_unchanged_undated_item_then_dates_only_that_item(self):
+        venue = {"what": "Pick a venue", "kind": "todo", "id": "abcd1234"}
+        form = {"what": "Send the form", "kind": "deadline"}
+        self.store(dict(venue, yours=False), form, form)
+        result = self.cli("write-status", payload={"upcoming": [venue, form, form], "working_on": "Planning"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([line for line in result.stderr.splitlines() if "warning:" in line],
+                         [self.due_warning % (venue["what"], venue["id"]),
+                          self.due_warning % (form["what"], form["what"]),
+                          self.due_warning % (form["what"], form["what"])])
+        before = json.loads(self.target.read_text())
+        dated = dict(venue, due="2026-12-10T09:00:00-07:00")
+        args = ("write-status", "--change", venue["id"])
+        result = self.cli(*args, payload={"upcoming": [dated, form, form], "working_on": "Planning"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn(venue["what"], result.stderr)
+        after = json.loads(self.target.read_text())
+        self.assertEqual(after, {**before, "upcoming": [dated, form, form], "updated": after["updated"]})
+
+    def test_dating_the_only_undated_item_passes_without_warning(self):
+        item = {"what": "Pick a venue", "id": "abcd1234", "kind": "todo"}
+        self.store(item)
+        result = self.cli("write-status", "--change", item["id"], "--dry-run",
+                          payload={"upcoming": [dict(item, due="2026-12-10")]})
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(json.loads(result.stdout)["upcoming"], [dict(item, due="2026-12-10")])
+
+    def test_unchanged_undated_items_can_be_reordered_with_the_same_text(self):
+        venue = {"what": "Pick a venue", "kind": "todo"}
+        deadline = dict(venue, due="2026-12-10")
+        checkin = dict(venue, kind="checkin")
+        self.store(deadline, checkin, venue)
+        result = self.cli("write-status", payload={"upcoming": [venue, deadline, checkin]})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([line for line in result.stderr.splitlines() if "warning:" in line],
+                         [self.due_warning % (venue["what"], venue["what"])] * 2)
+
+    def test_only_unchanged_existing_items_can_stay_undated(self):
+        item = {"what": "Pick a venue", "kind": "todo", "id": "abcd1234"}
+        cases = ((item, [dict(item, what="PICK A VENUE")]),
+                 (item, [dict(item, kind="deadline")]),
+                 (item, [dict(item, id="abcd5678")]),
+                 (item, [item, item]),
+                 (dict(item, due="2026-12-10"), [item]))
+        for prior, submitted in cases:
+            with self.subTest(prior=prior, submitted=submitted):
+                self.store(prior)
+                before = self.target.read_bytes()
+                result = self.cli("write-status", "--change", item["id"], payload={"upcoming": submitted})
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (1, "", self.due_error % submitted[-1]["what"]))
+                self.assertEqual(self.target.read_bytes(), before)
+
+    def test_status_intents_accept_stored_undated_items(self):
+        venue = {"what": "Pick a venue", "id": "abcd1234", "yours": False}
+        self.store(venue, {"what": "Book the band"}, {"what": "Find a florist"})
+        for args in (("working-on", "Planning"), ("question", "add", "How many guests?"),
+                     ("question", "answer", "How many guests?"), ("todo", "done", "Book the band"),
+                     ("todo", "remove", "Find a florist"), ("todo", "add", "Send invitations", "--due", "2026-12-10"),
+                     ("scope", "Events", "off"),
+                     ("scope", "Events", "on"), ("clear", "--questions")):
+            with self.subTest(args=args):
+                result = self.cli("status", *args)
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                doc = json.loads(self.target.read_text())
+                self.assertEqual(doc["upcoming"][0], {"what": venue["what"], "id": venue["id"]})
+        result = self.cli("status", "clear", "--upcoming")
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(json.loads(self.target.read_text())["upcoming"], [])
+
+    def test_status_todo_add_requires_due(self):
+        result = self.cli("status", "todo", "add", "Pick a venue")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("the following arguments are required: --due", result.stderr)
