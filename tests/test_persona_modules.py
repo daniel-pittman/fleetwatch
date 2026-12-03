@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -34,7 +35,11 @@ class PersonaTests(unittest.TestCase):
         self.set_case(lines=[{"id": "item", "key": "a", "summary": "hello"}])
         self.write_config()
         self.env = patch.dict(os.environ, {"FLEETWATCH_CONFIG_DIR": str(self.config),
-                                        "XDG_STATE_HOME": str(self.state), "HOME": str(self.root / "home")})
+                                          "XDG_STATE_HOME": str(self.state),
+                                          "XDG_DATA_HOME": str(self.root / "data"),
+                                          "FLEETWATCH_SESSIONS_DIR": str(self.root / "sessions"),
+                                          "FLEETWATCH_STATUS_DIR": str(self.root / "status"),
+                                          "HOME": str(self.root / "home")})
         self.env.start()
         self.addCleanup(self.env.stop)
 
@@ -65,6 +70,182 @@ class PersonaTests(unittest.TestCase):
         self.assertIn("QUIET daily", output)
         self.assertEqual(0, self.call("commit", "daily")[0])
         self.assertEqual(2, self.call("commit", "daily")[0])
+
+    @property
+    def check_record(self):
+        return self.state / "fleetwatch" / "persona" / "daily" / "last-check.json"
+
+    def put_check_record(self, **fields):
+        value = {"v": 1, "at": "2026-01-01T00:00:00Z", "result": "quiet", "failed": []}
+        value.update(fields)
+        self.check_record.parent.mkdir(parents=True, exist_ok=True)
+        self.check_record.write_text(json.dumps(value))
+
+    def test_check_record_stores_module_failure_under_lock(self):
+        self.set_case(lines=[], exit=1, stderr="\x1b[31mrequest failed\x1b[0m " + "x" * 200)
+        atomic = persona._atomic
+
+        def check_lock(path, value):
+            if Path(path) == self.check_record:
+                with self.check_record.with_name("lock").open() as lock:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return atomic(path, value)
+
+        with patch.object(persona, "_atomic", side_effect=check_lock):
+            self.assertEqual(2, self.call("check", "daily")[0])
+        record = json.loads(self.check_record.read_text())
+        self.assertEqual({"v", "at", "result", "failed"}, set(record))
+        self.assertEqual(1, record["v"])
+        self.assertRegex(record["at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.assertEqual("failed", record["result"])
+        prefix = "exit 1: request failed "
+        self.assertEqual([{"module": "one", "reason": prefix + "x" * (120 - len(prefix))}], record["failed"])
+        self.assertEqual(0o600, stat.S_IMODE(self.check_record.stat().st_mode))
+
+    def test_clean_check_overwrites_failed_record(self):
+        for result, case, code in (("quiet", [], 0), ("changes", [{"id": "item"}], 10)):
+            with self.subTest(result=result):
+                self.put_check_record(result="failed", failed=[{"module": "one", "reason": "failure"}])
+                self.set_case(lines=case)
+                self.assertEqual(code, self.call("check", "daily")[0])
+                record = json.loads(self.check_record.read_text())
+                self.assertEqual((result, []), (record["result"], record["failed"]))
+                self.assertNotEqual("2026-01-01T00:00:00Z", record["at"])
+
+    def test_check_records_module_trust_refusal_only(self):
+        config = self.write_config()
+        self.module.chmod(0o600)
+        self.assertIn("FAIL trust one", self.call("commit", "daily")[1])
+        self.assertFalse(self.check_record.exists())
+        with patch.object(persona.os, "geteuid", return_value=0):
+            self.assertIn("refusing to run modules as root", self.call("check", "daily")[1])
+        self.assertFalse(self.check_record.exists())
+        config.chmod(0o622)
+        self.assertIn("FAIL trust config", self.call("check", "daily")[1])
+        self.assertFalse(self.check_record.exists())
+        config.chmod(0o600)
+        self.assertIn("FAIL trust one", self.call("check", "daily")[1])
+        record = json.loads(self.check_record.read_text())
+        self.assertEqual("failed", record["result"])
+        self.assertEqual([{"module": "trust", "reason": persona.trust_problem(str(self.module), True)[:120]}],
+                         record["failed"])
+
+    def test_busy_check_leaves_record_alone(self):
+        self.assertEqual(10, self.call("check", "daily")[0])
+        original = self.check_record.read_bytes()
+        with self.check_record.with_name("lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertIn("FAIL lock", self.call("check", "daily")[1])
+            self.assertEqual(original, self.check_record.read_bytes())
+            self.module.chmod(0o600)
+            self.assertIn("FAIL trust one", self.call("check", "daily")[1])
+            self.assertEqual(original, self.check_record.read_bytes())
+            self.check_record.unlink()
+            self.assertIn("FAIL trust one", self.call("check", "daily")[1])
+            self.assertFalse(self.check_record.exists())
+            self.module.chmod(0o700)
+            self.assertIn("FAIL lock", self.call("check", "daily")[1])
+            self.assertFalse(self.check_record.exists())
+
+    def test_check_record_write_error_preserves_cli_result(self):
+        atomic = persona._atomic
+
+        def refuse_record(path, value):
+            if Path(path) == self.check_record:
+                raise OSError("cannot write check record")
+            return atomic(path, value)
+
+        for case in ({"lines": []}, {"lines": [{"id": "item"}]}, {"exit": 1}):
+            with self.subTest(case=case):
+                self.set_case(**case)
+                expected = self.call("check", "daily")
+                record = self.check_record.read_bytes()
+                with patch.object(persona, "_atomic", side_effect=refuse_record):
+                    self.assertEqual(expected, self.call("check", "daily"))
+                self.assertEqual(record, self.check_record.read_bytes())
+        self.module.chmod(0o600)
+        expected = self.call("check", "daily")
+        with patch.object(persona, "_atomic", side_effect=refuse_record):
+            self.assertEqual(expected, self.call("check", "daily"))
+
+    def test_board_health_rejects_untrusted_record(self):
+        self.put_check_record()
+        target = self.check_record.with_name("other.json")
+        self.check_record.rename(target)
+        self.check_record.symlink_to(target)
+        invalid = {"modules": 1, "problem": None, "checked": None, "source": None,
+                   "failed": [], "bad_record": True}
+        self.assertEqual({"daily": invalid}, persona.board_health(0))
+        self.check_record.unlink()
+        self.check_record.write_bytes(target.read_bytes() + b" " * (64 * 1024))
+        self.assertEqual({"daily": invalid}, persona.board_health(0))
+        self.check_record.unlink()
+        os.mkfifo(self.check_record)
+        self.assertEqual({"daily": invalid}, persona.board_health(0))
+        self.check_record.unlink()
+        for fields in ({"v": True}, {"at": "2026-02-30T00:00:00Z"}, {"extra": 1},
+                       {"result": "bad"}, {"result": "failed"},
+                       {"failed": [{"module": "one", "reason": "ignored"}]},
+                       {"result": "failed", "failed": [{"module": "bad name", "reason": "broken"}]},
+                       {"result": "failed", "failed": [{"module": "one", "reason": "x" * 121}]},
+                       {"result": "failed", "failed": [{"module": "one", "reason": "bad"}] * 34}):
+            with self.subTest(fields=fields):
+                self.put_check_record(**fields)
+                self.assertEqual({"daily": invalid}, persona.board_health(0))
+        self.check_record.write_bytes(b"\xff")
+        self.assertEqual({"daily": invalid}, persona.board_health(0))
+        with patch.object(persona.os, "listdir", side_effect=PermissionError("denied")):
+            self.assertEqual({}, persona.board_health(0))
+
+    def test_board_health_recleans_hostile_failure_reason(self):
+        reason = "\x1b[31mrequest\u202e\u2028failed\x1b[0m\u200d\x00\x85again"
+        self.put_check_record(result="failed", failed=[{"module": "one", "reason": reason}])
+        health = persona.board_health(0)["daily"]
+        self.assertEqual([("one", "request failed again")], health["failed"])
+        self.assertEqual("record", health["source"])
+        self.assertEqual(datetime.fromisoformat("2026-01-01T00:00:00Z").timestamp(), health["checked"])
+        self.assertFalse(health["bad_record"])
+
+    def test_board_health_is_read_only_and_reports_config_problems(self):
+        (self.config / "persona" / "broken.toml").write_text("[[module")
+        with (patch.object(subprocess, "Popen", side_effect=AssertionError("spawned a process")) as spawn,
+              patch.object(persona, "run_module", side_effect=AssertionError("ran a module")) as run,
+              patch.object(persona, "build_env", side_effect=AssertionError("built a module environment")) as env):
+            health = persona.board_health(0)
+            self.assertEqual({"daily", "broken"}, set(health))
+            self.assertEqual({"modules": 1, "problem": None, "checked": None, "source": None,
+                              "failed": [], "bad_record": False}, health["daily"])
+            self.assertIsNone(health["broken"]["modules"])
+            self.assertTrue(health["broken"]["problem"])
+            self.module.chmod(0o600)
+            refused = persona.board_health(0)["daily"]
+            self.assertEqual(1, refused["modules"])
+            self.assertIn("not executable", refused["problem"])
+            spawn.assert_not_called()
+            run.assert_not_called()
+            env.assert_not_called()
+        self.assertFalse(self.state.exists())
+
+    def test_board_health_falls_back_to_newest_baseline(self):
+        self.write_config(second=self.module)
+        self.check_record.parent.mkdir(parents=True)
+        for filename, at in (("one.baseline.json", "2026-01-03T00:00:00Z"),
+                             ("two.baseline.json", "2026-01-02T00:00:00Z"),
+                             ("two.pending.json", "2026-01-04T00:00:00Z")):
+            self.check_record.with_name(filename).write_text(json.dumps({"v": 1, "checked_at": at, "items": {}}))
+        for bad_record in (False, True):
+            with self.subTest(bad_record=bad_record):
+                if bad_record:
+                    self.check_record.write_text("broken")
+                self.assertEqual({"modules": 2, "problem": None,
+                                  "checked": datetime.fromisoformat("2026-01-03T00:00:00Z").timestamp(),
+                                  "source": "baseline", "failed": [], "bad_record": bad_record},
+                                 persona.board_health(0)["daily"])
+        self.put_check_record()
+        health = persona.board_health(0)["daily"]
+        self.assertEqual("record", health["source"])
+        self.assertEqual(datetime.fromisoformat("2026-01-01T00:00:00Z").timestamp(), health["checked"])
 
     def test_changed_gone_and_summary_only_change(self):
         self.call("check", "daily")
