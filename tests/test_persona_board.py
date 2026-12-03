@@ -90,7 +90,7 @@ class PersonaBoardTests(unittest.TestCase):
                 self.assertIn("persona reviews · config refused: unknown top-level key: unknown", refused.plain)
                 self.assertTrue(any("config refused" in refused.plain[s.start:s.end] and "red" in s.style
                                     for s in refused.spans))
-                self.assertNotIn("Personas ·", app.lists[0].visible_text())
+                self.assertIn("Personas · 1", app.lists[0].visible_text())
                 support = app.snapshot.persona_health["support"]
                 health = {"support": support, "Support": dict(support, modules=3)}
                 record = {"status": {"persona": "Support"}, "live": True}
@@ -165,6 +165,35 @@ class PersonaBoardTests(unittest.TestCase):
                 header = app.snapshot.header
                 self.assertTrue(any(header.plain[s.start:s.end] == "1 persona check" and "red" in s.style
                                     for s in header.spans))
+        asyncio.run(go())
+
+    def test_bad_persona_configs_show_causes_and_are_flagged_for_live_sessions(self):
+        # The path before the cause is longer than both board reason limits.
+        config = self.config.parent.parent / ("nested-" * 20) / "config" / "persona"
+        config.mkdir(parents=True, mode=0o700)
+        config.parent.chmod(0o700)
+        config.parent.parent.chmod(0o700)
+        self.enterContext(mock.patch.dict(os.environ, {"FLEETWATCH_CONFIG_DIR": str(config.parent)}))
+        (config / "support.toml").write_bytes((self.config / "support.toml").read_bytes())
+        (config / "support.toml").chmod(0o622)
+        (config / "reviews.toml").write_text("[[module")
+        (config / "reviews.toml").chmod(0o600)
+        self.session("Stopped Bot", "stopped", "reviews", running=False)
+
+        async def go():
+            app = self.app()
+            async with app.run_test(size=(140, 30)) as pilot:
+                await boot(app, pilot)
+                head = app.lists[2]._by_key[rowkeys.ses("billing")].head.plain
+                self.assertIn("config refused: group or world writable (…/persona/support.toml)", head)
+                needs = app.lists[0]
+                billing = needs._by_key[views.node_key("needs-persona", ("s", "billing"))]
+                self.assertEqual(billing.sid, "billing")
+                self.assertIn("Billing Bot (support) · config refused: group or world writable", billing.head.plain)
+                review = needs._by_key[views.node_key("needs-persona", ("s", "review"))]
+                self.assertIn("Review Bot (reviews) · config refused: Expected ']]'", review.head.plain)
+                self.assertNotIn("Stopped Bot", needs.visible_text())
+                self.assertEqual(app.tab_counts()[0], 2)
         asyncio.run(go())
 
     def test_enter_and_tell_use_the_persona_rows_own_session(self):

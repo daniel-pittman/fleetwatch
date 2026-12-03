@@ -1,4 +1,5 @@
 """Persona module contract tests using executable files in a private temp tree."""
+import errno
 import io
 import fcntl
 import importlib.util
@@ -247,6 +248,17 @@ class PersonaTests(unittest.TestCase):
         health = persona.board_health(now)["daily"]
         self.assertEqual("record", health["source"])
         self.assertEqual(datetime.fromisoformat("2026-01-01T00:00:00Z").timestamp(), health["checked"])
+
+    def test_unreadable_config_reports_cause_and_path_tail(self):
+        cfg = self.root / ("long-directory-" * 8) / "config"
+        cfg.parent.mkdir(mode=0o700)
+        self.config.rename(cfg)
+        path = cfg / "persona" / "daily.toml"
+        with (patch.dict(os.environ, {"FLEETWATCH_CONFIG_DIR": str(cfg)}),
+              patch.object(persona, "open", create=True,
+                           side_effect=PermissionError(errno.EACCES, "Permission denied", str(path)))):
+            health = persona.board_health(0)["daily"]
+        self.assertEqual(health["problem"], "Permission denied (…/persona/daily.toml)")
 
     def test_board_health_limits_future_check_timestamps(self):
         now = datetime.fromisoformat("2026-01-01T00:00:00Z").timestamp()

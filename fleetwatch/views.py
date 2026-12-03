@@ -891,14 +891,16 @@ def watch_group(rows, now, held=()):
 
 
 def persona_group(rows, now):
-    """The Needs you section for failed or late persona checks on live sessions."""
+    """The Needs you section for persona problems on live sessions."""
     if not rows:
         return None
     kids = []
     for x in rows:
         check, r = x["persona_health"], x["r"]
         head = [(x["name"], "bold"), (" (%s)" % shown(check["name"], 64), ""), (" · ", DIM)]
-        if check["bad_record"]:
+        if check["problem"]:
+            head.append(("config refused: " + shown(check["problem"], 120), RED))
+        elif check["bad_record"]:
             head.append(("check record unreadable", RED))
         elif check["failed"]:
             age = _persona_age(now, check["checked"])

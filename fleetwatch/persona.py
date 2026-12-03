@@ -18,6 +18,7 @@ import time
 import tomllib
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from . import settings
@@ -48,6 +49,23 @@ class PersonaError(Exception):
     pass
 
 
+@dataclass(frozen=True)
+class _PathProblem:
+    path: str
+    cause: str
+    remedy: str
+
+    def __str__(self):
+        return f"{self.path}: {self.cause}; {self.remedy}"
+
+
+class _ConfigPathError(PersonaError):
+    def __init__(self, message, path, cause):
+        super().__init__(message)
+        self.path = path
+        self.cause = cause
+
+
 def clean(value):
     """Make an untrusted field safe on one physical terminal line."""
     s = "".join(" " if unicodedata.category(c) in {"Cc", "Cf", "Cs", "Zl", "Zp"} else c for c in str(value))
@@ -56,6 +74,20 @@ def clean(value):
 
 def _health_reason(value):
     return clean(TERMINAL_ESCAPE.sub("", str(value)))[:CHECK_REASON_LIMIT].rstrip()
+
+
+def _board_path_reason(path, cause):
+    cause = _health_reason(cause)
+    path = clean(TERMINAL_ESCAPE.sub("", path))
+    tail = "/".join(path.rsplit("/", 2)[-2:])
+    if tail != path:
+        tail = "…/" + tail
+    room = 60 - len(cause) - len(" ()")
+    if room < 2:
+        return cause[:60].rstrip()
+    if len(tail) > room:
+        tail = "…" + tail[-(room - 1):]
+    return f"{cause} ({tail})"
 
 
 def emit(out, verb, module, *fields):
@@ -70,33 +102,38 @@ def fail(out, kind, message, limit=None):
 
 def trust_problem(path, is_module=False):
     """Return the first path trust problem, or None."""
+    problem = _path_trust_problem(path, is_module)
+    return str(problem) if problem else None
+
+
+def _path_trust_problem(path, is_module=False):
     try:
         resolved = os.path.realpath(path)
         if resolved != path:
-            return f"{path}: symbolic link or noncanonical path; use {resolved}"
+            return _PathProblem(path, "symbolic link or noncanonical path", f"use {resolved}")
         st = os.lstat(path)
         if not stat.S_ISREG(st.st_mode):
-            return f"{path}: not a regular file; use a regular file"
+            return _PathProblem(path, "not a regular file", "use a regular file")
         if st.st_uid not in (os.geteuid(), 0):
-            return f"{path}: wrong owner; use your own or root-owned file"
+            return _PathProblem(path, "wrong owner", "use your own or root-owned file")
         if st.st_mode & 0o022:
-            return f"{path}: group or world writable; remove write permission"
+            return _PathProblem(path, "group or world writable", "remove write permission")
         if is_module and not st.st_mode & stat.S_IXUSR:
-            return f"{path}: not executable by owner; add owner execute permission"
+            return _PathProblem(path, "not executable by owner", "add owner execute permission")
         parent = os.path.dirname(path)
         while True:
             st = os.lstat(parent)
             if not stat.S_ISDIR(st.st_mode):
-                return f"{parent}: not a directory; use a directory"
+                return _PathProblem(parent, "not a directory", "use a directory")
             if st.st_uid not in (os.geteuid(), 0):
-                return f"{parent}: wrong owner; use your own or root-owned directory"
+                return _PathProblem(parent, "wrong owner", "use your own or root-owned directory")
             if st.st_mode & 0o022 and not (st.st_mode & stat.S_ISVTX and st.st_mode & stat.S_IWOTH):
-                return f"{parent}: group or world writable; remove write permission"
+                return _PathProblem(parent, "group or world writable", "remove write permission")
             if parent == "/":
                 break
             parent = os.path.dirname(parent)
     except OSError as exc:
-        return f"{path}: {exc.strerror}; check the path"
+        return _PathProblem(path, exc.strerror, "check the path")
     return None
 
 
@@ -127,17 +164,19 @@ def load_config(name):
         raise PersonaError("invalid persona name")
     path = os.path.join(settings.config_dir(), "persona", name + ".toml")
     if not os.path.lexists(path):
-        raise PersonaError(f"no persona config at {path}")
-    problem = trust_problem(path)
+        raise _ConfigPathError(f"no persona config at {path}", path, "no persona config")
+    problem = _path_trust_problem(path)
     if problem:
-        raise PersonaError("trust config " + problem)
+        raise _ConfigPathError(f"trust config {problem}", problem.path, problem.cause)
     try:
         with open(path, "rb") as fh:
             content = fh.read(65537)
         if len(content) > 65536:
             raise PersonaError("config file exceeds 64 KiB")
         raw = tomllib.loads(content.decode("utf-8"))
-    except (OSError, ValueError, UnicodeError, RecursionError, tomllib.TOMLDecodeError) as exc:
+    except OSError as exc:
+        raise _ConfigPathError(str(exc), path, exc.strerror or str(exc)) from None
+    except (ValueError, RecursionError) as exc:
         raise PersonaError(str(exc)) from None
     if set(raw) - {"timeout_s", "path", "module"}:
         raise PersonaError("unknown top-level key: " + ", ".join(sorted(set(raw) - {"timeout_s", "path", "module"})))
@@ -179,7 +218,7 @@ def _trust_all(cfg):
     if os.geteuid() == 0:
         return None, "refusing to run modules as root"
     for mod in cfg["modules"]:
-        problem = trust_problem(mod["path"], True)
+        problem = _path_trust_problem(mod["path"], True)
         if problem:
             return mod["id"], problem
     return None
@@ -319,7 +358,11 @@ def board_health(now):
             modules = cfg["modules"]
             refusal = _trust_all(cfg)
             if refusal:
-                problem = _health_reason(refusal[1])
+                _, reason = refusal
+                problem = (_board_path_reason(reason.path, reason.cause) if isinstance(reason, _PathProblem)
+                           else _health_reason(reason))
+        except _ConfigPathError as exc:
+            problem = _board_path_reason(exc.path, exc.cause)
         except (PersonaError, OSError, ValueError, RecursionError) as exc:
             problem = _health_reason(exc)
         checked, source, failed, bad_record = None, None, [], False
