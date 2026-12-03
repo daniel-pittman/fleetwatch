@@ -62,6 +62,19 @@ class StatusCLI(unittest.TestCase):
         for n in range(3):
             self.assertIn(f"Needs a date: Review draft {n}", result.stdout)
 
+    def test_json_keeps_stored_undated_items_without_yours(self):
+        self.store({"what": "Pick a venue", "yours": False})
+        result = self.cli("--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        def check_keys(obj):
+            self.assertNotIn("yours", obj)
+            return obj
+
+        rows = json.loads(result.stdout, object_hook=check_keys)["upcoming"]
+        self.assertEqual([(row["what"], row["due"], row["bucket"]) for row in rows],
+                         [("Pick a venue", None, "no_date")])
+
     def test_write_refuses_a_new_undated_item(self):
         for due, fields in (({}, {}), ({"due": None}, {}), ({}, {"cadence_min": 15})):
             with self.subTest(due=due, fields=fields):

@@ -151,7 +151,6 @@
       "due": "2026-10-10T00:00:00-06:00",
       "has_time": false,
       "kind": "deadline",
-      "yours": true,
       "sessions": [
         "Stuck Session"
       ],
@@ -163,7 +162,6 @@
       "due": "2026-10-19T10:00:00-06:00",
       "has_time": true,
       "kind": "meeting",
-      "yours": true,
       "sessions": [
         "Worker"
       ],
@@ -175,7 +173,6 @@
       "due": "2026-10-22T00:00:00-06:00",
       "has_time": false,
       "kind": "deadline",
-      "yours": true,
       "sessions": [
         "Asker"
       ],
@@ -187,7 +184,6 @@
       "due": "2026-10-28T00:00:00-06:00",
       "has_time": false,
       "kind": "deploy",
-      "yours": true,
       "sessions": [
         "Asker",
         "Worker"
@@ -200,7 +196,6 @@
       "due": "2026-11-05T00:00:00-07:00",
       "has_time": false,
       "kind": "milestone",
-      "yours": true,
       "sessions": [
         "Worker"
       ],
@@ -212,7 +207,6 @@
       "due": null,
       "has_time": false,
       "kind": "todo",
-      "yours": true,
       "sessions": [
         "Asker"
       ],
@@ -224,7 +218,6 @@
       "due": null,
       "has_time": false,
       "kind": "milestone",
-      "yours": true,
       "sessions": [
         "Quiet One"
       ],
@@ -236,7 +229,6 @@
       "due": "2027-03-01T00:00:00-07:00",
       "has_time": false,
       "kind": "milestone",
-      "yours": true,
       "sessions": [
         "Asker"
       ],
