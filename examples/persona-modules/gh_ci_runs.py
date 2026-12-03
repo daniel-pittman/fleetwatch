@@ -5,6 +5,7 @@ Item `run-<id>`; key `status:conclusion`. Read from FLEETWATCH_SINCE minus 3 hou
 (default 24), whichever is longer, up to 30 days. If the extended window exceeds the item limit, read the
 last --hours. An item `window` names the span skipped by the cap or fallback and leaves room for 499 run
 items. The read fails if the --hours window alone holds over 500 runs or the listing is incomplete.
+The REST query uses an open-ended `created` date-time range (`YYYY-MM-DDTHH:MM:SSZ..*`).
 """
 import argparse
 import datetime
@@ -43,7 +44,7 @@ def gh_get(path):
 
 
 def read_runs(repo, start, limit):
-    created = urllib.parse.quote(">=" + start.strftime(FMT), safe="")
+    created = urllib.parse.quote(start.strftime(FMT) + "..*", safe="")
     runs, total, page = [], None, 1
     while True:
         body = gh_get("repos/%s/actions/runs?created=%s&per_page=%d&page=%d" % (repo, created, PER_PAGE, page))

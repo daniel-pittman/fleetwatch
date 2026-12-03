@@ -25,7 +25,7 @@ Details that differ from `gh pr list`:
 - `gh_ci_runs.py` fails when it reads fewer runs than the listing's `total_count` or when the `--hours` window
   holds more than 500 runs. It reads the last `--hours` when there is no `FLEETWATCH_SINCE` or the extended
   window exceeds the item limit. The `window` item names the span skipped by the 30-day cap or the fallback
-  and leaves room for at most 499 run items.
+  and leaves room for at most 499 run items. The REST `created` filter uses `YYYY-MM-DDTHH:MM:SSZ..*`.
 - `gh_outside_issues.py` fails when more than 500 open entries (issues and pull requests together) exist.
 
 Each output line is `{"id", "key", "summary"}`, built with `json.dumps`. A summary states the item's current state

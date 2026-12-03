@@ -184,8 +184,20 @@ class GhCiRuns(Base):
     def queried_start(self):
         endpoint = self.calls()[-1].split()[-1]
         created = urllib.parse.parse_qs(urllib.parse.urlsplit(endpoint).query)["created"][0]
-        self.assertTrue(created.startswith(">="), created)
-        return datetime.datetime.strptime(created[2:], FMT).replace(tzinfo=datetime.timezone.utc)
+        self.assertTrue(created.endswith("..*"), created)
+        return datetime.datetime.strptime(created.removesuffix("..*"), FMT).replace(tzinfo=datetime.timezone.utc)
+
+    def test_fake_rejects_unsupported_created_queries(self):
+        with open(self.fixture, "w") as fh:
+            json.dump({self.path: {"total_count": 0, "workflow_runs": []}}, fh)
+        env = {"FAKE_GH_FIXTURE": self.fixture, "FAKE_GH_LOG": self.log}
+        for created in ("", ">=2026-12-01T00:00:00Z", "2026-12-01..*", "2026-12-01T00:00:00Z.."):
+            with self.subTest(created=created):
+                query = urllib.parse.urlencode({"created": created})
+                p = subprocess.run([sys.executable, FAKE, "api", "--method", "GET", self.path + "?" + query],
+                                   env=env, capture_output=True, text=True, timeout=5)
+                self.assertEqual(p.returncode, 64, p.stdout + p.stderr)
+                self.assertIn("expected created", p.stderr)
 
     def test_since_three_days_ago_includes_failed_run_created_two_and_a_half_days_ago(self):
         now = datetime.datetime.now(datetime.timezone.utc)
