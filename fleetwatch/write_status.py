@@ -10,6 +10,7 @@ import re
 import sys
 import time
 import unicodedata
+from collections import Counter
 from datetime import datetime, timezone
 import uuid
 
@@ -118,16 +119,21 @@ def validate_scope(value):
     return scope
 
 
-UPCOMING_KEYS = ("what", "due", "kind", "yours", "id", "done")
+UPCOMING_KEYS = ("what", "due", "kind", "id", "done")
+DUE_REQUIRED = "every to-do needs a due date (YYYY-MM-DD or an ISO date-time with an offset)"
 # Keys sessions reach for when they mean `due`; naming the fix teaches the session at once
 DUE_SYNONYMS = ("when", "date", "by", "deadline", "due_date", "on")
 
 
 def _check_upcoming_shape(x):
     """Refuse an upcoming item a reader would misread: an unknown key (it would be dropped, so
-    a date under the wrong name is lost) or an unknown kind. The legacy flag must be a boolean."""
+    a date under the wrong name is lost), the removed yours key or an unknown kind."""
     if not isinstance(x, dict):
         return  # parse_upcoming_item names this one
+    if "yours" in x:
+        raise StatusError("bad upcoming item %r: the yours key was removed in 1.5; every upcoming item is "
+                          "shown to you. Keep a session's own task in its notes, not in upcoming."
+                          % shown(x.get("what", "?"), None))
     if x.get("done") is not None and not isinstance(x["done"], bool):
         raise StatusError("bad upcoming item: done must be a boolean")
     if "id" in x:
@@ -140,12 +146,10 @@ def _check_upcoming_shape(x):
     if kind is not None and kind not in data.KINDS:
         raise StatusError("bad upcoming item: kind %r is not one of %s"
                           % (data.clean(str(kind)), ", ".join(sorted(data.KINDS))))
-    if "yours" in x and not isinstance(x["yours"], bool):
-        raise StatusError("bad upcoming item %r (yours is not a boolean)" % shown(x.get("what", "?"), None))
 
 
-def validate(payload, warnings=None):
-    """The cleaned fields from stdin, with optional warnings. Malformed input raises StatusError."""
+def validate(payload):
+    """The cleaned fields of a status payload. Malformed input raises StatusError."""
     if not isinstance(payload, dict):
         raise StatusError("the payload must be a JSON object")
     extra = sorted(set(payload) - set(FIELDS) - set(STAMPED))
@@ -186,7 +190,6 @@ def validate(payload, warnings=None):
             if not isinstance(val, list):
                 raise StatusError("upcoming must be a list")
             items = []
-            warned = set()
             for x in val:
                 _check_upcoming_shape(x)
                 try:
@@ -201,13 +204,6 @@ def validate(payload, warnings=None):
                     clean_item["id"] = x["id"]
                 if x.get("done"):
                     clean_item["done"] = True
-                if warnings is not None and x.get("yours") is False:
-                    identity = x.get("id") or (item["what"], item["kind"], item["due"], item["has_time"])
-                    if identity not in warned:
-                        warned.add(identity)
-                        warnings.append('upcoming item %r says "yours": false; every upcoming item is now '
-                                        "shown to you. Keep a session's own task in its notes, not in upcoming. "
-                                        "The yours key is refused from the next release." % item["what"])
                 items.append(clean_item)
             out[key] = items
         elif key == "watches":
@@ -399,26 +395,28 @@ def ensure_ids(doc):
 
 
 def item_label(item):
-    return data.clean(item.get("what", "")) if isinstance(item, dict) else ""
+    return data.upcoming_text(item) if isinstance(item, dict) else ""
 
 
 def _matches_selector(item, selector):
     return selector == item.get("id") or selector.casefold() == item_label(item).casefold()
 
 
+def _selector_matches(entries, selector):
+    return [i for i, x in enumerate(entries) if isinstance(x, dict) and _matches_selector(x, selector)]
+
+
 def _named_items(before, selectors, flag):
     named = set()
     for selector in selectors:
-        matches = [(i, x) for i, x in enumerate(before) if isinstance(x, dict) and
-                   _matches_selector(x, selector)]
+        matches = _selector_matches(before, selector)
         if len(matches) != 1:
-            candidates = matches if matches else [(i, x) for i, x in enumerate(before)
-                                                  if isinstance(x, dict)]
+            candidates = [before[i] for i in matches] if matches else [x for x in before if isinstance(x, dict)]
             listing = "; ".join("%s %s" % (x.get("id", "(no id)"), item_label(x))
-                                for _, x in candidates) or "(none)"
+                                for x in candidates) or "(none)"
             raise StatusError("--%s %r matches %d items; candidates: %s" %
                               (flag, selector, len(matches), listing), 2)
-        named.add(matches[0][0])
+        named.add(matches[0])
     return named
 
 
@@ -432,34 +430,107 @@ def _effective_due(value):
 
 
 def _same_idless_text(item, replacement):
-    return not item.get("id") and not replacement.get("id") and item.get("what") == replacement.get("what")
+    return not item.get("id") and not replacement.get("id") and item_label(item) == item_label(replacement)
 
 
-def guard_changes(old, doc, drops, changes):
-    """Refuse silent removal or weakening of any stored upcoming item."""
+def _same_upcoming(old, item):
+    return (old.get("due") == item.get("due") and item_label(old) == item_label(item) and
+            data.upcoming_kind(old) == data.upcoming_kind(item) and
+            bool(old.get("done")) == bool(item.get("done")) and
+            (not old.get("id") or not item.get("id") or old["id"] == item["id"]))
+
+
+def _pair_upcoming(before, after):
+    """Pair stored and replacement indexes by ID, unchanged content, then legacy text."""
+    pairs = {}
+    stored = {i: x for i, x in enumerate(before) if isinstance(x, dict)}
+    remaining = {i: x for i, x in enumerate(after) if isinstance(x, dict)}
+    old_ids = {x["id"] for x in stored.values() if x.get("id")}
+
+    def pair_matches(matches):
+        for old_index, item in stored.items():
+            if old_index in pairs:
+                continue
+            index = next((i for i, x in remaining.items() if matches(item, x)), None)
+            if index is not None:
+                pairs[old_index] = index
+                remaining.pop(index)
+
+    pair_matches(lambda old, item: old.get("id") and old["id"] == item.get("id"))
+    remaining = {i: x for i, x in remaining.items() if x.get("id") not in old_ids}
+    # Reserve exact carries before a same-text item with a different date or kind can take them.
+    pair_matches(_same_upcoming)
+    pair_matches(lambda old, item: not item.get("id") and item_label(old) == item_label(item))
+    pair_matches(lambda old, item: item_label(old).casefold() == item_label(item).casefold())
+    return pairs
+
+
+def _due_warning(before, after, old_index, index):
+    old, item = before[old_index], after[index]
+    label = shown(item["what"], None)
+    ident = old.get("id")
+
+    def selects_item(selector):
+        return (_selector_matches(before, selector) == [old_index] and
+                [i for i in _selector_matches(after, selector) if not after[i].get("done")] == [index])
+
+    if isinstance(ident, str) and ident and ident == item.get("id") and ident == shown(ident, None) and selects_item(ident):
+        selector = ident
+    else:
+        selector = item_label(old)
+        if selector != label or not selects_item(selector):
+            guidance = "its text is ambiguous for --change. Give" if selector == label else "give"
+            return ("upcoming item %r has no due date; %s it a due date in upcoming or finish it "
+                    "with fleetwatch status todo done." % (label, guidance))
+    flag = "--change=" if selector.startswith("-") else "--change "
+    quoted = "'" + selector.replace("'", "'\"'\"'") + "'"
+    return ("upcoming item %r has no due date; give it one (%s%s) or finish it with "
+            "fleetwatch status todo done." % (label, flag, quoted))
+
+
+def _check_due_dates(before, after, pairs, submitted_count):
+    """Require dates in the payload, except for unchanged undated items from the stored file."""
+    warnings = []
+    prior = {index: old_index for old_index, index in pairs.items()}
+    for index, item in enumerate(after[:submitted_count]):
+        if item.get("due") is not None or item.get("done"):
+            continue
+        old_index = prior.get(index)
+        if old_index is None or not _same_upcoming(before[old_index], item):
+            label = shown(item["what"], None)
+            raise StatusError("bad upcoming item %r: %s" % (label, DUE_REQUIRED))
+        warnings.append(_due_warning(before, after, old_index, index))
+    return warnings
+
+
+def _check_reminders(submitted, prior):
+    """Allow only as many copies of each reminder as the stored file already holds."""
+    stored = Counter(_text(x, "remind entry") for x in prior if isinstance(x, str)) if isinstance(prior, list) else {}
+    warnings = []
+    for text in submitted:
+        label = shown(text, None)
+        if not stored.get(text):
+            raise StatusError("bad remind item %r: %s; use upcoming with a due date" % (label, DUE_REQUIRED))
+        stored[text] -= 1
+        warnings.append("remind item %r has no due date; move it to upcoming with a due date." % label)
+    return warnings
+
+
+def guard_changes(old, doc, drops, changes, submitted_count):
+    """Check submitted due dates and protect stored upcoming items from silent loss or weakening."""
     before = old.get("upcoming", []) if isinstance(old, dict) else []
     after = doc.get("upcoming", [])
     if not isinstance(before, list):
-        return []
+        return [], _check_due_dates([], after, {}, submitted_count)
+    pairs = _pair_upcoming(before, after)
+    warnings = _check_due_dates(before, after, pairs, submitted_count)
     removed = []
     named_drops = _named_items(before, drops, "drop")
     named_changes = _named_items(before, changes, "change")
-    old_ids = {x.get("id") for x in before if isinstance(x, dict) and x.get("id")}
-    reserved_after = {i for i, x in enumerate(after) if isinstance(x, dict) and x.get("id") in old_ids}
-    used_after = set()
     for old_index, item in enumerate(before):
         if not isinstance(item, dict):
             continue
-        matches = [(i, x) for i, x in enumerate(after) if i not in used_after and isinstance(x, dict) and
-                   item.get("id") and x.get("id") == item["id"]]
-        if not matches:
-            matches = [(i, x) for i, x in enumerate(after) if i not in used_after and i not in reserved_after and
-                       isinstance(x, dict) and
-                       item_label(x).casefold() == item_label(item).casefold()]
-        replacement = None
-        if matches:
-            index, replacement = next((m for m in matches if _same_idless_text(item, m[1])), matches[0])
-            used_after.add(index)
+        replacement = after[pairs[old_index]] if old_index in pairs else None
         named_drop = old_index in named_drops
         named_change = old_index in named_changes
         done = bool(replacement and replacement.get("done"))
@@ -480,9 +551,9 @@ def guard_changes(old, doc, drops, changes):
         weakened = False
         if replacement and not done:
             same_id = item.get("id") and replacement.get("id") == item["id"]
-            changed_text = same_id and item.get("what") != replacement.get("what")
+            changed_text = same_id and item_label(item) != item_label(replacement)
             changed_kind = ((same_id or _same_idless_text(item, replacement))
-                            and item.get("kind", "milestone") != replacement.get("kind", "milestone"))
+                            and data.upcoming_kind(item) != data.upcoming_kind(replacement))
             later_due = due is not None and (replacement_due is None or replacement_due > due)
             weakened = changed_text or changed_kind or later_due
         if not done and ((replacement is None and not named_drop) or (weakened and not named_change)):
@@ -490,26 +561,34 @@ def guard_changes(old, doc, drops, changes):
             raise StatusError("refusing to %s protected item %r; use --%s %r or fleetwatch status todo %s"
                               % (action, item_label(item), action, item.get("id") or item_label(item),
                                  "done" if action == "drop" else "remove"), 2)
-    return removed
+    return removed, warnings
 
 
 def carry_ids(old, doc):
     """A full write keeps IDs when the caller supplies the same item without its ID."""
-    for field, text_key in (("upcoming", "what"), ("questions", "q")):
-        prior = old.get(field, []) if isinstance(old, dict) else []
-        for index, entry in enumerate(doc.get(field, [])):
-            if field == "questions" and isinstance(entry, str):
-                same = [x for x in prior if isinstance(x, dict) and x.get("q") == entry and x.get("id")]
-                if len(same) == 1:
-                    doc[field][index] = {"q": entry, "id": same[0]["id"]}
-                continue
-            if not isinstance(entry, dict) or entry.get("id"):
-                continue
-            text = entry.get(text_key)
-            same = [x for x in prior if isinstance(x, dict) and x.get(text_key) == text and x.get("id")]
-            if len(same) == 1:
-                entry["id"] = same[0]["id"]
-    return doc
+    if not isinstance(old, dict):
+        return
+    upcoming, questions = doc.get("upcoming", []), doc.get("questions", [])
+    used = {x["id"] for entries in (upcoming, questions) for x in entries if isinstance(x, dict) and x.get("id")}
+    prior = old.get("upcoming", [])
+    if isinstance(prior, list):
+        for old_index, index in _pair_upcoming(prior, upcoming).items():
+            stored, entry = prior[old_index], upcoming[index]
+            ident = stored.get("id")
+            if ident and ident not in used and not entry.get("id") and item_label(stored) == item_label(entry):
+                entry["id"] = ident
+                used.add(ident)
+
+    prior = old.get("questions", [])
+    for index, entry in enumerate(questions):
+        text = entry.get("q") if isinstance(entry, dict) else entry
+        if isinstance(entry, dict) and entry.get("id"):
+            continue
+        same = [x for x in prior if isinstance(x, dict) and x.get("q") == text and x.get("id")]
+        if len(same) == 1 and same[0]["id"] not in used:
+            ident = same[0]["id"]
+            questions[index] = {**(entry if isinstance(entry, dict) else {"q": text}), "id": ident}
+            used.add(ident)
 
 
 def _holds(entries, entry):
@@ -628,13 +707,7 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
             payload = json.loads(raw)
         except ValueError as exc:
             raise StatusError("stdin is not valid JSON (%s)" % data.clean(exc)[:60]) from None
-        warnings = []
-        doc = build_document(validate(payload, warnings), name, sid, now)
-        for warning in warnings:
-            print("fleetwatch write-status: warning: " + warning, file=err)
-        if "cadence_min" in payload and "working_on" not in payload:
-            print("fleetwatch write-status: note: a looping session should write working_on every firing",
-                  file=err)
+        doc = build_document(validate(payload), name, sid, now)
         with locked(paths["status"]):
             taken, aside = [], []
             old = current(paths["status"], name, sid, paths["sessions"], taken, aside)
@@ -644,7 +717,6 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
                 doc["unnamed"] = True
             else:
                 doc.pop("unnamed", None)
-            carry_ids(old, doc)
             # A rename onto a stopped session's name carries that session's open items: they are
             # already in `old` (current() merged them), and go into this write whatever its payload
             # holds, since the caller has never seen them. A watch the payload omits is still noted.
@@ -655,14 +727,22 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
             dropped = max(0, dropped_watches(old, doc) - len(carried.get("watches", [])))
             for field, entries in carried.items():
                 doc[field] = list(doc.get(field, [])) + [x for x in entries if not _holds(doc.get(field, []), x)]
+            carry_ids(old, doc)
             removed_q = removed_questions(old, doc)
-            removed = guard_changes(old, doc, args.drop, args.change)
+            removed, warnings = guard_changes(old, doc, args.drop, args.change, len(payload.get("upcoming", [])))
+            if "remind" in payload:
+                warnings.extend(_check_reminders(doc["remind"], old.get("remind") if isinstance(old, dict) else None))
             doc["upcoming"] = [x for x in doc.get("upcoming", []) if not x.get("done")] if "upcoming" in doc else doc.get("upcoming", [])
             if "upcoming" not in payload and not taken and not carried.get("upcoming"):
                 doc.pop("upcoming", None)
             dropped_scope = "scope" not in doc and isinstance(old, dict) and bool(old.get("scope"))
             if not doc.get("scope"):
                 doc.pop("scope", None)
+            if "cadence_min" in payload and "working_on" not in payload:
+                print("fleetwatch write-status: note: a looping session should write working_on every firing",
+                      file=err)
+            for warning in warnings:
+                print("fleetwatch write-status: warning: " + warning, file=err)
             if args.dry_run:
                 print(_document_json(doc), file=out)
                 return 0

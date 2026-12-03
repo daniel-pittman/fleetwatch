@@ -23,7 +23,7 @@ def to_json(sections, stale, now, window_s, warnings, horizon_days=DEFAULT_HORIZ
         return out
     view = build_view(sections, now, horizon_days, stale)
     upcoming = [{"what": r["what"], "due": r["due"].isoformat() if r["due"] else None,
-                 "has_time": r["has_time"], "kind": r["kind"], "yours": True,
+                 "has_time": r["has_time"], "kind": r["kind"],
                  "sessions": [clean(n) for n in r["sessions"]], "bucket": r["bucket"],
                  "overdue": r["red"]} for r in timeline_rows(view["timeline"])]
     return {
