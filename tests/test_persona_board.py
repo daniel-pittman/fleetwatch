@@ -24,7 +24,8 @@ class PersonaBoardTests(unittest.TestCase):
         paths = self.world.paths
         self.config = root / "config" / "persona"
         self.state = root / "state" / "fleetwatch" / "persona"
-        self.config.mkdir(parents=True)
+        self.config.parent.mkdir(mode=0o700)
+        self.config.mkdir(mode=0o700)
         self.enterContext(mock.patch.dict(os.environ, {
             "HOME": str(root), "FLEETWATCH_CONFIG_DIR": str(self.config.parent),
             "XDG_STATE_HOME": str(root / "state"), "XDG_DATA_HOME": str(root / "data"),
@@ -37,9 +38,11 @@ class PersonaBoardTests(unittest.TestCase):
         self.marker = root / "marker"
         for name, ids in {"support": ("prs", "issues"), "reviews": ("prs", "issues", "notes"),
                           "release": ("notes",)}.items():
-            (self.config / (name + ".toml")).write_text("".join(
+            path = self.config / (name + ".toml")
+            path.write_text("".join(
                 f'[[module]]\nid = "{module}"\npath = {json.dumps(str(self.script))}\n'
                 f'args = [{json.dumps(str(self.marker))}]\n' for module in ids))
+            path.chmod(0o600)
         self.session("Billing Bot", "billing", "SUPPORT")
         self.session("Review Bot", "review", "reviews")
         self.session("Release Bot", "release", "release", cadence_min=10)

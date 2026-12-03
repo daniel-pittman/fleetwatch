@@ -209,7 +209,9 @@ class PersonaTests(unittest.TestCase):
         self.assertFalse(health["bad_record"])
 
     def test_board_health_is_read_only_and_reports_config_problems(self):
-        (self.config / "persona" / "broken.toml").write_text("[[module")
+        broken = self.config / "persona" / "broken.toml"
+        broken.write_text("[[module")
+        broken.chmod(0o600)
         with (patch.object(subprocess, "Popen", side_effect=AssertionError("spawned a process")) as spawn,
               patch.object(persona, "run_module", side_effect=AssertionError("ran a module")) as run,
               patch.object(persona, "build_env", side_effect=AssertionError("built a module environment")) as env):
@@ -218,7 +220,7 @@ class PersonaTests(unittest.TestCase):
             self.assertEqual({"modules": 1, "problem": None, "checked": None, "source": None,
                               "failed": [], "bad_record": False}, health["daily"])
             self.assertIsNone(health["broken"]["modules"])
-            self.assertTrue(health["broken"]["problem"])
+            self.assertIn("Expected ']]'", health["broken"]["problem"])
             self.module.chmod(0o600)
             refused = persona.board_health(0)["daily"]
             self.assertEqual(1, refused["modules"])
