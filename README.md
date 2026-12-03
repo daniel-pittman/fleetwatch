@@ -657,6 +657,8 @@ fleetwatch persona commit daily            # 0 committed, 2 failure
 
 If a firing stops before `commit`, the next `check` reports the same changes. `commit daily prs` accepts only the named module. `fleetwatch persona show` lists personas; `show daily` audits paths and trust without running modules.
 
+Every module's trust is checked before any module runs, so a check never half-runs: one module whose path is missing or fails a trust rule stops the whole check with `FAIL trust <id> (<reason>)` and exit 2, and no other module reports until it is fixed. Run `fleetwatch persona show NAME` after any change to a module's path or permissions. A module that runs and fails (`FAIL <id> (exit 1: ...)`) does not stop the others; a failure that clears on the next check, such as a tool that timed out under load, is a one-off.
+
 ```text
 NEW prs pr-17 PR #17 by alex: review requested
 CHANGED prs pr-17 PR #17 by alex: approved (was: PR #17 by alex: review requested)
