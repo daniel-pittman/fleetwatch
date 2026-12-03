@@ -841,7 +841,7 @@ class ComingUpScreenTests(unittest.TestCase):
         self.assertEqual(got["Add ticket to trust our mail"]["bucket"], "no_date")
         self.assertEqual(got["Add ticket to trust our mail"]["sessions"], ["Alpha"])
         self.assertEqual(got["Past milestone"]["bucket"], "overdue")
-        self.assertTrue(all(row["yours"] is True for row in got.values()))
+        self.assertTrue(all("yours" not in row for row in got.values()))
         json.dumps(data)
 
     def test_malformed_item_warns_without_crashing(self):

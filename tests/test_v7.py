@@ -182,7 +182,7 @@ class WriteStatus(Tree):
     def test_upcoming_and_questions_round_trip(self):
         self.reg("My Session", "sid-9", pid=300)
         payload = {"cadence_min": 15, "questions": [{"q": "ok?", "since": standin.iso(-60)}],
-                   "upcoming": [{"what": "File form", "due": "2026-10-20", "kind": "deadline", "yours": True}],
+                   "upcoming": [{"what": "File form", "due": "2026-10-20", "kind": "deadline"}],
                    "remind": ["x"]}
         self.assertEqual(self.run_ws([], json.dumps(payload))[0], 0)
         doc = read(os.path.join(self.paths["status"], "my-session.json"))

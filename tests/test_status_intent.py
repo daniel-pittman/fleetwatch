@@ -187,7 +187,7 @@ class StatusIntent(Tree):
                     code, _, err = self.command("working-on", "Reviewing docs")
                 else:
                     code, _, err = self.write_status({"working_on": "Reviewing docs", "questions": ["Which form?"],
-                        "upcoming": [{"what": "Send form", "due": "2026-12-10", "kind": "todo", "yours": True}]})
+                        "upcoming": [{"what": "Send form", "due": "2026-12-10", "kind": "todo"}]})
                 self.assertEqual(code, 0, err)
                 self.assertFalse(os.path.exists(automatic))
                 with open(renamed) as fh:
@@ -254,7 +254,7 @@ class StatusIntent(Tree):
         self.assertEqual(self.doc()["working_on"], "Waiting")
 
     def test_legacy_items_gain_ids_without_changing_reader_text(self):
-        self.write_status({"upcoming": [{"what": "Legacy", "due": "2026-12-10", "yours": True}],
+        self.write_status({"upcoming": [{"what": "Legacy", "due": "2026-12-10"}],
                            "questions": ["Old question"]})
         code, out, _ = self.command("show")
         self.assertEqual(code, 0)
@@ -268,7 +268,7 @@ class StatusIntent(Tree):
         self.assertIn("id", doc["questions"][0])
 
     def test_legacy_items_show_the_same_id_on_every_call(self):
-        self.write_status({"upcoming": [{"what": "Legacy", "due": "2026-12-10", "yours": True}],
+        self.write_status({"upcoming": [{"what": "Legacy", "due": "2026-12-10"}],
                            "questions": ["Old question", "Old question"]})
         first = self.command("show")[1]
         self.assertEqual(self.command("show")[1], first)
@@ -290,18 +290,16 @@ class StatusIntent(Tree):
     def test_write_status_guard_and_explicit_change(self):
         due = (datetime.now().astimezone().date() + timedelta(days=3)).isoformat()
         later = (datetime.now().astimezone().date() + timedelta(days=10)).isoformat()
-        self.write_status({"upcoming": [{"what": "Send form", "due": due, "yours": True}]})
+        self.write_status({"upcoming": [{"what": "Send form", "due": due}]})
         before = self.raw()
         code, _, err = self.write_status({"working_on": "x"})
         self.assertEqual(code, 2)
         self.assertIn("Send form", err)
         self.assertEqual(self.raw(), before)
-        code, _, _ = self.write_status({"upcoming": [{"what": "Send form", "due": later,
-                                                       "yours": True}]})
+        code, _, _ = self.write_status({"upcoming": [{"what": "Send form", "due": later}]})
         self.assertEqual(code, 2)
         self.assertEqual(self.raw(), before)
-        code, _, _ = self.write_status({"upcoming": [{"what": "Send form", "due": later,
-                                                       "yours": True}]}, "--change", "Send form")
+        code, _, _ = self.write_status({"upcoming": [{"what": "Send form", "due": later}]}, "--change", "Send form")
         self.assertEqual(code, 0)
         code, _, err = self.write_status({"session": "untrusted", "sessionId": "wrong", "updated": "old",
                                           "upcoming": []}, "--drop", "Send form")
@@ -362,31 +360,11 @@ class StatusIntent(Tree):
         self.assertEqual(self.doc()["upcoming"][0]["id"], item["id"])
 
     def test_done_marker_completes_an_item(self):
-        item = {"what": "Send the form", "yours": False}
+        item = {"what": "Send the form", "due": "2026-12-10"}
         self.assertEqual(self.write_status({"upcoming": [item]})[0], 0)
         code, _, err = self.write_status({"upcoming": [dict(item, done=True)]})
         self.assertEqual(code, 0, err)
         self.assertEqual(self.doc()["upcoming"], [])
-
-    def test_legacy_false_warns_once_per_item_per_write_and_true_is_silent(self):
-        one = {"what": "Rotate the staging key", "due": "2026-12-10", "yours": False}
-        later = dict(one, due="2026-12-11")
-        two = {"what": "Send the form", "due": "2026-12-10", "yours": False}
-        three = {"what": "Review the draft", "due": "2026-12-10", "yours": True}
-        warning = ('fleetwatch write-status: warning: upcoming item %r says "yours": false; '
-                   "every upcoming item is now shown to you. Keep a session's own task in its notes, "
-                   "not in upcoming. The yours key is refused from the next release.")
-        for _ in range(2):
-            code, _, err = self.write_status({"upcoming": [one, one, later, two, three]})
-            self.assertEqual(code, 0, err)
-            warnings = [line for line in err.splitlines() if "warning:" in line]
-            self.assertEqual(warnings, [warning % one["what"], warning % later["what"], warning % two["what"]])
-
-    def test_full_write_strips_the_legacy_key(self):
-        item = {"what": "Send the form", "due": "2026-12-10", "yours": True}
-        code, _, err = self.write_status({"upcoming": [item]})
-        self.assertEqual(code, 0, err)
-        self.assertNotIn("yours", self.doc()["upcoming"][0])
 
     def test_status_edit_strips_legacy_keys(self):
         items = [{"what": "Send the form", "yours": value} for value in (True, False, "yes")]
@@ -400,7 +378,7 @@ class StatusIntent(Tree):
 
     def test_duplicate_items_cannot_be_silently_collapsed_or_named_ambiguously(self):
         due = (datetime.now().astimezone().date() + timedelta(days=2)).isoformat()
-        item = {"what": "Repeated", "due": due, "yours": True}
+        item = {"what": "Repeated", "due": due}
         self.write_status({"upcoming": [item, item]})
         before = self.raw()
         code, _, err = self.write_status({"upcoming": [item]})
@@ -426,7 +404,7 @@ class StatusIntent(Tree):
 
     def test_clear_takes_over_stopped_session_and_keeps_items(self):
         self.write_status({"persona": "Robin", "working_on": "old", "questions": ["Keep?"],
-                           "upcoming": [{"what": "Keep task", "due": "2026-12-10", "yours": True}],
+                           "upcoming": [{"what": "Keep task", "due": "2026-12-10"}],
                            "remind": ["Keep note"]})
         self.command("working-on", "old")  # assign stable IDs to both items
         previous = self.doc()
@@ -496,7 +474,7 @@ class StatusIntent(Tree):
         mine, bar, stopped = self.rename_onto_stopped_name()
         code, out, err = self.write_status({"working_on": "renamed", "questions": ["Keep?"],
                                             "upcoming": [{"what": "Keep task", "due": "2026-12-10",
-                                                          "kind": "todo", "yours": True}]})
+                                                          "kind": "todo"}]})
         self.assertEqual(code, 0, err)
         self.assert_kept_own_file(mine, bar, stopped, out, err)
 
@@ -514,7 +492,7 @@ class StatusIntent(Tree):
         mine, bar, stopped = self.rename_onto_stopped_name()
         code, out, err = self.write_status({"working_on": "renamed", "questions": ["Keep?"],
                                             "upcoming": [{"what": "Keep task", "due": "2026-12-10",
-                                                          "kind": "todo", "yours": True}]}, "--dry-run")
+                                                          "kind": "todo"}]}, "--dry-run")
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(out)["questions"], mine["questions"] + [{"q": "Theirs?", "id": "0badf00d"}])
         with open(bar, "rb") as fh:
@@ -539,7 +517,7 @@ class StatusIntent(Tree):
         self.target = os.path.join(self.paths["status"], "beta.json")
         code, _, err = self.write_status({
             "working_on": "beta work", "questions": [{"q": "Mine?", "id": "aaaa0002"}],
-            "upcoming": [{"id": "aaaa0001", "what": "My task", "due": "2026-12-10", "kind": "todo", "yours": True}],
+            "upcoming": [{"id": "aaaa0001", "what": "My task", "due": "2026-12-10", "kind": "todo"}],
             "watches": [{"kind": "pr_checks_failed", "repo": "Example-Org/Mine"}]})
         self.assertEqual(code, 0, err)
         alpha = os.path.join(self.paths["status"], "alpha.json")
@@ -580,7 +558,7 @@ class StatusIntent(Tree):
         alpha, stopped = self.rename_beta_onto_stopped_alpha()
         code, out, err = self.write_status({"working_on": "renamed", "questions": [{"q": "Mine?", "id": "aaaa0002"}],
                                             "upcoming": [{"id": "aaaa0001", "what": "My task", "due": "2026-12-10",
-                                                          "kind": "todo", "yours": True}],
+                                                          "kind": "todo"}],
                                             "watches": [{"kind": "pr_checks_failed", "repo": "Example-Org/Mine"}]})
         self.assertEqual(code, 0, err)
         self.assert_carried(alpha, stopped, out)
@@ -621,8 +599,7 @@ class StatusIntent(Tree):
                 else:
                     code, out, err = self.write_status({
                         "working_on": "renamed", "questions": [{"q": "Mine?", "id": "aaaa0002"}],
-                        "upcoming": [{"id": "aaaa0001", "what": "My task", "due": "2026-12-10", "kind": "todo",
-                                      "yours": True}]})
+                        "upcoming": [{"id": "aaaa0001", "what": "My task", "due": "2026-12-10", "kind": "todo"}]})
                 self.assertEqual(code, 0, err)
                 for bad in ("\x1b", "\x07", "\u2028", "\u2029", "\u202e"):
                     self.assertNotIn(bad, out)
@@ -696,19 +673,8 @@ class StatusIntent(Tree):
         self.assertIn("removed question %s: Which form?" % ident, err)
         self.assertEqual(self.doc()["questions"], [])
 
-    def test_removing_due_from_protected_item_needs_change(self):
-        due = (datetime.now().astimezone().date() + timedelta(days=3)).isoformat()
-        self.write_status({"upcoming": [{"what": "Near event", "due": due, "yours": False}]})
-        before = self.raw()
-        replacement = {"upcoming": [{"what": "Near event", "yours": False}]}
-        code, _, err = self.write_status(replacement)
-        self.assertEqual(code, 2, err)
-        self.assertIn("--change", err)
-        self.assertEqual(self.raw(), before)
-        self.assertEqual(self.write_status(replacement, "--change", "Near event")[0], 0)
-
     def test_invalid_due_names_item_for_stored_and_new_values(self):
-        self.write_status({"upcoming": [{"what": "Real task", "due": "2026-12-10", "yours": True}]})
+        self.write_status({"upcoming": [{"what": "Real task", "due": "2026-12-10"}]})
         doc = self.doc()
         doc["upcoming"][0]["due"] = "bad-date"
         with open(self.target, "w") as fh:
@@ -720,7 +686,7 @@ class StatusIntent(Tree):
         doc["upcoming"][0]["due"] = "2026-12-10"
         with open(self.target, "w") as fh:
             json.dump(doc, fh)
-        code, _, err = self.write_status({"upcoming": [{"what": "Real task", "due": "bad-date", "yours": True}]})
+        code, _, err = self.write_status({"upcoming": [{"what": "Real task", "due": "bad-date"}]})
         self.assertEqual(code, 1, err)
         self.assertIn("Real task", err)
 
@@ -746,7 +712,7 @@ class StatusIntent(Tree):
             self.assertEqual(self.doc()["upcoming"], [other])
 
     def test_text_and_kind_edits_under_same_id_need_change(self):
-        item = {"what": "Original", "kind": "todo", "id": "aaaa0001"}
+        item = {"what": "Original", "kind": "todo", "id": "aaaa0001", "due": "2026-12-10"}
         with open(self.target, "w") as fh:
             json.dump({"sessionId": "sid-9", "upcoming": [dict(item, yours=False)]}, fh)
         before = self.raw()
@@ -762,7 +728,7 @@ class StatusIntent(Tree):
     def test_kind_edits_on_items_without_ids_need_change(self):
         for kind in ("deadline", "milestone"):
             with self.subTest(kind=kind):
-                item = {"what": "Send form", "kind": kind}
+                item = {"what": "Send form", "kind": kind, "due": "2026-12-10"}
                 old = {"upcoming": [item]}
                 code, _, err = self.write_status(old)
                 self.assertEqual(code, 0, err)
@@ -850,6 +816,23 @@ class StatusIntent(Tree):
 
 class StatusDocs(unittest.TestCase):
     readme = Path(__file__).resolve().parents[1] / "README.md"
+
+    def test_15_upgrade_documents_refusals_and_recovery(self):
+        prose = self.readme.read_text().split("### `fleetwatch status` for single changes", 1)[1]
+        prose = prose.split("\n## ", 1)[0]
+        self.assertIn("Upgrading to 1.5", prose)
+        for snippet in (
+            "bad upcoming item 'Rotate the staging key': the yours key was removed in 1.5; every upcoming item "
+            "is shown to you. Keep a session's own task in its notes, not in upcoming.",
+            "bad upcoming item 'Pick a venue': every to-do needs a due date "
+            "(YYYY-MM-DD or an ISO date-time with an offset)",
+            "`--change ID-OR-TEXT`",
+            "`fleetwatch status todo done ID-OR-TEXT`",
+            "`fleetwatch --json`",
+        ):
+            with self.subTest(snippet=snippet):
+                self.assertIn(snippet, prose)
+        self.assertNotIn("accepted and ignored in 1.4", prose)
 
     def test_setup_leads_with_status_and_uses_full_writes_for_loops(self):
         instructions = self.readme.read_text().split("```markdown\n   ## fleetwatch: report your status", 1)[1]
