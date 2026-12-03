@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Workflow runs of OWNER/REPO, read through `gh api` (REST) only.
 
-Item `run-<id>`; key `status:conclusion`. Read from FLEETWATCH_SINCE minus 3 hours, or the last --hours
-(default 24), whichever is longer, up to 30 days. If the extended window exceeds the item limit, read the
-last --hours. An item `window` names the span skipped by the cap or fallback and leaves room for 499 run
-items. The read fails if the --hours window alone holds over 500 runs or the listing is incomplete.
+Item `run-<id>`; key `status:conclusion`. Extend --hours (default 24) to FLEETWATCH_SINCE minus 3 hours,
+up to 30 days. Use --hours if since is missing, invalid or out of range, or the extended window exceeds
+the item limit. A `window` item names the span skipped by the cap or fallback and leaves room for up to
+499 run items. Fail if the --hours window holds over 500 runs or the listing is incomplete.
 The REST query uses an open-ended `created` date-time range (`YYYY-MM-DDTHH:MM:SSZ..*`).
 """
 import argparse
@@ -78,10 +78,10 @@ def main(argv):
     cap = now - datetime.timedelta(days=30)
     since = os.environ.get("FLEETWATCH_SINCE", "")
     try:
-        since_dt = datetime.datetime.strptime(since, FMT).replace(tzinfo=datetime.timezone.utc)
-    except ValueError:
-        since_dt = None
-    lookback = min(hours_start, since_dt - datetime.timedelta(hours=3)) if since_dt else hours_start
+        since_start = datetime.datetime.strptime(since, FMT).replace(tzinfo=datetime.timezone.utc) - datetime.timedelta(hours=3)
+    except (ValueError, OverflowError):
+        since_start = hours_start
+    lookback = min(hours_start, since_start)
     start = max(lookback, cap)
     unread_start = lookback if lookback < cap else None
     runs = None

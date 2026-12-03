@@ -154,6 +154,27 @@ class PersonaTests(unittest.TestCase):
         self.assertLessEqual(len(output), 501)
         self.assertEqual(len(output.split("(was: ", 1)[1].removesuffix(")\n")), 300)
 
+    def test_changed_previous_summary_closes_at_output_limit(self):
+        for module, item in (("one", "item"), ("m" * 64, "i" * 120)):
+            with self.subTest(module=module, item=item):
+                config = self.write_config()
+                config.write_text(config.read_text().replace('id = "one"', f'id = "{module}"'))
+                self.set_case(lines=[{"id": item, "key": "a", "summary": "x" * 300}])
+                self.assertEqual(self.call("check", "daily")[0], 10)
+                self.assertEqual(self.call("commit", "daily")[0], 0)
+                self.set_case(lines=[{"id": item, "key": "b", "summary": "y" * 300}])
+                code, output, _ = self.call("check", "daily")
+                self.assertEqual(code, 10, output)
+                self.assertEqual(len(output.rstrip("\n")), 500)
+                self.assertRegex(output, rf"^CHANGED {module} {item} y{{297,300}} \(was: x+\)\n$")
+
+    def test_changed_omits_previous_summary_that_cleans_to_empty(self):
+        self.set_case(lines=[{"id": "item", "key": "a", "summary": "\n\t\u2028\x1b"}])
+        self.assertEqual(self.call("check", "daily")[0], 10)
+        self.assertEqual(self.call("commit", "daily")[0], 0)
+        self.set_case(lines=[{"id": "item", "key": "b", "summary": "new state"}])
+        self.assertEqual(self.call("check", "daily")[:2], (10, "CHANGED one item new state\n"))
+
     def test_config_rejections(self):
         for top, extra, path in [
             ("surprise = true", "", None), ("", "surprise = true", None),

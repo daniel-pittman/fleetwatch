@@ -26,6 +26,7 @@ ITEM = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/#@+=-]{0,119}\Z")
 ENV_NAME = re.compile(r"[A-Z_][A-Z0-9_]{0,63}\Z")
 DIGEST = re.compile(r"[0-9a-f]{16}\Z")
 STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\Z")
+LINE_LIMIT = 500
 DEFAULT_PATH = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
 REFUSED = {"PATH", "HOME", "USER", "LOGNAME", "SHELL", "IFS", "ENV", "BASH_ENV", "CDPATH"}
 PROCESSES = set()
@@ -45,7 +46,7 @@ def clean(value):
 
 
 def emit(out, verb, module, *fields):
-    print(" ".join([verb, clean(module)] + [clean(x) for x in fields])[:500].rstrip(), file=out)
+    print(" ".join([verb, clean(module)] + [clean(x) for x in fields])[:LINE_LIMIT].rstrip(), file=out)
 
 
 def fail(out, kind, message, limit=None):
@@ -457,9 +458,13 @@ def cmd_check(cfg, out):
                     changes.append(("NEW", ident, item, summary))
                 elif old[item] != digest:
                     prior = old_summaries.get(item)
-                    previous = prior["summary"] if prior is not None and prior["key"] == old[item] else None
-                    detail = summary + (" (was: " + clean(previous)[:300] + ")" if previous is not None else "")
-                    changes.append(("CHANGED", ident, item, detail))
+                    previous = clean(prior["summary"])[:300] if prior is not None and prior["key"] == old[item] else ""
+                    if previous:
+                        room = LINE_LIMIT - len(f"CHANGED {ident} {item} ") - len(" (was: )")
+                        summary = summary[:room - 1].rstrip()
+                        previous = previous[:room - len(summary)].rstrip()
+                        summary += f" (was: {previous})"
+                    changes.append(("CHANGED", ident, item, summary))
             if mod["report_gone"]:
                 for item in sorted(old.keys() - fresh.keys()):
                     changes.append(("GONE", ident, item))

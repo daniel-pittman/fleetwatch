@@ -222,6 +222,12 @@ class GhCiRuns(Base):
         self.items(self.read(routes, ["--hours", "12"], since=""))
         self.assertAlmostEqual((now - self.queried_start()).total_seconds(), 12 * 3600, delta=3)
 
+    def test_since_that_underflows_uses_hours_window(self):
+        now = datetime.datetime.now(datetime.timezone.utc)
+        routes = {self.path: {"total_count": 0, "workflow_runs": []}}
+        self.assertEqual(self.items(self.read(routes, ["--hours", "12"], since="0001-01-01T02:59:59Z")), {})
+        self.assertAlmostEqual((now - self.queried_start()).total_seconds(), 12 * 3600, delta=3)
+
     def test_sixty_day_gap_reports_unread_window(self):
         now = datetime.datetime.now(datetime.timezone.utc)
         since = (now - datetime.timedelta(days=60)).strftime(FMT)

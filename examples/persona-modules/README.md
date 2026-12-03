@@ -23,9 +23,9 @@ Details that differ from `gh pr list`:
   `PENDING`, or one GitHub adds later) is no decision. The comment count is the pull request's own `comments`
   field; a missing or non-integer count is a failed read, and so is more than 300 open pull requests.
 - `gh_ci_runs.py` fails when it reads fewer runs than the listing's `total_count` or when the `--hours` window
-  holds more than 500 runs. It reads the last `--hours` when there is no `FLEETWATCH_SINCE` or the extended
-  window exceeds the item limit. The `window` item names the span skipped by the 30-day cap or the fallback
-  and leaves room for at most 499 run items. The REST `created` filter uses `YYYY-MM-DDTHH:MM:SSZ..*`.
+  holds more than 500 runs. It reads the last `--hours` when `FLEETWATCH_SINCE` is missing, invalid, or out of
+  range, or when the extended window exceeds the item limit. The `window` item names the span skipped by the
+  30-day cap or the fallback and leaves room for at most 499 run items. REST uses `created=YYYY-MM-DDTHH:MM:SSZ..*`.
 - `gh_outside_issues.py` fails when more than 500 open entries (issues and pull requests together) exist.
 
 Each output line is `{"id", "key", "summary"}`, built with `json.dumps`. A summary states the item's current state
