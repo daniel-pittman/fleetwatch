@@ -12,6 +12,7 @@ from .data import (ITEM_MARKER, LOCAL_TZ, address, ago, build_view, clean, date_
 from .index_health import problem_rows
 from .providers import format_counts
 from .resume import home_folder, left_off, short_folder, tags
+from .write_status import shown
 
 RED = "bold red"
 DIM = "dim"
@@ -570,6 +571,49 @@ def session_state(x):
     return "idle" if x["r"]["live"] else "idle (exited)", ""
 
 
+def session_persona(r, health, now):
+    """Match the raw status label to a config and find any missed check cadence."""
+    status = r["status"] or {}
+    name = status.get("persona")
+    if not isinstance(name, str) or not name:
+        return None
+    if name not in health:
+        folded = name.casefold()
+        matches = [stem for stem in health if stem.casefold() == folded]
+        if len(matches) != 1:
+            return None
+        name = matches[0]
+    check = health[name]
+    cadence, checked = status.get("cadence_min"), check["checked"]
+    late = (r["live"] and type(cadence) in (int, float) and cadence > 0 and checked is not None
+            and now - checked > 3 * cadence * 60)
+    return dict(check, name=name, late_cadence=cadence if late else None)
+
+
+def _persona_age(now, checked):
+    age = now - checked
+    if 3600 <= age < 172800:
+        return ("%.1f" % (age / 3600)).removesuffix(".0") + "h"
+    return ago(age)
+
+
+def _persona_head(check, now):
+    name = shown(check["name"], 64)
+    prefix = "\npersona " + name + " · "
+    if check["problem"]:
+        return [(prefix, DIM), ("config refused: " + shown(check["problem"], 60), RED)]
+    if check["modules"] is not None:
+        prefix += plural(check["modules"], "module") + " · "
+    if check["checked"] is None:
+        return [(prefix + "never checked", DIM)]
+    age = _persona_age(now, check["checked"])
+    if check["failed"]:
+        return [(prefix, DIM), ("check failed", RED), (" %s ago" % age, DIM)]
+    if check["late_cadence"] is not None:
+        return [(prefix, DIM), ("checked %s ago, expected every %g min" % (age, check["late_cadence"]), "yellow")]
+    return [(prefix + "checked %s ago" % age, DIM)]
+
+
 def session_node(x, now):
     r = x["r"]
     state, style = session_state(x)
@@ -584,6 +628,9 @@ def session_node(x, now):
         head += [(" · ", DIM), (plural(len(kids), "helper"), "")]
     if x["updated"] is not None:
         head += [(" · ", DIM), ("updated %s" % ago(now - x["updated"]), DIM)]
+    check = x.get("persona_health")
+    if check:
+        head += _persona_head(check, now)
     body = []
     if x["working_on"]:
         body.append((Text("  "), Text(x["working_on"])))
@@ -598,7 +645,7 @@ def session_node(x, now):
                              sid=r.get("sessionId"), helper=cname, helper_sid=c.get("sessionId"),
                              tell=(address(c),), hang=2))
     return Node(node_key("ses", ident(r)), _row_text(head), body, children, session=x["name"],
-                sid=r.get("sessionId"), tell=(address(r),))
+                sid=r.get("sessionId"), tell=(address(r),), hang=2 if check else 0)
 
 
 def _session_key(sort):
@@ -841,13 +888,36 @@ def watch_group(rows, now, held=()):
     return Node("needs-watch", head, children=kids, start_open=True, section=True)
 
 
+def persona_group(rows, now):
+    """The Needs you section for failed or late persona checks on live sessions."""
+    if not rows:
+        return None
+    kids = []
+    for x in rows:
+        check, r = x["persona_health"], x["r"]
+        age = _persona_age(now, check["checked"])
+        head = [(x["name"], "bold"), (" (%s)" % shown(check["name"], 64), ""), (" · ", DIM)]
+        if check["failed"]:
+            module, reason = check["failed"][0]
+            detail = "check failed %s ago: %s (%s)" % (age, shown(module, 64), shown(reason, 120))
+            if len(check["failed"]) > 1:
+                detail += " and %d more" % (len(check["failed"]) - 1)
+            head.append((detail, RED))
+        else:
+            head.append(("no check for %s, expected every %g min" % (age, check["late_cadence"]), "yellow"))
+        kids.append(Node(node_key("needs-persona", ident(r)), _row_text(head), session=x["name"],
+                         sid=r.get("sessionId"), tell=(address(r),), hang=2))
+    head = _row_text([("Personas", "bold"), (" · %d" % len(kids), DIM)])
+    return Node("needs-persona", head, children=kids, start_open=True, section=True)
+
+
 def tab_counts(view, stale):
     return [len(view["for_you"]), len(timeline_rows(view["timeline"])),
             len(view["rows"]) + len(view["orphans"]) + len(stale)]
 
 
 def build_tabs(view, stale, now, sorts=(None,) * 3, grouping=None, seen=(), ready=0, indexes=(), owners=None,
-               watches=(), held=(), todo_group=None, folders=None, holds=None, show_held=False):
+               watches=(), held=(), todo_group=None, folders=None, holds=None, show_held=False, personas=()):
     """(node tree of each tab, Needs row order).
 
     Each tab is in its chosen sort order, optionally wrapped in group sections. `seen` is the
@@ -867,6 +937,9 @@ def build_tabs(view, stale, now, sorts=(None,) * 3, grouping=None, seen=(), read
     flagged = watch_group(watches, now, held)
     if flagged is not None:
         needs_tab.append(flagged)
+    persona_checks = persona_group(personas, now)
+    if persona_checks is not None:
+        needs_tab.append(persona_checks)
     todos = todo_nodes(view, now, s[1], folders if todo_group == "folder" else grouping, todo_group)
     hidden = held_group(view, holds, now) if show_held and holds else None
     if hidden is not None:
@@ -905,7 +978,8 @@ def state_counts(view):
     return out
 
 
-def header_text(view, counts, now, warnings, short=False, index_problems=0, watch_flags=0, stamp=True):
+def header_text(view, counts, now, warnings, short=False, index_problems=0, watch_flags=0, stamp=True,
+                persona_flags=0, persona_failed=False):
     """One line: what needs you, then how many sessions are in each state, with the rows' own words and
     counts, so the header always matches the tabs below it."""
     when = datetime.fromtimestamp(now, LOCAL_TZ).strftime("%a %b %-d %-I:%M %p %Z")
@@ -915,6 +989,9 @@ def header_text(view, counts, now, warnings, short=False, index_problems=0, watc
         parts.append(("%d idx" % index_problems if short else plural(index_problems, "index problem"), RED))
     if watch_flags:
         parts.append(("%d watch" % watch_flags if short else plural(watch_flags, "watch flag"), ""))
+    if persona_flags:
+        text = "%d persona" % persona_flags if short else plural(persona_flags, "persona check")
+        parts.append((text, RED if persona_failed else ""))
     bits = ["fleetwatch", when] if stamp and not short else ["fleetwatch"]
     t = Text(no_wrap=True, overflow="ellipsis")
     t.append(" · ".join(bits), style="")
