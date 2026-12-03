@@ -817,6 +817,23 @@ class StatusIntent(Tree):
 class StatusDocs(unittest.TestCase):
     readme = Path(__file__).resolve().parents[1] / "README.md"
 
+    def test_15_upgrade_documents_refusals_and_recovery(self):
+        prose = self.readme.read_text().split("### `fleetwatch status` for single changes", 1)[1]
+        prose = prose.split("\n## ", 1)[0]
+        self.assertIn("Upgrading to 1.5", prose)
+        for snippet in (
+            "bad upcoming item 'Rotate the staging key': the yours key was removed in 1.5; every upcoming item "
+            "is shown to you. Keep a session's own task in its notes, not in upcoming.",
+            "bad upcoming item 'Pick a venue': every to-do needs a due date "
+            "(YYYY-MM-DD or an ISO date-time with an offset)",
+            "`--change ID-OR-TEXT`",
+            "`fleetwatch status todo done ID-OR-TEXT`",
+            "`fleetwatch --json`",
+        ):
+            with self.subTest(snippet=snippet):
+                self.assertIn(snippet, prose)
+        self.assertNotIn("accepted and ignored in 1.4", prose)
+
     def test_setup_leads_with_status_and_uses_full_writes_for_loops(self):
         instructions = self.readme.read_text().split("```markdown\n   ## fleetwatch: report your status", 1)[1]
         instructions = instructions.split("   ```", 1)[0]
