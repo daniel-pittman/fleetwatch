@@ -1,4 +1,4 @@
-# A persona config registering the three example modules. Save it as <config dir>/persona/NAME.toml
+# A persona config registering the example modules. Save it as <config dir>/persona/NAME.toml
 # (the config dir is ~/.config/fleetwatch unless FLEETWATCH_CONFIG_DIR says otherwise).
 # Every path is absolute and written out in full; replace /Users/alex/... and example-org/widget.
 timeout_s = 60
@@ -9,6 +9,12 @@ id = "prs"
 path = "~/.config/fleetwatch/persona-modules/gh_prs.py"
 args = ["example-org/widget"]
 timeout_s = 120              # one call per open pull request
+
+# [[module]]
+# id = "closed_prs"
+# path = "~/.config/fleetwatch/persona-modules/gh_closed_prs.py"
+# args = ["example-org/widget", "--hours", "24"]
+# report_gone = false        # a closed PR is listed once, then ages out of the window
 
 [[module]]
 id = "runs"
