@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXAMPLES = os.path.join(ROOT, "examples", "persona-modules")
@@ -167,8 +168,11 @@ class GhPrs(Base):
 
 
 def run_entry(i, status="completed", conclusion="success", created=None):
-    return {"id": i, "name": "CI", "head_branch": "main", "event": "push", "status": status,
-            "conclusion": conclusion, "display_title": "Update docs"}
+    entry = {"id": i, "name": "CI", "head_branch": "main", "event": "push", "status": status,
+             "conclusion": conclusion, "display_title": "Update docs"}
+    if created is not None:
+        entry["created_at"] = created
+    return entry
 
 
 class GhCiRuns(Base):
@@ -176,6 +180,44 @@ class GhCiRuns(Base):
 
     def read(self, routes, args=(), since=None):
         return self.run_module("gh_ci_runs.py", [REPO] + list(args), routes, since)
+
+    def queried_start(self):
+        endpoint = self.calls()[-1].split()[-1]
+        created = urllib.parse.parse_qs(urllib.parse.urlsplit(endpoint).query)["created"][0]
+        self.assertTrue(created.startswith(">="), created)
+        return datetime.datetime.strptime(created[2:], FMT).replace(tzinfo=datetime.timezone.utc)
+
+    def test_since_three_days_ago_includes_failed_run_created_two_and_a_half_days_ago(self):
+        now = datetime.datetime.now(datetime.timezone.utc)
+        since = (now - datetime.timedelta(days=3)).strftime(FMT)
+        created = (now - datetime.timedelta(days=2, hours=12)).strftime(FMT)
+        routes = {self.path: {"total_count": 1, "workflow_runs": [run_entry(7, conclusion="failure", created=created)]}}
+        items = self.items(self.read(routes, since=since))
+        self.assertEqual(items["run-7"]["key"], "completed:failure")
+        self.assertNotIn("window", items)
+        self.assertLessEqual(self.queried_start(), now - datetime.timedelta(days=3, hours=3))
+
+    def test_recent_since_keeps_full_hours_window(self):
+        now = datetime.datetime.now(datetime.timezone.utc)
+        since = (now - datetime.timedelta(hours=1)).strftime(FMT)
+        routes = {self.path: {"total_count": 0, "workflow_runs": []}}
+        self.items(self.read(routes, ["--hours", "48"], since=since))
+        self.assertAlmostEqual((now - self.queried_start()).total_seconds(), 48 * 3600, delta=3)
+
+    def test_empty_since_uses_hours_window(self):
+        now = datetime.datetime.now(datetime.timezone.utc)
+        routes = {self.path: {"total_count": 0, "workflow_runs": []}}
+        self.items(self.read(routes, ["--hours", "12"], since=""))
+        self.assertAlmostEqual((now - self.queried_start()).total_seconds(), 12 * 3600, delta=3)
+
+    def test_sixty_day_gap_reports_unread_window(self):
+        now = datetime.datetime.now(datetime.timezone.utc)
+        since = (now - datetime.timedelta(days=60)).strftime(FMT)
+        routes = {self.path: {"total_count": 0, "workflow_runs": []}}
+        items = self.items(self.read(routes, since=since))
+        self.assertIn("window", items)
+        self.assertIn(since, items["window"]["summary"])
+        self.assertAlmostEqual((now - self.queried_start()).total_seconds(), 30 * 86400, delta=3)
 
     def test_paging_reads_every_page(self):
         routes = {self.path: {"total_count": 103, "workflow_runs": [run_entry(i) for i in range(100)]},
@@ -204,15 +246,15 @@ class GhCiRuns(Base):
         self.assertEqual(set(self.items(self.read(routes))), {"run-1", "run-2"})
         self.assertEqual(set(self.items(self.read(routes, ["--skip-skipped"]))), {"run-1"})
 
-    def test_window_item_only_when_since_is_older_than_window(self):
+    def test_window_item_only_when_since_is_older_than_cap(self):
         routes = {self.path: {"total_count": 0, "workflow_runs": []}}
         now = datetime.datetime.now(datetime.timezone.utc)
-        old = (now - datetime.timedelta(hours=100)).strftime(FMT)
+        old = (now - datetime.timedelta(days=60)).strftime(FMT)
         recent = (now - datetime.timedelta(hours=2)).strftime(FMT)
         self.assertEqual(set(self.items(self.read(routes, since=old))), {"window"})
         self.assertEqual(self.items(self.read(routes, since=recent)), {})
         self.assertEqual(self.items(self.read(routes, since="")), {})
-        self.assertEqual(set(self.items(self.read(routes, ["--hours", "200"], since=old))), set())
+        self.assertEqual(set(self.items(self.read(routes, ["--hours", "200"], since=old))), {"window"})
 
     def test_failed_call_is_a_failed_read(self):
         self.assertFailed(self.read({self.path: {"__fail__": 1}}))

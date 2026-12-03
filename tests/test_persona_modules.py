@@ -77,6 +77,41 @@ class PersonaTests(unittest.TestCase):
         self.write_config(module_extra="report_gone = false")
         self.assertEqual(0, self.call("check", "daily")[0])
 
+    def test_changed_shows_committed_summary(self):
+        self.call("check", "daily")
+        self.call("commit", "daily")
+        self.set_case(lines=[{"id": "item", "key": "b", "summary": "head new, 2 comments"}])
+        self.assertEqual("CHANGED one item head new, 2 comments (was: hello)\n",
+                         self.call("check", "daily")[1])
+
+    def test_old_baseline_without_summaries_still_loads(self):
+        self.call("check", "daily")
+        self.call("commit", "daily")
+        baseline = self.state / "fleetwatch" / "persona" / "daily" / "one.baseline.json"
+        saved = json.loads(baseline.read_text())
+        saved["items"] = {"item": persona._digest("a")}
+        baseline.write_text(json.dumps(saved))
+        self.set_case(lines=[{"id": "item", "key": "b", "summary": "new state"}])
+        self.assertEqual("CHANGED one item new state\n", self.call("check", "daily")[1])
+
+    def test_hostile_previous_summary_is_cleaned_and_capped(self):
+        self.call("check", "daily")
+        self.call("commit", "daily")
+        baseline = self.state / "fleetwatch" / "persona" / "daily" / "one.baseline.json"
+        saved = json.loads(baseline.read_text())
+        saved["items"]["item"] = {"key": persona._digest("a"),
+                                    "summary": "old\nFAIL fake\u2028\x1b[31m " + "x" * 400}
+        baseline.write_text(json.dumps(saved))
+        self.set_case(lines=[{"id": "item", "key": "b", "summary": "new state"}])
+        code, output, _ = self.call("check", "daily")
+        self.assertEqual(10, code)
+        self.assertEqual(len(output.splitlines()), 1)
+        self.assertIn("(was: old FAIL fake [31m ", output)
+        self.assertNotIn("\x1b", output)
+        self.assertNotIn("\u2028", output)
+        self.assertLessEqual(len(output), 501)
+        self.assertEqual(len(output.split("(was: ", 1)[1].removesuffix(")\n")), 300)
+
     def test_config_rejections(self):
         for top, extra, path in [
             ("surprise = true", "", None), ("", "surprise = true", None),
@@ -267,7 +302,7 @@ class PersonaTests(unittest.TestCase):
         self.assertNotIn("opaque", output)
         state_files = list(self.state.rglob("*.json"))
         self.assertTrue(state_files)
-        self.assertTrue(all("summary-canary" not in x.read_text() for x in state_files))
+        self.assertTrue(any("summary-canary" in x.read_text() for x in state_files))
         self.assertTrue(all(stat.S_IMODE(x.stat().st_mode) == 0o600 for x in state_files))
         self.assertEqual(2, self.call("commit", "daily")[0])
         self.assertEqual(2, self.call("commit", "daily")[0])

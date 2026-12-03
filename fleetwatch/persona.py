@@ -207,12 +207,20 @@ def _load(path, pending=False):
         return None
     except (OSError, ValueError, UnicodeError, RecursionError) as exc:
         raise PersonaError(f"unreadable; move {path} aside ({exc})") from None
+    def valid_item(item):
+        if isinstance(item, str):
+            return bool(DIGEST.fullmatch(item))
+        return (isinstance(item, dict) and set(item) == {"key", "summary"}
+                and isinstance(item["key"], str) and DIGEST.fullmatch(item["key"])
+                and isinstance(item["summary"], str)
+                and not any(0xd800 <= ord(c) <= 0xdfff for c in item["summary"]))
+
     keys = {"v", "checked_at", "items"} | ({"mark"} if pending else set())
     if (not isinstance(value, dict) or set(value) - keys or set(value) < {"v", "checked_at", "items"}
             or type(value["v"]) is not int or value["v"] != 1 or not isinstance(value["checked_at"], str)
             or not STAMP.fullmatch(value["checked_at"]) or not isinstance(value["items"], dict)
             or len(value["items"]) > 500 or any(not isinstance(k, str) or not ITEM.fullmatch(k)
-            or not isinstance(v, str) or not DIGEST.fullmatch(v) for k, v in value["items"].items())
+            or not valid_item(v) for k, v in value["items"].items())
             or ("mark" in value and (not pending or not isinstance(value["mark"], str) or not 1 <= len(value["mark"]) <= 512
                 or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in value["mark"])))):
         raise PersonaError(f"unreadable; move {path} aside")
@@ -429,12 +437,14 @@ def cmd_check(cfg, out):
             items, mark = results[ident]
             base = baselines[ident]
             old = base["items"] if base else {}
-            fresh = {item: digest for item, digest, _ in items}
+            fresh = {item: {"key": digest, "summary": summary} for item, digest, summary in items}
             for item, digest, summary in items:
                 if item not in old:
                     changes.append(("NEW", ident, item, summary))
-                elif old[item] != digest:
-                    changes.append(("CHANGED", ident, item, summary))
+                elif (old[item]["key"] if isinstance(old[item], dict) else old[item]) != digest:
+                    previous = old[item].get("summary") if isinstance(old[item], dict) else None
+                    detail = summary + (" (was: " + clean(previous)[:300] + ")" if previous is not None else "")
+                    changes.append(("CHANGED", ident, item, detail))
             if mod["report_gone"]:
                 for item in sorted(old.keys() - fresh.keys()):
                     changes.append(("GONE", ident, item))

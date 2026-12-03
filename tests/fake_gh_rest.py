@@ -33,6 +33,12 @@ def main(argv):
     if isinstance(body, dict) and "__fail__" in body:
         print("gh: server error (HTTP 502)", file=sys.stderr)
         return 1
+    if path.endswith("/actions/runs") and isinstance(body, dict) and "created" in params:
+        runs = body.get("workflow_runs", [])
+        if runs and all("created_at" in run for run in runs):
+            cutoff = params["created"].removeprefix(">=")
+            filtered = [run for run in runs if run["created_at"] >= cutoff]
+            body = dict(body, workflow_runs=filtered, total_count=len(filtered))
     print(json.dumps(body))
     return 0
 

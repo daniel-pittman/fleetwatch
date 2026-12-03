@@ -12,7 +12,7 @@ stderr and exits 2. None prints a mark: these sources have no read pointer.
 | Module | Reads | Item | Key |
 |---|---|---|---|
 | `gh_prs.py OWNER/REPO` | open pull requests, then each one's details (for its comment count) and reviews | `pr-<n>` | head sha, review decision, each reviewer's latest state, comment count |
-| `gh_ci_runs.py OWNER/REPO [--hours N] [--skip-skipped]` | workflow runs created in the last N hours (default 24) | `run-<id>` | `status:conclusion` |
+| `gh_ci_runs.py OWNER/REPO [--hours N] [--skip-skipped]` | workflow runs created since the last check minus 3 hours, or in the last N hours (default 24), whichever is longer; capped at 30 days | `run-<id>` | `status:conclusion` |
 | `gh_outside_issues.py OWNER/REPO` | open issues whose author is not an owner, member or collaborator | `issue-<n>` | comment count |
 
 Details that differ from `gh pr list`:
@@ -23,8 +23,8 @@ Details that differ from `gh pr list`:
   `PENDING`, or one GitHub adds later) is no decision. The comment count is the pull request's own `comments`
   field; a missing or non-integer count is a failed read, and so is more than 300 open pull requests.
 - `gh_ci_runs.py` fails when it reads fewer runs than the listing's `total_count` or when the window holds more
-  than 500. When `FLEETWATCH_SINCE` is older than the window's start it adds one item, `window`, naming the span
-  that was not read.
+  than 500. With no `FLEETWATCH_SINCE`, it reads the last `--hours`. When the last check is older than the 30-day
+  cap, it adds one item, `window`, naming the span that was not read.
 - `gh_outside_issues.py` fails when more than 500 open entries (issues and pull requests together) exist.
 
 Each output line is `{"id", "key", "summary"}`, built with `json.dumps`. A summary states the item's current state
