@@ -10,7 +10,7 @@ import re
 import sys
 import time
 import unicodedata
-from datetime import datetime
+from datetime import datetime, timezone
 import uuid
 
 from . import data, prune, watches
@@ -422,6 +422,15 @@ def _named_items(before, selectors, flag):
     return named
 
 
+def _effective_due(value):
+    if value is None:
+        return None
+    due, has_time = data.parse_due(value)
+    if not has_time:
+        due = due.replace(hour=23, minute=59, second=59, microsecond=999999)
+    return due.astimezone(timezone.utc)
+
+
 def guard_changes(old, doc, drops, changes):
     """Refuse silent removal or weakening of any stored upcoming item."""
     before = old.get("upcoming", []) if isinstance(old, dict) else []
@@ -451,21 +460,23 @@ def guard_changes(old, doc, drops, changes):
         done = bool(replacement and replacement.get("done"))
         if replacement is None or done:
             removed.append(item)
-        due = item.get("due")
-        if due is not None and data.to_epoch(due) is None:
+        try:
+            due = _effective_due(item.get("due"))
+        except (ValueError, OverflowError):
             if named_drop and (replacement is None or done):
                 continue
             selector = item.get("id") or repr(item_label(item))
             raise StatusError("invalid due for stored item %r. Use fleetwatch status todo done %s to remove it"
                               % (item_label(item), selector), 2)
-        if replacement and replacement.get("due") is not None and data.to_epoch(replacement["due"]) is None:
+        try:
+            replacement_due = _effective_due(replacement.get("due")) if replacement else None
+        except (ValueError, OverflowError):
             raise StatusError("invalid due for item %r" % item_label(replacement), 2)
         weakened = bool(replacement and not done and
                         ((item.get("id") and replacement.get("id") == item["id"] and
                           (item.get("what") != replacement.get("what") or
                            item.get("kind", "milestone") != replacement.get("kind", "milestone"))) or
-                         (due is not None and (replacement.get("due") is None or
-                          data.to_epoch(replacement["due"]) > data.to_epoch(due)))))
+                         (due is not None and (replacement_due is None or replacement_due > due))))
         if not done and ((replacement is None and not named_drop) or (weakened and not named_change)):
             action = "change" if weakened else "drop"
             raise StatusError("refusing to %s protected item %r; use --%s %r or fleetwatch status todo %s"
