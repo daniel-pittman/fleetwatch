@@ -1,6 +1,7 @@
 """Persona module contract tests using executable files in a private temp tree."""
 import io
 import fcntl
+import importlib.util
 import json
 import os
 import shutil
@@ -50,9 +51,9 @@ class PersonaTests(unittest.TestCase):
         file.chmod(0o600)
         return file
 
-    def call(self, *args):
+    def call(self, *args, engine=persona):
         out, err = io.StringIO(), io.StringIO()
-        code = persona.main(list(args), out, err)
+        code = engine.main(list(args), out, err)
         return code, out.getvalue(), err.getvalue()
 
     def test_check_commit_quiet_and_pending(self):
@@ -84,24 +85,65 @@ class PersonaTests(unittest.TestCase):
         self.assertEqual("CHANGED one item head new, 2 comments (was: hello)\n",
                          self.call("check", "daily")[1])
 
+    def test_downgrade_reads_baseline_and_pending(self):
+        git = shutil.which("git")
+        if git is None:
+            self.skipTest("needs git and the v1.3.0 tag")
+        source = subprocess.run([git, "show", "v1.3.0:fleetwatch/persona.py"],
+                                cwd=Path(__file__).resolve().parent, capture_output=True, timeout=10)
+        if source.returncode:
+            self.skipTest("needs v1.3.0:fleetwatch/persona.py")
+        path = self.root / "persona_130.py"
+        path.write_bytes(source.stdout)
+        spec = importlib.util.spec_from_file_location("fleetwatch.persona_130", path)
+        old = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(old)
+
+        self.assertEqual(self.call("check", "daily")[:2], (10, "NEW one item hello\n"))
+        self.assertEqual(self.call("commit", "daily")[0], 0)
+        self.set_case(lines=[{"id": "item", "key": "b", "summary": "new state"}, {"mark": "cursor"}])
+        self.assertEqual(self.call("check", "daily", engine=old)[:2], (10, "CHANGED one item new state\n"))
+        code, output, _ = self.call("show", "daily", engine=old)
+        self.assertEqual(code, 0, output)
+        self.assertRegex(output, r"baseline [0-9-]+T[0-9:]+Z trust ok")
+        # Let 1.3.0 commit the pending snapshot written by 1.3.1, including its mark.
+        self.assertEqual(self.call("check", "daily")[0], 10)
+        code, output, _ = self.call("commit", "daily", engine=old)
+        self.assertEqual(code, 0, output)
+        self.assertIn("COMMITTED one", output)
+        self.set_case(lines=[{"id": "item", "key": "c", "summary": "after downgrade"}])
+        self.assertEqual(self.call("check", "daily")[:2], (10, "CHANGED one item after downgrade\n"))
+
+    def test_stale_or_corrupt_summary_sidecar_is_ignored(self):
+        self.assertEqual(self.call("check", "daily")[0], 10)
+        self.assertEqual(self.call("commit", "daily")[0], 0)
+        folder = self.state / "fleetwatch" / "persona" / "daily"
+        checked_at = json.loads((folder / "one.baseline.json").read_text())["checked_at"]
+        sidecar = folder / "one.summaries.json"
+        self.set_case(lines=[{"id": "item", "key": "c", "summary": "new state"}])
+        stale = {"checked_at": checked_at, "items": {"item": {"key": persona._digest("b"), "summary": "stale"}}}
+        wrong_check = {"checked_at": "2026-12-01T00:00:00Z",
+                       "items": {"item": {"key": persona._digest("a"), "summary": "wrong check"}}}
+        for content in (json.dumps(stale), json.dumps(wrong_check), "broken"):
+            with self.subTest(content=content):
+                sidecar.write_text(content)
+                self.assertEqual(self.call("check", "daily")[:2], (10, "CHANGED one item new state\n"))
+
     def test_old_baseline_without_summaries_still_loads(self):
         self.call("check", "daily")
         self.call("commit", "daily")
-        baseline = self.state / "fleetwatch" / "persona" / "daily" / "one.baseline.json"
-        saved = json.loads(baseline.read_text())
-        saved["items"] = {"item": persona._digest("a")}
-        baseline.write_text(json.dumps(saved))
+        (self.state / "fleetwatch" / "persona" / "daily" / "one.summaries.json").unlink()
         self.set_case(lines=[{"id": "item", "key": "b", "summary": "new state"}])
         self.assertEqual("CHANGED one item new state\n", self.call("check", "daily")[1])
 
     def test_hostile_previous_summary_is_cleaned_and_capped(self):
         self.call("check", "daily")
         self.call("commit", "daily")
-        baseline = self.state / "fleetwatch" / "persona" / "daily" / "one.baseline.json"
-        saved = json.loads(baseline.read_text())
+        sidecar = self.state / "fleetwatch" / "persona" / "daily" / "one.summaries.json"
+        saved = json.loads(sidecar.read_text())
         saved["items"]["item"] = {"key": persona._digest("a"),
                                     "summary": "old\nFAIL fake\u2028\x1b[31m " + "x" * 400}
-        baseline.write_text(json.dumps(saved))
+        sidecar.write_text(json.dumps(saved))
         self.set_case(lines=[{"id": "item", "key": "b", "summary": "new state"}])
         code, output, _ = self.call("check", "daily")
         self.assertEqual(10, code)
@@ -111,6 +153,27 @@ class PersonaTests(unittest.TestCase):
         self.assertNotIn("\u2028", output)
         self.assertLessEqual(len(output), 501)
         self.assertEqual(len(output.split("(was: ", 1)[1].removesuffix(")\n")), 300)
+
+    def test_changed_previous_summary_closes_at_output_limit(self):
+        for module, item in (("one", "item"), ("m" * 64, "i" * 120)):
+            with self.subTest(module=module, item=item):
+                config = self.write_config()
+                config.write_text(config.read_text().replace('id = "one"', f'id = "{module}"'))
+                self.set_case(lines=[{"id": item, "key": "a", "summary": "x" * 300}])
+                self.assertEqual(self.call("check", "daily")[0], 10)
+                self.assertEqual(self.call("commit", "daily")[0], 0)
+                self.set_case(lines=[{"id": item, "key": "b", "summary": "y" * 300}])
+                code, output, _ = self.call("check", "daily")
+                self.assertEqual(code, 10, output)
+                self.assertEqual(len(output.rstrip("\n")), 500)
+                self.assertRegex(output, rf"^CHANGED {module} {item} y{{297,300}} \(was: x+\)\n$")
+
+    def test_changed_omits_previous_summary_that_cleans_to_empty(self):
+        self.set_case(lines=[{"id": "item", "key": "a", "summary": "\n\t\u2028\x1b"}])
+        self.assertEqual(self.call("check", "daily")[0], 10)
+        self.assertEqual(self.call("commit", "daily")[0], 0)
+        self.set_case(lines=[{"id": "item", "key": "b", "summary": "new state"}])
+        self.assertEqual(self.call("check", "daily")[:2], (10, "CHANGED one item new state\n"))
 
     def test_config_rejections(self):
         for top, extra, path in [
@@ -419,12 +482,17 @@ class PersonaTests(unittest.TestCase):
         first_pending = self.state / "fleetwatch" / "persona" / "daily" / "one.pending.json"
         second_pending = self.state / "fleetwatch" / "persona" / "daily" / "two.pending.json"
         self.assertTrue(first_pending.exists() and second_pending.exists())
+        first_summaries = first_pending.with_name("one.pending-summaries.json")
+        second_summaries = second_pending.with_name("two.pending-summaries.json")
+        self.assertTrue(first_summaries.exists() and second_summaries.exists())
         # Both use the same scenario; fail just the first executable.
         self.module.write_text("#!/bin/sh\nexit 9\n")
         self.module.chmod(0o700)
         self.assertEqual(2, self.call("check", "daily")[0])
         self.assertFalse(first_pending.exists())
         self.assertTrue(second_pending.exists())
+        self.assertFalse(first_summaries.exists())
+        self.assertTrue(second_summaries.exists())
         self.assertEqual(0, self.call("commit", "daily")[0])
 
     def test_unreadable_baseline_is_failure(self):
