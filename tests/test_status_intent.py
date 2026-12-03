@@ -404,8 +404,10 @@ class StatusIntent(Tree):
 
     def test_clear_takes_over_stopped_session_and_keeps_items(self):
         self.write_status({"persona": "Robin", "working_on": "old", "questions": ["Keep?"],
-                           "upcoming": [{"what": "Keep task", "due": "2026-12-10"}],
-                           "remind": ["Keep note"]})
+                           "upcoming": [{"what": "Keep task", "due": "2026-12-10"}]})
+        legacy = {**self.doc(), "remind": ["Keep note"]}
+        with open(self.target, "w") as fh:
+            json.dump(legacy, fh)
         self.command("working-on", "old")  # assign stable IDs to both items
         previous = self.doc()
         self.reg("My Session", "sid-new", pid=300)

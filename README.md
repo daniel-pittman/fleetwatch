@@ -575,6 +575,8 @@ An unchanged undated item already in the session's file can be resubmitted. `wri
 
 Existing status files still load, and future writes strip stored `yours` keys. Update scheduled payloads to omit `yours` and give new to-dos due dates. Update consumers of `fleetwatch --json` to stop reading the removed field.
 
+Stored `remind` strings can be carried forward and warn once per entry. To add a reminder or give an existing reminder a date, put it in `upcoming` with a `due` date and remove any original entry from `remind`.
+
 ## Watches
 
 A session can hand fleetwatch standing checks on GitHub repos, so pull request hygiene and outside contributors are not left unwatched while the session is closed. A repo with no session of its own can get a steward: any session can declare watches for any repo, so name one session the steward and have it declare them.

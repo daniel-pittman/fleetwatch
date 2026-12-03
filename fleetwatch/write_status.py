@@ -10,6 +10,7 @@ import re
 import sys
 import time
 import unicodedata
+from collections import Counter
 from datetime import datetime, timezone
 import uuid
 
@@ -119,6 +120,7 @@ def validate_scope(value):
 
 
 UPCOMING_KEYS = ("what", "due", "kind", "id", "done")
+DUE_REQUIRED = "every to-do needs a due date (YYYY-MM-DD or an ISO date-time with an offset)"
 # Keys sessions reach for when they mean `due`; naming the fix teaches the session at once
 DUE_SYNONYMS = ("when", "date", "by", "deadline", "due_date", "on")
 
@@ -480,11 +482,23 @@ def _check_due_dates(submitted, prior):
         old = prior.get(index, {})
         label = shown(item["what"], None)
         if not _unchanged_undated(old, item):
-            raise StatusError("bad upcoming item %r: every to-do needs a due date "
-                              "(YYYY-MM-DD or an ISO date-time with an offset)" % label)
+            raise StatusError("bad upcoming item %r: %s" % (label, DUE_REQUIRED))
         selector = shown(old.get("id") or item.get("id") or label, None)
         warnings.append("upcoming item %r has no due date; give it one (--change %r) or finish it with "
                         "fleetwatch status todo done." % (label, selector))
+    return warnings
+
+
+def _check_reminders(submitted, prior):
+    """Allow only as many copies of each reminder as the stored file already holds."""
+    stored = Counter(_text(x, "remind entry") for x in prior if isinstance(x, str)) if isinstance(prior, list) else {}
+    warnings = []
+    for text in submitted:
+        label = shown(text, None)
+        if not stored.get(text):
+            raise StatusError("bad remind item %r: %s; use upcoming with a due date" % (label, DUE_REQUIRED))
+        stored[text] -= 1
+        warnings.append("remind item %r has no due date; move it to upcoming with a due date." % label)
     return warnings
 
 
@@ -694,6 +708,8 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
                 doc[field] = list(doc.get(field, [])) + [x for x in entries if not _holds(doc.get(field, []), x)]
             removed_q = removed_questions(old, doc)
             removed, warnings = guard_changes(old, doc, args.drop, args.change, len(payload.get("upcoming", [])))
+            if "remind" in payload:
+                warnings.extend(_check_reminders(doc["remind"], old.get("remind") if isinstance(old, dict) else None))
             doc["upcoming"] = [x for x in doc.get("upcoming", []) if not x.get("done")] if "upcoming" in doc else doc.get("upcoming", [])
             if "upcoming" not in payload and not taken and not carried.get("upcoming"):
                 doc.pop("upcoming", None)

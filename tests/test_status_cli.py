@@ -38,9 +38,9 @@ class StatusCLI(unittest.TestCase):
                               env=self.env, input="" if payload is None else json.dumps(payload),
                               capture_output=True, text=True, timeout=30)
 
-    def store(self, *items):
+    def store(self, *items, **fields):
         doc = {"session": "Event Planning", "sessionId": "event-sid",
-               "updated": datetime.now().astimezone().isoformat(), "upcoming": list(items)}
+               "updated": datetime.now().astimezone().isoformat(), "upcoming": list(items), **fields}
         self.target.write_text(json.dumps(doc))
 
     def test_write_refuses_every_yours_value(self):
@@ -102,6 +102,29 @@ class StatusCLI(unittest.TestCase):
         self.assertNotIn("warning:", result.stderr)
         self.assertEqual(json.loads(self.target.read_text())["upcoming"], [])
 
+    def test_write_refuses_new_reminders(self):
+        label = "Pick a venue"
+        message = ("fleetwatch write-status: bad remind item 'Pick a venue': every to-do needs a due date "
+                   "(YYYY-MM-DD or an ISO date-time with an offset); use upcoming with a due date\n")
+        cases = (([], [label]), (["Send the form"], [label]), ([label], [label, label]))
+        for prior, submitted in cases:
+            with self.subTest(prior=prior, submitted=submitted):
+                self.store(remind=prior)
+                before = self.target.read_bytes()
+                result = self.cli("write-status", payload={"remind": submitted})
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (1, "", message))
+                self.assertEqual(self.target.read_bytes(), before)
+
+    def test_write_warns_once_per_carried_reminder(self):
+        reminders = ["Pick a venue", "Pick a venue"]
+        self.store(remind=reminders)
+        result = self.cli("write-status", payload={"remind": reminders})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([line for line in result.stderr.splitlines() if "warning:" in line],
+                         ["fleetwatch write-status: warning: remind item 'Pick a venue' has no due date; "
+                          "move it to upcoming with a due date."] * 2)
+        self.assertEqual(json.loads(self.target.read_text())["remind"], reminders)
+
     def test_write_warns_once_per_unchanged_undated_item_then_dates_only_that_item(self):
         venue = {"what": "Pick a venue", "kind": "todo", "id": "abcd1234"}
         form = {"what": "Send the form", "kind": "deadline"}
@@ -157,7 +180,8 @@ class StatusCLI(unittest.TestCase):
 
     def test_status_intents_accept_stored_undated_items(self):
         venue = {"what": "Pick a venue", "id": "abcd1234", "yours": False}
-        self.store(venue, {"what": "Book the band"}, {"what": "Find a florist"})
+        reminders = ["Check the guest list"]
+        self.store(venue, {"what": "Book the band"}, {"what": "Find a florist"}, remind=reminders)
         for args in (("working-on", "Planning"), ("question", "add", "How many guests?"),
                      ("question", "answer", "How many guests?"), ("todo", "done", "Book the band"),
                      ("todo", "remove", "Find a florist"), ("todo", "add", "Send invitations", "--due", "2026-12-10"),
@@ -168,9 +192,11 @@ class StatusCLI(unittest.TestCase):
                 self.assertEqual((result.returncode, result.stderr), (0, ""))
                 doc = json.loads(self.target.read_text())
                 self.assertEqual(doc["upcoming"][0], {"what": venue["what"], "id": venue["id"]})
+                self.assertEqual(doc["remind"], reminders)
         result = self.cli("status", "clear", "--upcoming")
         self.assertEqual((result.returncode, result.stderr), (0, ""))
         self.assertEqual(json.loads(self.target.read_text())["upcoming"], [])
+        self.assertEqual(json.loads(self.target.read_text())["remind"], reminders)
 
     def test_status_todo_add_requires_due(self):
         result = self.cli("status", "todo", "add", "Pick a venue")
