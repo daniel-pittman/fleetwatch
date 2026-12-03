@@ -68,7 +68,7 @@ class TabFind(unittest.TestCase):
 
     def test_todos_inside_closed_groups_are_found(self):
         async def script(app, pilot):
-            await pilot.press("2", "z", "z")                             # fold every group
+            await pilot.press("2", "c")                                  # fold every group
             self.assertNotIn("Renew the supplier", app.current.visible_text())
             screen = await self.search(app, pilot, "2", "supplier api key")
             return [e["name"] for e in screen.shown]

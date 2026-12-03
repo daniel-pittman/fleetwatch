@@ -11,9 +11,9 @@ import standin  # noqa: E402
 from fleetwatch import config, data, views  # noqa: E402
 
 UNDATED = ["Email the registrar", "Write the ITS ticket"]
-DATED = {"date": ["Overdue thing", "Pens down", "Faculty interviews"],
-         "overdue": ["Overdue thing", "Pens down", "Faculty interviews"],
-         "session": ["Pens down", "Overdue thing", "Faculty interviews"]}   # Asker, Stuck Session, Worker
+BY_DATE = ["Overdue thing", "Team meeting", "Pens down", "Dev deploy", "Faculty interviews", "Spring launch"]
+DATED = {"date": BY_DATE, "overdue": BY_DATE,
+         "session": ["Pens down", "Dev deploy", "Spring launch", "Overdue thing", "Team meeting", "Faculty interviews"]}
 
 
 class World(unittest.TestCase):
@@ -35,15 +35,14 @@ class OrderTests(World):
     def flat(self, sort, grouping=None):
         return views.todo_nodes(self.view, standin.NOW, sort, grouping)
 
-    def test_undated_then_dated_then_also_noted_under_each_sort(self):
+    def test_undated_then_dated_under_each_sort(self):
         for sort in ("date", "overdue", "session"):
             nodes = self.flat(sort)
             kinds = [n.key.split(":", 1)[0] for n in nodes]
-            self.assertEqual(kinds, ["todo", "todo", "up", "up", "up", "upg"], sort)
-            texts = [n.head.plain for n in nodes[:5]]
+            self.assertEqual(kinds, ["todo"] * 2 + ["up"] * 6, sort)
+            texts = [n.head.plain for n in nodes]
             for want, text in zip(UNDATED + DATED[sort], texts):
                 self.assertIn(want, text, sort)
-            self.assertEqual(nodes[5].head.plain, "Also noted · 3")
 
     def test_undated_rows_keep_the_date_column_so_dated_rows_line_up(self):
         nodes = self.flat("date")
@@ -57,15 +56,16 @@ class OrderTests(World):
         nodes = self.flat("date", g)
         self.assertEqual([n.key for n in nodes], ["grp:1:A", "grp:1:B"])
         a, b = nodes
-        self.assertEqual([k.key.split(":", 1)[0] for k in a.children], ["todo", "up", "up", "upg"])
-        self.assertEqual([k.key.split(":", 1)[0] for k in b.children], ["todo", "up", "upg"])
+        self.assertEqual([k.key.split(":", 1)[0] for k in a.children], ["todo", "up", "up", "up", "up"])
+        self.assertEqual([k.key.split(":", 1)[0] for k in b.children], ["todo", "up", "up"])
         self.assertIn("Email the registrar", a.children[0].head.plain)
         self.assertIn("Write the ITS ticket", b.children[0].head.plain)
-        self.assertIn("Faculty interviews", b.children[1].head.plain)
-        self.assertTrue(a.children[-1].key.startswith("upg:other:A"))
+        self.assertIn("Team meeting", b.children[1].head.plain)
+        self.assertIn("Faculty interviews", b.children[2].head.plain)
+        self.assertIn("Spring launch", a.children[-1].head.plain)
 
-    def test_count_is_undated_plus_dated_without_also_noted(self):
-        self.assertEqual(views.tab_counts(self.view, self.stale)[1], 5)
+    def test_count_includes_all_undated_and_dated_items(self):
+        self.assertEqual(views.tab_counts(self.view, self.stale)[1], 8)
         self.assertEqual(len(views.TAB_TITLES), 5)
         self.assertEqual(views.RESUME_TAB, 3)
 

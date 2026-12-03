@@ -19,6 +19,27 @@ def names(view):
 
 
 class OnNeedsTests(unittest.TestCase):
+    def test_legacy_false_item_is_in_needs_and_overdue(self):
+        view = view_of(up_env([{"what": "Send the form", "due": dstr(-3), "yours": False}]))
+        self.assertEqual(names(view), ["Alpha"])
+        needs = views.needs_nodes(view, NOW)[0]
+        self.assertRegex(needs.children[0].head.plain, r"^Overdue \(.+\): Send the form$")
+        todos = views.todo_nodes(view, NOW, mode="time")
+        self.assertEqual(todos[0].head.plain, "Overdue · 1")
+        self.assertIn("✎ overdue Send the form", todos[0].children[0].children[0].head.plain)
+
+    def test_keyless_undated_item_needs_a_date(self):
+        view = view_of(up_env([{"what": "Send the form"}]))
+        self.assertEqual(names(view), ["Alpha"])
+        self.assertEqual(views.needs_nodes(view, NOW)[0].children[0].head.plain,
+                         "Needs a date: Send the form")
+
+    def test_stored_nonboolean_yours_is_ignored(self):
+        view = view_of(up_env([{"what": "Send the form", "due": dstr(0), "yours": "yes"}]))
+        self.assertEqual(names(view), ["Alpha"])
+        self.assertEqual([t["what"] for t in view["for_you"][0]["tasks"]], ["Send the form"])
+        self.assertEqual(view["up_warnings"], [])
+
     def test_each_kind_puts_a_session_on_needs(self):
         for label, item in (("overdue", {"what": "A", "due": dstr(-2), "yours": True}),
                             ("today", {"what": "A", "due": dstr(0), "yours": True}),
@@ -27,11 +48,8 @@ class OnNeedsTests(unittest.TestCase):
             self.assertEqual(names(view), ["Alpha"], label)
             self.assertEqual([t["kind"] for t in view["for_you"][0]["tasks"]], [label])
 
-    def test_tomorrow_and_not_yours_do_not(self):
-        view = view_of(up_env([{"what": "A", "due": dstr(1), "yours": True},
-                               {"what": "B", "due": dstr(-2), "kind": "deadline"},
-                               {"what": "C", "due": dstr(0)},
-                               {"what": "D"}]))
+    def test_tomorrow_does_not_put_a_session_on_needs(self):
+        view = view_of(up_env([{"what": "A", "due": dstr(1)}]))
         self.assertEqual(names(view), [])
 
     def test_timed_item_today_is_overdue_once_the_time_has_passed(self):
@@ -155,9 +173,9 @@ class HeaderTests(unittest.TestCase):
         self.assertNotIn("need you", plain)
         self.assertEqual(plain.count("overdue"), 1)
 
-    def test_overdue_count_is_his_items_only(self):
-        e = up_env(self.ITEMS + [{"what": "theirs", "due": dstr(-2), "kind": "deadline"}])
-        self.assertIn("1 overdue", self.parts(e))
+    def test_overdue_count_includes_every_item(self):
+        e = up_env(self.ITEMS + [{"what": "Send the form", "due": dstr(-2), "kind": "deadline"}])
+        self.assertIn("2 overdue", self.parts(e))
 
     def test_short_header_fits_sixty_columns_up_to_the_counts(self):
         e = up_env(self.ITEMS, questions=["a", "b"])
@@ -182,13 +200,20 @@ class GoneSessionTests(unittest.TestCase):
         self.e = Env()
         self.e.status("gone.json", session="Gone Session", updated=iso(-5 * 86400 * 4),
                       upcoming=[{"what": "send the form", "due": dstr(-1), "yours": True},
-                                {"what": "not his", "due": dstr(-1), "kind": "deadline"}])
+                                {"what": "file the report", "due": dstr(-1), "kind": "deadline"}])
 
     def test_item_of_a_session_with_no_row_still_shows(self):
         view = view_of(self.e)
         self.assertEqual(names(view), ["Gone Session"])
-        self.assertEqual([t["what"] for t in view["for_you"][0]["tasks"]], ["send the form"])
+        self.assertEqual([t["what"] for t in view["for_you"][0]["tasks"]], ["file the report", "send the form"])
         self.assertEqual(view["rows"], [])
+
+    def test_stopped_sessions_legacy_false_item_shows(self):
+        self.e.status("gone.json", session="Gone Session", updated=iso(-20 * 86400),
+                      upcoming=[{"what": "Send the form", "due": dstr(-2), "yours": False}])
+        view = view_of(self.e)
+        self.assertEqual(names(view), ["Gone Session"])
+        self.assertEqual([t["what"] for t in view["for_you"][0]["tasks"]], ["Send the form"])
 
     def test_once_output_lists_it(self):
         text = render_env(self.e)
@@ -207,7 +232,7 @@ class CheckinKindTests(unittest.TestCase):
         e = up_env([{"what": "look", "due": dstr(5), "kind": "checkin", "yours": True}])
         view = view_of(e)
         self.assertEqual([r["kind"] for r in data.timeline_rows(view["timeline"])], ["checkin"])
-        todo, dated, _o = views.todo_rows(view)
+        _, dated = views.todo_rows(view)
         self.assertEqual([r["what"] for r in dated], ["look"])
         self.assertEqual(names(view), [])
 

@@ -87,35 +87,34 @@ def build(root, now=None, parent_pid=None, helper_pid=None):
         questions=[{"q": "Ship the new address form behind a flag or straight to everyone?", "since": stamp(3 * 3600)},
                    "Is it fine to drop support for the old payment sheet this release?"],
         upcoming=[{"what": "Checkout load test", "due": day(4), "kind": "milestone"},
-                  {"what": "Answer the pilot customer's pricing question", "due": day(1), "kind": "todo", "yours": True},
-                  {"what": "Sign off the load test plan", "due": day(4), "kind": "deadline", "yours": True},
-                  {"what": "Walk the pilot customer through checkout", "due": day(4) + "T14:00:00", "kind": "meeting",
-                   "yours": True}])
+                  {"what": "Answer the pilot customer's pricing question", "due": day(1), "kind": "todo"},
+                  {"what": "Sign off the load test plan", "due": day(4), "kind": "deadline"},
+                  {"what": "Walk the pilot customer through checkout", "due": day(4) + "T14:00:00", "kind": "meeting"}])
     put("search.json", session="Search Tuning", persona="Rowan", updated=stamp(2 * 60),
         working_on="comparing ranking models on the replay set",
         upcoming=[{"what": "Index rebuild", "due": day(2), "kind": "deploy"},
-                  {"what": "Approve the index rebuild window", "due": day(2), "kind": "deploy", "yours": True},
-                  {"what": "Review the ranking replay results", "due": day(2), "kind": "todo", "yours": True},
-                  {"what": "Search quality review", "due": day(5) + "T10:30:00", "kind": "meeting", "yours": True}])
+                  {"what": "Approve the index rebuild window", "due": day(2), "kind": "deploy"},
+                  {"what": "Review the ranking replay results", "due": day(2), "kind": "todo"},
+                  {"what": "Search quality review", "due": day(5) + "T10:30:00", "kind": "meeting"}])
     put("inventory.json", session="Inventory Sync", updated=stamp(95 * 60), cadence_min=30,
         working_on="waiting on the nightly import",
-        upcoming=[{"what": "Review supplier feed changes", "due": day(9), "kind": "deadline", "yours": True},
-                  {"what": "Renew the supplier API key", "due": day(7), "kind": "todo", "yours": True},
-                  {"what": "Quarterly vendor review", "due": day(13), "kind": "meeting", "yours": True},
-                  {"what": "Plan next quarter's catalog import", "due": day(38), "kind": "milestone", "yours": True}])
+        upcoming=[{"what": "Review supplier feed changes", "due": day(9), "kind": "deadline"},
+                  {"what": "Renew the supplier API key", "due": day(7), "kind": "todo"},
+                  {"what": "Quarterly vendor review", "due": day(13), "kind": "meeting"},
+                  {"what": "Plan next quarter's catalog import", "due": day(38), "kind": "milestone"}])
     put("docs.json", session="Docs Site", persona="Piper", updated=stamp(4 * 60),
         working_on="rewriting the quick start",
         upcoming=[{"what": "Docs freeze", "due": day(6), "kind": "milestone"},
-                  {"what": "Review the quick start rewrite", "due": day(3), "kind": "todo", "yours": True},
-                  {"what": "Publish the quick start", "due": day(6), "kind": "deploy", "yours": True}])
+                  {"what": "Review the quick start rewrite", "due": day(3), "kind": "todo"},
+                  {"what": "Publish the quick start", "due": day(6), "kind": "deploy"}])
     put("notes.json", session="Release Notes", persona="Piper", updated=stamp(50 * 60),
         upcoming=[{"what": "Send the 2.4 release notes to the partner list", "due": day(-3),
-                   "kind": "deadline", "yours": True}])
+                   "kind": "deadline"}])
     put("newsletter.json", session="Newsletter", updated=stamp(20 * 60),
-        upcoming=[{"what": "Approve the autumn newsletter draft", "due": day(0), "kind": "deadline", "yours": True},
+        upcoming=[{"what": "Approve the autumn newsletter draft", "due": day(0), "kind": "deadline"},
                   {"what": "Team sync", "due": day(1), "kind": "meeting"},
-                  {"what": "Plan the autumn newsletter", "due": day(1), "kind": "meeting", "yours": True},
-                  {"what": "Send the autumn newsletter", "due": day(3), "kind": "deploy", "yours": True}])
+                  {"what": "Plan the autumn newsletter", "due": day(1), "kind": "meeting"},
+                  {"what": "Send the autumn newsletter", "due": day(3), "kind": "deploy"}])
     put("lint.json", session="wt-billing-lint", updated=stamp(60), questions=["Lint rule needs a decision"])
     # Finished sessions' status files, quiet for days with nothing open, for the prune list: two unnamed (a
     # transcript with no title, a generated name with no transcript), one the user named, and one whose
@@ -156,7 +155,7 @@ def build(root, now=None, parent_pid=None, helper_pid=None):
     _write(os.path.join(pruned, "pricing-page.json"), {
         "session": "Pricing Page", "sessionId": RESUME_SIDS[0], "updated": stamp(20 * 3600),
         "working_on": "new annual plans on the pricing page",
-        "upcoming": [{"what": "Check the price list again", "due": day(3), "kind": "checkin", "yours": True}]})
+        "upcoming": [{"what": "Check the price list again", "due": day(3), "kind": "checkin"}]})
     _write(os.path.join(pruned, "status-page.json"), {
         "session": "Status Page", "sessionId": RESUME_SIDS[1], "updated": stamp(52 * 3600),
         "working_on": "moving the status page to the new host", "questions": ["Keep the old URL as a redirect?"]})

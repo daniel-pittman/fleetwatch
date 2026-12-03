@@ -1,6 +1,6 @@
  fleetwatch | Sun Oct 18 2:00 PM MDT
  4 questions | 1 stuck | 1 overdue | 2 need a date | 2 working | 1 idle | 2
-   coming up this week (1 yours)
+   coming up this week
 === FOR YOU ====================================================================
  Stuck Session (R...  stuck on a prompt for 6 min | 1 helper | updated 6 min ago
    Overdue (Oct 10): Overdue thing
@@ -17,9 +17,9 @@
    Needs a date: Write the ITS ticket
 === COMING UP ==================================================================
  OVERDUE   Oct 10            +  Overdue thing                     Stuck Session
- THIS WEEK tomorrow 10:00 AM o  Team meeting                             Worker
+ THIS WEEK tomorrow 10:00 AM +  Team meeting                             Worker
            Oct 22            +  Pens down for LA applications             Asker
- NEXT 2 WK Oct 28            ^  Dev deploy                         Asker+Worker
+ NEXT 2 WK Oct 28            +  Dev deploy                         Asker+Worker
            Nov 5             +  Faculty interviews                       Worker
  LATER     1 more, first Mar 1 (Spring launch) | fleetwatch --horizon 90d
  NO DATE   Asker      + Email the registrar about the term dates

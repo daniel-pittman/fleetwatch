@@ -9,6 +9,12 @@ from datetime import datetime
 from . import data, write_status
 
 
+class _RemovedTheirs(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        raise write_status.StatusError("--theirs was removed in 1.4: every to-do is shown to you; "
+                                       "keep a session's own task in its notes", 2)
+
+
 def parser():
     p = argparse.ArgumentParser(prog="fleetwatch status", description="Change this session's status by intent.")
     p.add_argument("--sessions-dir")
@@ -21,7 +27,7 @@ def parser():
     add.add_argument("what")
     add.add_argument("--due", required=True)
     add.add_argument("--kind", choices=sorted(data.KINDS), default="todo")
-    add.add_argument("--theirs", "--not-yours", dest="not_yours", action="store_true")
+    add.add_argument("--theirs", "--not-yours", action=_RemovedTheirs, nargs=0, help=argparse.SUPPRESS)
     for action in ("done", "remove"):
         cmd = todo_sub.add_parser(action)
         cmd.add_argument("match", help="an item ID or unique part of its text")
@@ -91,12 +97,12 @@ def _show(doc, out, as_json):
 
 
 def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
-    args = parser().parse_args(argv)
-    paths = dict(paths or data.default_paths())
-    for key, value in (("sessions", args.sessions_dir), ("status", args.status_dir)):
-        if value:
-            paths[key] = value
     try:
+        args = parser().parse_args(argv)
+        paths = dict(paths or data.default_paths())
+        for key, value in (("sessions", args.sessions_dir), ("status", args.status_dir)):
+            if value:
+                paths[key] = value
         if ppids is None:
             ppids = data.Ancestry(paths.get("ps"))
         rec = write_status.find_record(paths["sessions"], ppids,
@@ -128,8 +134,7 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
             if args.command == "todo":
                 entries = doc.setdefault("upcoming", [])
                 if args.action == "add":
-                    item = {"what": args.what, "due": args.due, "kind": args.kind,
-                            "yours": not args.not_yours}
+                    item = {"what": args.what, "due": args.due, "kind": args.kind}
                     item = write_status.validate({"upcoming": [item]})["upcoming"][0]
                     used = {x.get("id") for x in entries if isinstance(x, dict)}
                     item["id"] = write_status.new_id(used)
