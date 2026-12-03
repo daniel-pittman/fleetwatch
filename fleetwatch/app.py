@@ -79,6 +79,8 @@ HELP_NOTES = [
     "A Watches section on Needs you lists what a stopped session's watches found on GitHub: counts and issue "
     "or PR numbers only. Enter goes to the owner session, which reads them with `fleetwatch watch report`.",
     "Snoozed and done to-dos are the board's own memory; it never edits a session's status file.",
+    "Group headers show nonzero counts of what needs you: prompts, questions, overdue, due today and other "
+    "to-dos. In a narrow terminal those shorten to ! prompt, ? question, ⏰ overdue, ◷ due today and ✎ to-do.",
 ]
 HELP_RESUME = [
     ("Enter", "resume here: fleetwatch exits and this terminal becomes the session"),
@@ -379,7 +381,13 @@ class FoldList(ScrollView, can_focus=True):
             self._by_key[node.key] = node
             glyph = (OPEN if self.is_open(node) else SHUT) if node.expandable else " "
             first = len(lines)
-            head = node.head if self.is_open(node) or node.head_shut is None else node.head_shut
+            if not self.is_open(node) and node.head_shut is not None:
+                head = node.head_shut
+            elif node.head_forms:
+                room = width - depth * 2 - 2 - node.hang
+                head = next((f for f in node.head_forms if f.cell_len <= room), node.head_forms[-1])
+            else:
+                head = node.head
             if node.expandable:
                 self._glyph_x[len(lines)] = depth * 2
             for ln in wrap(Text(glyph + " "), head, depth * 2, node.hang):
