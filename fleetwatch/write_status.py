@@ -402,19 +402,21 @@ def _matches_selector(item, selector):
     return selector == item.get("id") or selector.casefold() == item_label(item).casefold()
 
 
+def _selector_matches(entries, selector):
+    return [i for i, x in enumerate(entries) if isinstance(x, dict) and _matches_selector(x, selector)]
+
+
 def _named_items(before, selectors, flag):
     named = set()
     for selector in selectors:
-        matches = [(i, x) for i, x in enumerate(before) if isinstance(x, dict) and
-                   _matches_selector(x, selector)]
+        matches = _selector_matches(before, selector)
         if len(matches) != 1:
-            candidates = matches if matches else [(i, x) for i, x in enumerate(before)
-                                                  if isinstance(x, dict)]
+            candidates = [before[i] for i in matches] if matches else [x for x in before if isinstance(x, dict)]
             listing = "; ".join("%s %s" % (x.get("id", "(no id)"), item_label(x))
-                                for _, x in candidates) or "(none)"
+                                for x in candidates) or "(none)"
             raise StatusError("--%s %r matches %d items; candidates: %s" %
                               (flag, selector, len(matches), listing), 2)
-        named.add(matches[0][0])
+        named.add(matches[0])
     return named
 
 
@@ -463,19 +465,41 @@ def _pair_upcoming(before, after):
     return pairs
 
 
-def _check_due_dates(submitted, prior):
+def _due_warning(before, after, old_index, index):
+    old, item = before[old_index], after[index]
+    label = shown(item["what"], None)
+    ident = old.get("id")
+
+    def selects_item(selector):
+        return (_selector_matches(before, selector) == [old_index] and
+                [i for i in _selector_matches(after, selector) if not after[i].get("done")] == [index])
+
+    if isinstance(ident, str) and ident and ident == item.get("id") and ident == shown(ident, None) and selects_item(ident):
+        selector = ident
+    else:
+        selector = item_label(old)
+        if selector != label or not selects_item(selector):
+            guidance = "its text is ambiguous for --change. Give" if selector == label else "give"
+            return ("upcoming item %r has no due date; %s it a due date in upcoming or finish it "
+                    "with fleetwatch status todo done." % (label, guidance))
+    flag = "--change=" if selector.startswith("-") else "--change "
+    quoted = "'" + selector.replace("'", "'\"'\"'") + "'"
+    return ("upcoming item %r has no due date; give it one (%s%s) or finish it with "
+            "fleetwatch status todo done." % (label, flag, quoted))
+
+
+def _check_due_dates(before, after, pairs, submitted_count):
     """Require dates in the payload, except for unchanged undated items from the stored file."""
     warnings = []
-    for index, item in enumerate(submitted):
+    prior = {index: old_index for old_index, index in pairs.items()}
+    for index, item in enumerate(after[:submitted_count]):
         if item.get("due") is not None or item.get("done"):
             continue
-        old = prior.get(index, {})
-        label = shown(item["what"], None)
-        if not _same_upcoming(old, item):
+        old_index = prior.get(index)
+        if old_index is None or not _same_upcoming(before[old_index], item):
+            label = shown(item["what"], None)
             raise StatusError("bad upcoming item %r: %s" % (label, DUE_REQUIRED))
-        selector = shown(old.get("id") or item.get("id") or label, None)
-        warnings.append("upcoming item %r has no due date; give it one (--change %r) or finish it with "
-                        "fleetwatch status todo done." % (label, selector))
+        warnings.append(_due_warning(before, after, old_index, index))
     return warnings
 
 
@@ -497,9 +521,9 @@ def guard_changes(old, doc, drops, changes, submitted_count):
     before = old.get("upcoming", []) if isinstance(old, dict) else []
     after = doc.get("upcoming", [])
     if not isinstance(before, list):
-        return [], _check_due_dates(after[:submitted_count], {})
+        return [], _check_due_dates([], after, {}, submitted_count)
     pairs = _pair_upcoming(before, after)
-    warnings = _check_due_dates(after[:submitted_count], {index: before[i] for i, index in pairs.items()})
+    warnings = _check_due_dates(before, after, pairs, submitted_count)
     removed = []
     named_drops = _named_items(before, drops, "drop")
     named_changes = _named_items(before, changes, "change")

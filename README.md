@@ -532,7 +532,7 @@ fleetwatch status clear --questions
 
 `done`, `remove` and `answer` accept an item ID prefix of at least four characters or a unique part of its text. An empty or ambiguous match is refused, with candidates listed. `todo remove` and `clear` are intentional removals; use `show` first to review the current file.
 
-`todo add` requires `--due`. Stored undated items still appear under **Needs a date** and can be carried through single changes. Finish one with `fleetwatch status todo done ID-OR-TEXT`, or include it with a `due` date in a full write using `--change ID-OR-TEXT`.
+`todo add` requires `--due`. Stored undated items still appear under **Needs a date** and can be carried through single changes. Finish one with `fleetwatch status todo done ID-OR-TEXT`, or include it with a `due` date in a full write.
 
 Every fleet lesson area reaches the session by default. Use `status scope` to list areas turned off, and `status scope AREA off` or `on` to change one. Area keys use collapsed whitespace and case folding, take 1 to 40 characters, and exclude control characters. You can turn off up to 20 areas. The `everyone` area reaches every session.
 
@@ -569,7 +569,7 @@ Remove `yours` from each entry you send and keep a session's own tasks in its no
 bad upcoming item 'Pick a venue': every to-do needs a due date (YYYY-MM-DD or an ISO date-time with an offset)
 ```
 
-An unchanged undated item already in the session's file can be resubmitted. `write-status` warns once per such item. To resolve the warning, supply `due` and use `--change ID-OR-TEXT`, or finish the item with `fleetwatch status todo done ID-OR-TEXT`.
+An unchanged undated item already in the session's file can be resubmitted. `write-status` warns once per such item. Supply `due` on its own, or finish the item with `fleetwatch status todo done ID-OR-TEXT`. If you also change the item's text or kind, use `--change ID-OR-TEXT` with an ID already stored in the file or unique item text. `status show` can display a generated ID for an item that has no stored ID yet. If the text matches multiple items, add the date by itself first.
 
 #### Upgrading to 1.5
 

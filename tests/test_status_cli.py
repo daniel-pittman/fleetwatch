@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,9 @@ class StatusCLI(unittest.TestCase):
                  "(YYYY-MM-DD or an ISO date-time with an offset)\n")
     due_warning = ("fleetwatch write-status: warning: upcoming item %r has no due date; give it one "
                    "(--change '%s') or finish it with fleetwatch status todo done.")
+    ambiguous_due_warning = ("fleetwatch write-status: warning: upcoming item %r has no due date; its text is "
+                             "ambiguous for --change. Give it a due date in upcoming or finish it with "
+                             "fleetwatch status todo done.")
 
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -132,9 +136,8 @@ class StatusCLI(unittest.TestCase):
         result = self.cli("write-status", payload={"upcoming": [venue, form, form], "working_on": "Planning"})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([line for line in result.stderr.splitlines() if "warning:" in line],
-                         [self.due_warning % (venue["what"], venue["id"]),
-                          self.due_warning % (form["what"], form["what"]),
-                          self.due_warning % (form["what"], form["what"])])
+                         [self.due_warning % (venue["what"], venue["id"])] +
+                         [self.ambiguous_due_warning % form["what"]] * 2)
         before = json.loads(self.target.read_text())
         dated = dict(venue, due="2026-12-10T09:00:00-07:00")
         args = ("write-status", "--change", venue["id"])
@@ -152,6 +155,44 @@ class StatusCLI(unittest.TestCase):
         self.assertEqual((result.returncode, result.stderr), (0, ""))
         self.assertEqual(json.loads(result.stdout)["upcoming"], [dict(item, due="2026-12-10")])
 
+    def test_warning_uses_stored_text_when_status_show_displays_an_unsaved_id(self):
+        legacy = {"what": "Pick a venue", "kind": "todo"}
+        self.store(legacy)
+        result = self.cli("status", "show")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        ident = next(line.split()[0] for line in result.stdout.splitlines() if "Pick a venue" in line)
+        item = dict(legacy, id=ident)
+        dated = dict(item, due="2026-12-10")
+        preview = self.cli("write-status", "--dry-run", payload={"upcoming": [item]})
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        self.assertIn(self.due_warning % (legacy["what"], legacy["what"]), preview.stderr)
+        result = self.cli("write-status", "--change", legacy["what"], payload={"upcoming": [dated]})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(self.target.read_text())["upcoming"], [dated])
+
+    def test_warning_does_not_suggest_ambiguous_text_for_change(self):
+        legacy = {"what": "Pick a venue", "kind": "todo"}
+        dated = dict(legacy, due="2026-12-10")
+        for prior, submitted in (([dated, legacy], [dated, legacy]), ([legacy], [legacy, dated])):
+            with self.subTest(prior=prior, submitted=submitted):
+                self.store(*prior)
+                result = self.cli("write-status", payload={"upcoming": submitted})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("its text is ambiguous for --change", result.stderr)
+                self.assertNotIn("(--change 'Pick a venue')", result.stderr)
+                dated_items = [dict(item, due=item.get("due", "2026-12-11")) for item in submitted]
+                result = self.cli("write-status", payload={"upcoming": dated_items})
+                self.assertEqual((result.returncode, "warning:" in result.stderr), (0, False), result.stderr)
+
+    def test_warning_quotes_text_that_starts_with_a_dash_and_contains_quotes(self):
+        item = {"what": "-- Review Alex's \"draft\"", "kind": "todo"}
+        self.store(item)
+        result = self.cli("write-status", "--dry-run", payload={"upcoming": [item]})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        options, _ = result.stderr.split("give it one (", 1)[1].split(") or finish", 1)
+        result = self.cli("write-status", *shlex.split(options), payload={"upcoming": [dict(item, due="2026-12-10")]})
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_unchanged_undated_items_can_be_reordered_with_the_same_text(self):
         venue = {"what": "Pick a venue", "kind": "todo"}
         deadline = dict(venue, due="2026-12-10")
@@ -160,7 +201,7 @@ class StatusCLI(unittest.TestCase):
         result = self.cli("write-status", payload={"upcoming": [venue, deadline, checkin]})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([line for line in result.stderr.splitlines() if "warning:" in line],
-                         [self.due_warning % (venue["what"], venue["what"])] * 2)
+                         [self.ambiguous_due_warning % venue["what"]] * 2)
 
     def test_explicit_id_stays_with_undated_carry_in_either_order(self):
         legacy = {"what": "Pick a venue", "kind": "todo", "id": "abcd1234"}
