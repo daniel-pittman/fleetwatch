@@ -5,7 +5,7 @@ import sys
 from datetime import datetime, timezone
 
 from .views import needs_parts
-from .data import (BUCKET_LABELS, BUCKET_ORDER, DEFAULT_HORIZON_DAYS, MARKERS_ASCII, MARKERS_UTF8,
+from .data import (BUCKET_LABELS, BUCKET_ORDER, DEFAULT_HORIZON_DAYS, ITEM_MARKER,
                    LOCAL_TZ, WIDTH, ago, build_view, clean, collect, day, due_label, human, is_utf8,
                    plural, short_name, task_label, timeline_rows, trunc)
 
@@ -23,7 +23,7 @@ def to_json(sections, stale, now, window_s, warnings, horizon_days=DEFAULT_HORIZ
         return out
     view = build_view(sections, now, horizon_days, stale)
     upcoming = [{"what": r["what"], "due": r["due"].isoformat() if r["due"] else None,
-                 "has_time": r["has_time"], "kind": r["kind"], "yours": r["yours"],
+                 "has_time": r["has_time"], "kind": r["kind"], "yours": True,
                  "sessions": [clean(n) for n in r["sessions"]], "bucket": r["bucket"],
                  "overdue": r["red"]} for r in timeline_rows(view["timeline"])]
     return {
@@ -37,9 +37,8 @@ def to_json(sections, stale, now, window_s, warnings, horizon_days=DEFAULT_HORIZ
     }
 
 
-def marker_for(row, utf8):
-    key = "yours" if row["yours"] else row["kind"]
-    return MARKERS_UTF8[key] if utf8 else (MARKERS_ASCII[key], 1)
+def marker_for(utf8):
+    return ITEM_MARKER if utf8 else "+"
 
 
 def row_sessions(row, width):
@@ -57,7 +56,7 @@ def coming_up_lines(tl, now, width, utf8):
     lab = 11
 
     def row_line(first, bname, row):
-        mk, cells = marker_for(row, utf8)
+        mk = marker_for(utf8)
         used = lab + datew + 1 + 2 + 1
         nm = row_sessions(row, width)
         room = width - used - 1
@@ -70,7 +69,7 @@ def coming_up_lines(tl, now, width, utf8):
         head = " %-9s " % BUCKET_LABELS[bname] if first else " " * lab
         line = [(head, ("1;31" if bname == "overdue" else "1") if first else None),
                 (due_label(row, now).ljust(datew) + " ", red),
-                (mk + " " * (2 - cells) + " ", red), (what, red)]
+                (mk + "  ", red), (what, red)]
         if nm:
             line += [(" " * gap, None), (nm, "2")]
         return line
@@ -106,7 +105,7 @@ def coming_up_lines(tl, now, width, utf8):
                 head = " %-9s " % "NO DATE" if not lines else " " * lab
                 nm = names[key].ljust(namew) if i == 0 else " " * namew
                 plen = len(head) + namew + 2
-                wrapped = wrap_words([(marker_for(row, utf8)[0], None)] + tokens(row["what"]),
+                wrapped = wrap_words([(marker_for(utf8), None)] + tokens(row["what"]),
                                      width, "", plen, " " * plen)
                 wrapped[0][0:1] = [(head, "1" if not lines else None), (nm, "2"), ("  ", None)]
                 lines += wrapped
@@ -323,9 +322,9 @@ def render(sections, stale, now, color, warnings, width=WIDTH, utf8=True, show_a
     if view["quiet"]:
         tail += dot + "%d quiet" % len(view["quiet"])
     tail += dot + "%d idle" % len(view["idle"])
-    week = [r for r in tl["buckets"]["this_week"] if not r["past"]]
+    week = tl["buckets"]["this_week"]
     if week:
-        tail += dot + "%d coming up this week (%d yours)" % (len(week), sum(1 for r in week if r["yours"]))
+        tail += dot + "%d coming up this week" % len(week)
     words += [sep] + tokens(tail)
     head = [[(trunc(title, width, utf8), "1")]]
     for ln in wrap_words(words, width, " ", 1, "   "):

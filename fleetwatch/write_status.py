@@ -10,7 +10,7 @@ import re
 import sys
 import time
 import unicodedata
-from datetime import datetime, timedelta
+from datetime import datetime
 import uuid
 
 from . import data, prune, watches
@@ -125,8 +125,7 @@ DUE_SYNONYMS = ("when", "date", "by", "deadline", "due_date", "on")
 
 def _check_upcoming_shape(x):
     """Refuse an upcoming item a reader would misread: an unknown key (it would be dropped, so
-    a date under the wrong name is lost), an unknown kind, or one of the owner's items with no date.
-    Every item of theirs carries a date."""
+    a date under the wrong name is lost) or an unknown kind. The legacy flag must be a boolean."""
     if not isinstance(x, dict):
         return  # parse_upcoming_item names this one
     if x.get("done") is not None and not isinstance(x["done"], bool):
@@ -141,15 +140,12 @@ def _check_upcoming_shape(x):
     if kind is not None and kind not in data.KINDS:
         raise StatusError("bad upcoming item: kind %r is not one of %s"
                           % (data.clean(str(kind)), ", ".join(sorted(data.KINDS))))
-    if x.get("yours") is True and x.get("due") is None:
-        what = data.clean(x.get("what")) if isinstance(x.get("what"), str) else "?"
-        raise StatusError("bad upcoming item %r: an item of yours needs a due date. If the real "
-                          "date is unknown, use \"kind\": \"checkin\" with the day you should look "
-                          "at it again" % what)
+    if "yours" in x and not isinstance(x["yours"], bool):
+        raise StatusError("bad upcoming item: yours must be a boolean")
 
 
-def validate(payload):
-    """The cleaned fields from stdin; StatusError when the payload is malformed."""
+def validate(payload, warnings=None):
+    """The cleaned fields from stdin, with optional warnings. Malformed input raises StatusError."""
     if not isinstance(payload, dict):
         raise StatusError("the payload must be a JSON object")
     extra = sorted(set(payload) - set(FIELDS) - set(STAMPED))
@@ -190,6 +186,7 @@ def validate(payload):
             if not isinstance(val, list):
                 raise StatusError("upcoming must be a list")
             items = []
+            warned = set()
             for x in val:
                 _check_upcoming_shape(x)
                 try:
@@ -197,13 +194,20 @@ def validate(payload):
                 except (ValueError, TypeError) as exc:
                     label = data.clean(x.get("what", "?")) if isinstance(x, dict) else "?"
                     raise StatusError("bad upcoming item %r (%s)" % (label, data.clean(exc))) from None
-                clean_item = {"what": item["what"], "kind": item["kind"], "yours": item["yours"]}
+                clean_item = {"what": item["what"], "kind": item["kind"]}
                 if x.get("due") is not None:
                     clean_item["due"] = x["due"]
                 if "id" in x:
                     clean_item["id"] = x["id"]
                 if x.get("done"):
                     clean_item["done"] = True
+                if warnings is not None and x.get("yours") is False:
+                    identity = x.get("id") or (item["what"], item["kind"], item["due"], item["has_time"])
+                    if identity not in warned:
+                        warned.add(identity)
+                        warnings.append('upcoming item %r says "yours": false; every upcoming item is now '
+                                        "shown to you. Keep a session's own task in its notes, not in upcoming. "
+                                        "The yours key is refused from the next release." % item["what"])
                 items.append(clean_item)
             out[key] = items
         elif key == "watches":
@@ -418,8 +422,8 @@ def _named_items(before, selectors, flag):
     return named
 
 
-def guard_changes(old, doc, drops, changes, now):
-    """Refuse silent removal or weakening of protected upcoming items."""
+def guard_changes(old, doc, drops, changes):
+    """Refuse silent removal or weakening of any stored upcoming item."""
     before = old.get("upcoming", []) if isinstance(old, dict) else []
     after = doc.get("upcoming", [])
     if not isinstance(before, list):
@@ -456,22 +460,13 @@ def guard_changes(old, doc, drops, changes, now):
                               % (item_label(item), selector), 2)
         if replacement and replacement.get("due") is not None and data.to_epoch(replacement["due"]) is None:
             raise StatusError("invalid due for item %r" % item_label(replacement), 2)
-        try:
-            due_date = data.parse_due(due)[0].date() if due is not None else None
-        except (ValueError, TypeError):
-            due_date = None
-        today = (now or datetime.now().astimezone()).date()
-        protected = item.get("yours") is True or (due_date is not None and due_date <= today + timedelta(days=7))
         weakened = bool(replacement and not done and
-                        ((item.get("yours") is True and replacement.get("yours") is not True) or
-                         (item.get("yours") is True and item.get("id") and
-                          replacement.get("id") == item["id"] and
+                        ((item.get("id") and replacement.get("id") == item["id"] and
                           (item.get("what") != replacement.get("what") or
                            item.get("kind", "milestone") != replacement.get("kind", "milestone"))) or
                          (due is not None and (replacement.get("due") is None or
                           data.to_epoch(replacement["due"]) > data.to_epoch(due)))))
-        if protected and not done and ((replacement is None and not named_drop) or
-                                       (weakened and not named_change)):
+        if not done and ((replacement is None and not named_drop) or (weakened and not named_change)):
             action = "change" if weakened else "drop"
             raise StatusError("refusing to %s protected item %r; use --%s %r or fleetwatch status todo %s"
                               % (action, item_label(item), action, item.get("id") or item_label(item),
@@ -541,10 +536,18 @@ def build_document(fields, name, session_id, now=None):
     return doc
 
 
+def _document_json(doc):
+    upcoming = doc.get("upcoming")
+    if isinstance(upcoming, list):
+        doc = {**doc, "upcoming": [{k: v for k, v in item.items() if k != "yours"}
+                                  if isinstance(item, dict) else item for item in upcoming]}
+    return json.dumps(doc, indent=1, ensure_ascii=False)
+
+
 def write_document(folder, doc):
     """Write doc atomically as <slug>.json, then remove other files holding the same sessionId."""
     target = os.path.join(folder, slug(doc["session"]) + ".json")
-    atomic_write(target, json.dumps(doc, indent=1, ensure_ascii=False) + "\n")
+    atomic_write(target, _document_json(doc) + "\n")
     removed = []
     for path in sorted(glob.glob(os.path.join(folder, "*.json"))):
         if os.path.abspath(path) == os.path.abspath(target):
@@ -574,7 +577,7 @@ def build_parser():
     p.add_argument("--drop", action="append", default=[], metavar="ID-OR-TEXT",
                    help="allow removal of this protected upcoming item")
     p.add_argument("--change", action="append", default=[], metavar="ID-OR-TEXT",
-                   help="allow changing ownership or delaying this protected upcoming item")
+                   help="allow changing the text, kind, or due date of this protected upcoming item")
     p.add_argument("--sessions-dir")
     p.add_argument("--status-dir")
     return p
@@ -606,7 +609,10 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
             payload = json.loads(raw)
         except ValueError as exc:
             raise StatusError("stdin is not valid JSON (%s)" % data.clean(exc)[:60]) from None
-        doc = build_document(validate(payload), name, sid, now)
+        warnings = []
+        doc = build_document(validate(payload, warnings), name, sid, now)
+        for warning in warnings:
+            print("fleetwatch write-status: warning: " + warning, file=err)
         if "cadence_min" in payload and "working_on" not in payload:
             print("fleetwatch write-status: note: a looping session should write working_on every firing",
                   file=err)
@@ -631,7 +637,7 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
             for field, entries in carried.items():
                 doc[field] = list(doc.get(field, [])) + [x for x in entries if not _holds(doc.get(field, []), x)]
             removed_q = removed_questions(old, doc)
-            removed = guard_changes(old, doc, args.drop, args.change, now)
+            removed = guard_changes(old, doc, args.drop, args.change)
             doc["upcoming"] = [x for x in doc.get("upcoming", []) if not x.get("done")] if "upcoming" in doc else doc.get("upcoming", [])
             if "upcoming" not in payload and not taken and not carried.get("upcoming"):
                 doc.pop("upcoming", None)
@@ -639,7 +645,7 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
             if not doc.get("scope"):
                 doc.pop("scope", None)
             if args.dry_run:
-                print(json.dumps(doc, indent=1, ensure_ascii=False), file=out)
+                print(_document_json(doc), file=out)
                 return 0
             parked = set_aside(paths["status"], aside)
             target, _ = write_document(paths["status"], doc)

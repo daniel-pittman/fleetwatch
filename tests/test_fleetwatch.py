@@ -595,9 +595,9 @@ def mtn(y, mo, d, h=12, mi=0):
     return data.datetime(y, mo, d, h, mi, tzinfo=data.LOCAL_TZ)
 
 
-def item(what, due=None, kind="milestone", yours=False, session="S"):
+def item(what, due=None, kind="milestone", session="S"):
     due_dt, has_time = (data.parse_due(due) if due else (None, False))
-    return {"what": what, "due": due_dt, "has_time": has_time, "kind": kind, "yours": yours,
+    return {"what": what, "due": due_dt, "has_time": has_time, "kind": kind,
             "session": session}
 
 
@@ -645,59 +645,57 @@ class TimelineTests(unittest.TestCase):
 
     def test_overdue_rules(self):
         now = mtn(2026, 10, 18, 15)
-        self.assertEqual(bucket_of("2026-10-16", now, yours=True), "overdue")
+        self.assertEqual(bucket_of("2026-10-16", now), "overdue")
         self.assertEqual(bucket_of("2026-10-16", now, kind="deadline"), "overdue")
-        tl = data.build_timeline([item("a", "2026-10-16", yours=True),
+        tl = data.build_timeline([item("a", "2026-10-16"),
                                    item("b", "2026-10-16", kind="deadline"),
                                    item("c", "2026-10-17", kind="deploy"),
                                    item("d", "2026-10-16", kind="milestone")], now.timestamp())
         red = {r["what"]: r["red"] for r in tl["buckets"]["overdue"]}
-        self.assertEqual(red, {"a": True, "b": True})
-        self.assertEqual([r["what"] for r in tl["buckets"]["this_week"]], ["c"])   # recent past, not red
-        self.assertFalse(tl["buckets"]["this_week"][0]["red"])
-        self.assertIsNone(bucket_of("2026-10-16", now, kind="milestone"))   # over a day old: dropped
+        self.assertEqual(red, {"a": True, "b": True, "c": True, "d": True})
+        self.assertEqual(tl["buckets"]["this_week"], [])
         # a time earlier today is past; the same date alone is not
-        self.assertEqual(bucket_of("2026-10-18T09:00:00-06:00", now, yours=True), "overdue")
-        self.assertEqual(bucket_of("2026-10-18", now, yours=True), "this_week")
+        self.assertEqual(bucket_of("2026-10-18T09:00:00-06:00", now), "overdue")
+        self.assertEqual(bucket_of("2026-10-18", now), "this_week")
 
-    def test_undated_only_when_yours(self):
+    def test_all_undated_items_are_bucketed(self):
         now = mtn(2026, 10, 18, 15)
-        tl = data.build_timeline([item("mine", yours=True), item("theirs")], now.timestamp())
-        self.assertEqual([r["what"] for r in tl["buckets"]["no_date"]], ["mine"])
-        self.assertEqual(len(data.timeline_rows(tl)), 1)
+        tl = data.build_timeline([item("First"), item("Second")], now.timestamp())
+        self.assertEqual([r["what"] for r in tl["buckets"]["no_date"]], ["First", "Second"])
+        self.assertEqual(len(data.timeline_rows(tl)), 2)
 
     def test_dedup_across_sessions(self):
         now = mtn(2026, 10, 18, 15)
         tl = data.build_timeline([
             item("LA go-live", "2026-10-28", session="BA"),
-            item("la  GO-live", "2026-10-28", session="Robin", yours=True),
+            item("la  GO-live", "2026-10-28", session="Robin"),
             item("LA go-live", "2026-10-29", session="Other"),
-            item("todo", session="BA", yours=True), item("todo", session="Robin", yours=True)],
+            item("todo", session="BA"), item("todo", session="Robin")],
             now.timestamp())
         rows = tl["buckets"]["next_2_wk"]
         self.assertEqual(len(rows), 2)
         self.assertEqual(rows[0]["sessions"], ["BA", "Robin"])
-        self.assertTrue(rows[0]["yours"])
+        self.assertNotIn("yours", rows[0])
         self.assertEqual(tl["buckets"]["no_date"][0]["sessions"], ["BA", "Robin"])
 
     def test_malformed_items_warn_and_skip(self):
         w = []
         sf = {"upcoming": ["str", {"due": "2026-10-21"}, {"what": "bad date", "due": "next week"},
-                           {"what": "bad yours", "yours": "yes"}, {"what": "ok", "due": "2026-10-21"},
+                           {"what": "ok", "due": "2026-10-21"},
                            {"what": "unknown kind", "kind": "party"}]}
         got = data.session_upcoming(sf, "Alpha", w)
         self.assertEqual([g["what"] for g in got], ["ok", "unknown kind"])
         self.assertEqual(got[1]["kind"], "milestone")
-        self.assertEqual(len(w), 4)
+        self.assertEqual(len(w), 3)
         self.assertTrue(all("Alpha" in x for x in w))
         w = []
         self.assertEqual(data.session_upcoming({"upcoming": "oops"}, "Beta", w), [])
         self.assertEqual(len(w), 1)
 
-    def test_remind_maps_to_yours_todo_without_date(self):
+    def test_remind_maps_to_todo_without_date(self):
         got = data.session_upcoming({"remind": ["#643 ITS", {"q": "second", "since": None}]}, "A", [])
-        self.assertEqual([(g["what"], g["kind"], g["yours"], g["due"]) for g in got],
-                         [("#643 ITS", "todo", True, None), ("second", "todo", True, None)])
+        self.assertEqual([(g["what"], g["kind"], g["due"]) for g in got],
+                         [("#643 ITS", "todo", None), ("second", "todo", None)])
 
     def test_clean_on_what(self):
         evil = "\x1b[2J\x1b]0;x\x07"
@@ -738,7 +736,7 @@ class ComingUpScreenTests(unittest.TestCase):
         self.assertIn("1 more, first ", text)
         self.assertIn("fleetwatch --horizon 90d", text)
         self.assertIn("NO DATE   Billing API  ✎ Add ticket to trust our mail", text)
-        self.assertNotIn("Past milestone", text)
+        self.assertIn("Past milestone", text)
         self.assertTrue(all(len(ln) <= 120 for ln in text.splitlines()))
         ascii_text = render_env(e, width=120, utf8=False)
         ascii_text.encode("ascii")
@@ -747,14 +745,14 @@ class ComingUpScreenTests(unittest.TestCase):
         e = up_env(self.items(), name="Billing API")
         lines = render_env(e, width=120).splitlines()
         row = [ln for ln in lines if "Feedback window opens" in ln][0]
-        self.assertIn("◆", row)
+        self.assertIn("✎", row)
         self.assertTrue(row.endswith("Billing API"))
         self.assertEqual(len(row), 120 - 1)
         dead = [ln for ln in lines if "LA go-live" in ln][0]
-        self.assertIn("▲", dead)
-        self.assertIn("✎", [ln for ln in lines if "Symposium" in ln][-1])   # yours wins over kind
+        self.assertIn("✎", dead)
+        self.assertIn("✎", [ln for ln in lines if "Symposium" in ln][-1])
         e = up_env([{"what": "Dead", "due": dstr(3), "kind": "deadline"}])
-        self.assertIn("⏰", render_env(e))
+        self.assertIn("✎", render_env(e))
 
     def test_today_tomorrow_and_time(self):
         e = up_env([{"what": "A", "due": dstr(0)}, {"what": "B", "due": dstr(1)},
@@ -764,7 +762,7 @@ class ComingUpScreenTests(unittest.TestCase):
         self.assertRegex(text, r"tomorrow\s+\S\s+B")
         self.assertRegex(text, r"(today|Oct \d+|[A-Z][a-z]{2} \d+) \d+:\d\d [AP]M")
 
-    def test_overdue_colour_only_for_yours_or_deadline(self):
+    def test_overdue_color_for_every_kind(self):
         e = up_env([{"what": "Mine", "due": dstr(-2), "kind": "milestone", "yours": True},
                     {"what": "Dead", "due": dstr(-2), "kind": "deadline"},
                     {"what": "Recent", "due": dstr(-1), "kind": "deploy"}])
@@ -774,15 +772,16 @@ class ComingUpScreenTests(unittest.TestCase):
             return any("\033[1;31m" in seg and w in seg for seg in line.split("\033[0m"))
         self.assertTrue(red("Mine"))
         self.assertTrue(red("Dead"))
-        self.assertFalse(red("Recent"))
+        self.assertTrue(red("Recent"))
 
     def test_header_counts(self):
         e = up_env(self.items())
         text = render_env(e)
-        self.assertIn("1 coming up this week (0 yours)", text)
-        self.assertIn("1 overdue", text)
+        self.assertIn("1 coming up this week", text)
+        self.assertNotIn("yours", text)
+        self.assertIn("2 overdue", text)
         colored = render_env(e, color=True)
-        self.assertIn("\033[1;31m1\033[0m \033[1;31moverdue\033[0m", colored)
+        self.assertIn("\033[1;31m2\033[0m \033[1;31moverdue\033[0m", colored)
         quiet = render_env(up_env([{"what": "x", "due": dstr(30)}]))
         self.assertNotIn("overdue", quiet)
         self.assertNotIn("coming up this week", quiet)
@@ -841,7 +840,8 @@ class ComingUpScreenTests(unittest.TestCase):
         self.assertEqual(got["Summer Learning Series proposal"]["bucket"], "later")
         self.assertEqual(got["Add ticket to trust our mail"]["bucket"], "no_date")
         self.assertEqual(got["Add ticket to trust our mail"]["sessions"], ["Alpha"])
-        self.assertNotIn("Past milestone", got)
+        self.assertEqual(got["Past milestone"]["bucket"], "overdue")
+        self.assertTrue(all(row["yours"] is True for row in got.values()))
         json.dumps(data)
 
     def test_malformed_item_warns_without_crashing(self):

@@ -7,7 +7,7 @@ from rich.text import Text
 from collections import Counter
 
 from .config import OTHER
-from .data import (MARKERS_UTF8, LOCAL_TZ, address, ago, build_view, clean, date_label, day, dedup_key,
+from .data import (ITEM_MARKER, LOCAL_TZ, address, ago, build_view, clean, date_label, day, dedup_key,
                    due_label, has_overdue, ident, items_of, plural, short_name, task_label, timeline_rows)
 from .index_health import problem_rows
 from .providers import format_counts
@@ -138,9 +138,8 @@ def _due(row, now):
     return due_label(row, now) if row["due"] else "no date"
 
 
-def _marker(row):
-    key = "yours" if row["yours"] else row["kind"]
-    return MARKERS_UTF8[key][0]
+def _marker(_row):
+    return ITEM_MARKER
 
 
 def _oldest_question(x):
@@ -341,22 +340,15 @@ def _item_key(sort):
 
 
 def todo_rows(view, sort="date"):
-    """(your undated items, your dated items, every other item).
+    """(undated items, dated items).
 
     Undated: `upcoming` entries without a date and the old `remind` strings, by session then text.
     Dated: in the chosen sort. The undated block stays above the dated one under every sort."""
     rows = timeline_rows(view["timeline"])
-    undated = sorted((r for r in rows if r["yours"] and not r["due"]),
+    undated = sorted((r for r in rows if r["due"] is None),
                      key=lambda r: (short_name(r["sessions"][0]).casefold(), r["what"].lower()))
-    dated = sorted((r for r in rows if r["yours"] and r["due"]), key=_item_key(sort))
-    return undated, dated, sorted((r for r in rows if not r["yours"]), key=_item_key("date"))
-
-
-def _also_noted(other, now, datew, suffix=""):
-    head = [("Also noted", "bold"), (" · %d" % len(other), DIM)]
-    node = Node("upg:other" + suffix, _row_text(head), section=True)
-    node.children = [_item_node("up", r, now, datew) for r in other]
-    return node
+    dated = sorted((r for r in rows if r["due"] is not None), key=_item_key(sort))
+    return undated, dated
 
 
 def time_slot(row, now):
@@ -420,44 +412,40 @@ def _time_group(slot, rows, now, datew, sort_key):
     return node
 
 
-def _time_nodes(undated, dated, other, now, datew, sort):
+def _time_nodes(undated, dated, now, datew, sort):
     slots = {}
     for r in dated:
         slots.setdefault(time_slot(r, now), []).append(r)
     out = [_time_group(s, slots[s], now, datew, _item_key(sort)) for s in sorted(slots, key=_slot_order)]
     if undated:
         out.append(_time_group("undated", undated, now, datew, None))
-    if other:
-        out.append(_also_noted(other, now, datew))
     return out
 
 
 def todo_nodes(view, now, sort="date", grouping=None, mode=None):
     """The To-dos tab. `mode` "time" groups by due date, "folder" by `grouping`, "none" not at all;
     without it, `grouping` alone decides (folder when given)."""
-    undated, dated, other = todo_rows(view, sort)
-    datew = _datew(undated + dated + other, now)
+    undated, dated = todo_rows(view, sort)
+    datew = _datew(undated + dated, now)
     if mode == "time":
-        return _time_nodes(undated, dated, other, now, datew, sort)
+        return _time_nodes(undated, dated, now, datew, sort)
     if mode == "none":
         grouping = None
 
-    def block(und, dat, oth, suffix=""):
+    def block(und, dat):
         out = [_item_node("todo", r, now, datew) for r in und]
         out += [_item_node("up", r, now, datew) for r in dat]
-        if oth:
-            out.append(_also_noted(oth, now, datew, suffix))
         return out
 
     if grouping is None:
-        return block(undated, dated, other)
-    groups = grouping.present([r["sessions"][0] for r in undated + dated + other])
+        return block(undated, dated)
+    groups = grouping.present([r["sessions"][0] for r in undated + dated])
     out = []
     for g in groups:
         def mine(rows):
             return [r for r in rows if grouping.of(r["sessions"][0]) == g]
-        u, d, o = mine(undated), mine(dated), mine(other)
-        out.append(_group_node(TODO_TAB, g, len(u) + len(d) + len(o), block(u, d, o, ":" + g)))
+        u, d = mine(undated), mine(dated)
+        out.append(_group_node(TODO_TAB, g, len(u) + len(d), block(u, d)))
     return out
 
 
@@ -749,8 +737,7 @@ def watch_group(rows, now, held=()):
 
 
 def tab_counts(view, stale):
-    undated, dated, _other = todo_rows(view)
-    return [len(view["for_you"]), len(undated) + len(dated),
+    return [len(view["for_you"]), len(timeline_rows(view["timeline"])),
             len(view["rows"]) + len(view["orphans"]) + len(stale)]
 
 

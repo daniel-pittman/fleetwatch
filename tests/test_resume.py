@@ -1255,8 +1255,8 @@ class LeftOffTests(Tree):
                     questions=["a", "b"],
                     upcoming=[{"what": "later", "due": "2026-11-20", "yours": True},
                               {"what": "start #975", "due": "2026-11-10", "yours": True},
-                              {"what": "not mine", "due": "2026-10-01", "yours": False}])
-        self.assertEqual(self.line("Lines"), "was: v0.5.1 waiting on #972 · next: Nov 10 start #975"
+                              {"what": "send the form", "due": "2026-10-01", "yours": False}])
+        self.assertEqual(self.line("Lines"), "was: v0.5.1 waiting on #972 · next: Oct 1 send the form"
                                              " · 2 questions · status 2 d ago")
 
     def test_undated_item_and_no_questions(self):
