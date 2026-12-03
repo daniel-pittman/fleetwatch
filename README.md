@@ -710,11 +710,14 @@ The examples in `examples/persona-modules/` use the public `gh` CLI:
 
 | Module | Reads | Item | Key | Config note |
 |---|---|---|---|---|
-| `gh_prs.py` | Open pull requests, reviews, and comment counts | `pr-<n>` | Head SHA, derived review decision, latest review states, comment count | `timeout_s = 120` |
+| `gh_prs.py` | Open pull requests, reviews, comment counts, and author labels | `pr-<n>` | Head SHA, derived review decision, latest review states, comment count | `timeout_s = 120` |
+| `gh_closed_prs.py` | Recently closed pull requests, merge details, and author labels | `closed-<n>` | `merged:<sha>` or `closed:<closed_at>` | `report_gone = false` |
 | `gh_ci_runs.py` | Recent workflow runs | `run-<id>` | Status and conclusion | `report_gone = false` |
 | `gh_outside_issues.py` | Open issues from outside authors | `issue-<n>` | Comment count | None |
 
 Copy one to your own trusted module folder, make it executable, and register its absolute or `~/` path; fleetwatch never imports it automatically.
+
+Both PR examples label bot and outside authors. If a collaborator permission lookup returns HTTP 403, the module lists PRs with plain author names and emits a `labels` item saying that author labels need push access. After commit, the stable item key keeps the notice quiet on later checks.
 
 The CI runs example reads the last `--hours` (24 by default) or extends the lookback to `FLEETWATCH_SINCE` minus three hours, up to 30 days. Missing, malformed, or out-of-range times use `--hours`. If the extended window exceeds the item limit, it retries the `--hours` window. A `window` item names the skipped span and leaves room for at most 499 run items. An `--hours` window with more than 500 runs fails the read. The REST query uses `created=YYYY-MM-DDTHH:MM:SSZ..*`.
 

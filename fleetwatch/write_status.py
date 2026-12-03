@@ -141,7 +141,7 @@ def _check_upcoming_shape(x):
         raise StatusError("bad upcoming item: kind %r is not one of %s"
                           % (data.clean(str(kind)), ", ".join(sorted(data.KINDS))))
     if "yours" in x and not isinstance(x["yours"], bool):
-        raise StatusError("bad upcoming item: yours must be a boolean")
+        raise StatusError("bad upcoming item %r (yours is not a boolean)" % shown(x.get("what", "?"), None))
 
 
 def validate(payload, warnings=None):

@@ -24,8 +24,8 @@ class StrictUpcomingTests(unittest.TestCase):
 
     def test_nonboolean_yours_is_refused(self):
         with self.assertRaises(StatusError) as cm:
-            validate(up({"what": "Send the form", "yours": "yes"}))
-        self.assertIn("yours must be a boolean", str(cm.exception))
+            validate(up({"what": "Mine", "yours": "yes"}))
+        self.assertEqual("bad upcoming item 'Mine' (yours is not a boolean)", str(cm.exception))
 
     def test_date_under_another_name_is_refused_with_did_you_mean(self):
         for key in ("when", "date", "by", "deadline"):

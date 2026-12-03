@@ -129,7 +129,7 @@ class PersonaTests(unittest.TestCase):
         self.assertIn("FAIL trust one", self.call("check", "daily")[1])
         record = json.loads(self.check_record.read_text())
         self.assertEqual("failed", record["result"])
-        self.assertEqual([{"module": "trust", "reason": persona.trust_problem(str(self.module), True)[:120]}],
+        self.assertEqual([{"module": "trust", "reason": persona.trust_problem(str(self.module), True)[:120].rstrip()}],
                          record["failed"])
 
     def test_busy_check_leaves_record_alone(self):
@@ -618,8 +618,10 @@ class PersonaTests(unittest.TestCase):
     def test_readme_has_module_examples(self):
         readme = (Path(__file__).parent.parent / "README.md").read_text()
         section = readme.split("## Persona modules\n", 1)[1].split("## Session memory and search", 1)[0]
-        for filename in ("gh_prs.py", "gh_ci_runs.py", "gh_outside_issues.py"):
+        for filename in ("gh_prs.py", "gh_closed_prs.py", "gh_ci_runs.py", "gh_outside_issues.py"):
             self.assertIn(f"| `{filename}` |", section)
+        for phrase in ("author labels", "HTTP 403", "push access", "`labels`"):
+            self.assertIn(phrase, section)
         self.assertIn("```python", section)
 
     def test_bad_module_prevents_second_module_running(self):
