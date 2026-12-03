@@ -4,8 +4,8 @@
 Item `pr-<n>`; key: head sha, derived review decision, each reviewer's latest state, comment count.
 The comment count is the `comments` field of `pulls/<n>` (the pull request's conversation comments).
 Summaries label `(bot)` and `(outside)` authors via cached `collaborators/<login>/permission`
-lookups (HTTP 404 means outside; any other error fails); the label does not enter the key.
-Exits 2 with one stderr line when any call fails or the listing cannot be shown complete.
+lookups (HTTP 404 means outside; HTTP 403 disables labels with a notice); labels stay out of the key.
+Exits 2 with one stderr line on other errors or an incomplete listing.
 """
 import hashlib
 import json
@@ -18,6 +18,11 @@ REPO_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
 MAX_PRS = 300
 PER_PAGE = 100
 WRITE_ROLES = ("admin", "maintain", "write")
+LABELS_NOTICE = {"id": "labels", "key": "push-access", "summary": "Author labels need push access"}
+
+
+class LabelsUnavailable(Exception):
+    pass
 
 
 def die(msg):
@@ -25,7 +30,7 @@ def die(msg):
     sys.exit(2)
 
 
-def gh_get(path, allow_404=False):
+def gh_get(path, permission_lookup=False):
     try:
         p = subprocess.run(["gh", "api", "--method", "GET", path], capture_output=True, text=True,
                            timeout=60, stdin=subprocess.DEVNULL)
@@ -34,7 +39,9 @@ def gh_get(path, allow_404=False):
     except subprocess.TimeoutExpired:
         die("gh api timed out: " + path)
     if p.returncode != 0:
-        if allow_404 and "(HTTP 404)" in p.stderr:
+        if permission_lookup and "(HTTP 403)" in p.stderr:
+            raise LabelsUnavailable
+        if permission_lookup and "(HTTP 404)" in p.stderr:
             return None
         die("gh api failed (exit %d): %s %s" % (p.returncode, path, p.stderr.strip()[:100]))
     try:
@@ -66,30 +73,21 @@ def login(user):
     return name[:-5] if name.endswith("[bot]") else name
 
 
-def has_write(repo, raw_login, cache):
-    key = raw_login.lower()
-    if key in cache:
-        return cache[key]
-    path = "repos/%s/collaborators/%s/permission" % (repo, urllib.parse.quote(raw_login, safe=""))
-    body = gh_get(path, allow_404=True)
-    if body is None:
-        cache[key] = False
-        return False
-    if not isinstance(body, dict) or (
-        not isinstance(body.get("permission"), str) and not isinstance(body.get("role_name"), str)
-    ):
-        die("unexpected response shape: " + path)
-    cache[key] = body.get("permission") in WRITE_ROLES or body.get("role_name") in WRITE_ROLES
-    return cache[key]
-
-
 def author(repo, user, cache):
     name = user.get("login") if isinstance(user, dict) else None
     if not isinstance(name, str) or not name:
         return "ghost (outside)"
     if name.endswith("[bot]") or user.get("type") == "Bot":
         return "%s (bot)" % (name[:-5] if name.endswith("[bot]") else name)
-    return name if has_write(repo, name, cache) else "%s (outside)" % name
+    key = name.lower()
+    if key not in cache:
+        path = "repos/%s/collaborators/%s/permission" % (repo, urllib.parse.quote(name, safe=""))
+        body = gh_get(path, permission_lookup=True)
+        if body is not None and (not isinstance(body, dict) or not any(
+                isinstance(body.get(field), str) for field in ("permission", "role_name"))):
+            die("unexpected response shape: " + path)
+        cache[key] = body is not None and any(body.get(field) in WRITE_ROLES for field in ("permission", "role_name"))
+    return name if cache[key] else "%s (outside)" % name
 
 
 def decide(reviews):
@@ -113,10 +111,16 @@ def main(argv):
         return 2
     repo = argv[0]
     prs = listing("repos/%s/pulls?state=open" % repo, MAX_PRS)
-    items, perms = [], {}
     for pr in prs:
         if not isinstance(pr, dict) or not isinstance(pr.get("number"), int) or isinstance(pr.get("number"), bool):
             die("malformed pull request entry")
+    items, perms = [], {}
+    try:
+        authors = [author(repo, pr.get("user"), perms) for pr in prs]
+    except LabelsUnavailable:
+        authors = [login(pr.get("user")) for pr in prs]
+        items.append(LABELS_NOTICE)
+    for pr, who_authored in zip(prs, authors):
         n = pr["number"]
         sha = str((pr.get("head") or {}).get("sha", ""))[:8]
         detail = gh_get("repos/%s/pulls/%d" % (repo, n))
@@ -129,7 +133,7 @@ def main(argv):
         if len(key) > 200:
             key = hashlib.sha256(key.encode()).hexdigest()
         summary = "PR #%d by %s: head %s, %s%s, %d comments: %s" % (
-            n, author(repo, pr.get("user"), perms), sha, decision, " (%s)" % reviewers if reviewers else "",
+            n, who_authored, sha, decision, " (%s)" % reviewers if reviewers else "",
             count, pr.get("title") or "")
         items.append({"id": "pr-%d" % n, "key": key, "summary": summary})
     for it in items:

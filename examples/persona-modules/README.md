@@ -6,13 +6,13 @@ repository, and `pip install` does not install them. Copy one, read it, and chan
 
 All four call `gh api --method GET` (the REST API) rather than `gh pr list` and its siblings, which draw on the
 account's GraphQL quota. Each takes `OWNER/REPO` first, refuses anything that is not that shape before it makes a
-call, checks every `gh` exit status, and on any failed call or listing it cannot show complete prints one line to
-stderr and exits 2. None prints a mark: these sources have no read pointer.
+call, checks every `gh` exit status, and exits 2 with one stderr line when it cannot show a complete listing.
+These sources have no read pointer and emit no marks.
 
 | Module | Reads | Item | Key |
 |---|---|---|---|
 | `gh_prs.py OWNER/REPO` | open pull requests, each one's details (for its comment count) and reviews, and each author's write access | `pr-<n>` | head sha, review decision, each reviewer's latest state, comment count |
-| `gh_closed_prs.py OWNER/REPO [--hours N]` | pull requests closed since the last check minus 3 hours, or in the last N hours (default 24), capped at 30 days, plus each merged PR's details and each author's write access | `closed-<n>` | `merged:<merge_commit_sha[:12]>` or `closed` |
+| `gh_closed_prs.py OWNER/REPO [--hours N]` | pull requests closed since the last check minus 3 hours, or in the last N hours (default 24), capped at 30 days, plus each merged PR's details and each author's write access | `closed-<n>` | `merged:<merge_commit_sha[:12]>` or `closed:<closed_at>` |
 | `gh_ci_runs.py OWNER/REPO [--hours N] [--skip-skipped]` | workflow runs created since the last check minus 3 hours, or in the last N hours (default 24), whichever is longer; capped at 30 days | `run-<id>` | `status:conclusion` |
 | `gh_outside_issues.py OWNER/REPO` | open issues whose author is not an owner, member or collaborator | `issue-<n>` | comment count |
 
@@ -22,8 +22,9 @@ Details that differ from `gh pr list`:
   of type `Bot`, `(outside)` when the author lacks write access, and nothing for the team. Write access comes
   from `repos/OWNER/REPO/collaborators/<login>/permission`, cached per run, never guessed from
   `author_association`: `permission` or `role_name` in `admin`, `maintain` or `write` is the team; HTTP 404
-  means outside; any other error is a failed read. In `gh_prs.py`, the author label does not enter the item's
-  key.
+  means outside. If a permission lookup returns HTTP 403, the module lists every PR with plain author names
+  and adds one `labels` item saying that author labels need push access. Its stable key keeps the notice quiet
+  on later checks after commit. Other errors fail the read. Author labels stay out of the PR item keys.
 - REST has no review decision. `gh_prs.py` derives it: each reviewer's latest approval, change request or dismissal
   decides, any change request wins, else any approval, else `REVIEW_REQUIRED`. A trailing `[bot]` is stripped from
   reviewer logins, and a review with no user is `ghost`. A review state other than those three (`COMMENTED`,
@@ -31,8 +32,8 @@ Details that differ from `gh pr list`:
   field; a missing or non-integer count is a failed read, and so is more than 300 open pull requests.
 - `gh_closed_prs.py` pages `pulls?state=closed&sort=updated&direction=desc` until `updated_at` passes the window
   start, keeping PRs whose `closed_at` falls inside the window, and fetches `pulls/<n>` for merged PRs to get
-  `merged_by`. Past the 30-day cap, a `window` item names the span not read. More than 500 closed pull requests
-  in the window (499 when a `window` item is emitted) is a failed read.
+  `merged_by`. Past the 30-day cap, a `window` item names the span skipped. The 500-item limit includes any
+  `window` and `labels` items.
 - `gh_ci_runs.py` fails when it reads fewer runs than the listing's `total_count` or when the `--hours` window
   holds more than 500 runs. It reads the last `--hours` when `FLEETWATCH_SINCE` is missing, invalid, or out of
   range, or when the extended window exceeds the item limit. The `window` item names the span skipped by the

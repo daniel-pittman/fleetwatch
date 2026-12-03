@@ -1,4 +1,5 @@
 """Persona module contract tests using executable files in a private temp tree."""
+import errno
 import io
 import fcntl
 import importlib.util
@@ -128,7 +129,7 @@ class PersonaTests(unittest.TestCase):
         self.assertIn("FAIL trust one", self.call("check", "daily")[1])
         record = json.loads(self.check_record.read_text())
         self.assertEqual("failed", record["result"])
-        self.assertEqual([{"module": "trust", "reason": persona.trust_problem(str(self.module), True)[:120]}],
+        self.assertEqual([{"module": "trust", "reason": persona.trust_problem(str(self.module), True)[:120].rstrip()}],
                          record["failed"])
 
     def test_busy_check_leaves_record_alone(self):
@@ -201,14 +202,16 @@ class PersonaTests(unittest.TestCase):
     def test_board_health_recleans_hostile_failure_reason(self):
         reason = "\x1b[31mrequest\u202e\u2028failed\x1b[0m\u200d\x00\x85again"
         self.put_check_record(result="failed", failed=[{"module": "one", "reason": reason}])
-        health = persona.board_health(0)["daily"]
+        health = persona.board_health(datetime.fromisoformat("2026-01-01T00:00:00Z").timestamp())["daily"]
         self.assertEqual([("one", "request failed again")], health["failed"])
         self.assertEqual("record", health["source"])
         self.assertEqual(datetime.fromisoformat("2026-01-01T00:00:00Z").timestamp(), health["checked"])
         self.assertFalse(health["bad_record"])
 
     def test_board_health_is_read_only_and_reports_config_problems(self):
-        (self.config / "persona" / "broken.toml").write_text("[[module")
+        broken = self.config / "persona" / "broken.toml"
+        broken.write_text("[[module")
+        broken.chmod(0o600)
         with (patch.object(subprocess, "Popen", side_effect=AssertionError("spawned a process")) as spawn,
               patch.object(persona, "run_module", side_effect=AssertionError("ran a module")) as run,
               patch.object(persona, "build_env", side_effect=AssertionError("built a module environment")) as env):
@@ -217,7 +220,7 @@ class PersonaTests(unittest.TestCase):
             self.assertEqual({"modules": 1, "problem": None, "checked": None, "source": None,
                               "failed": [], "bad_record": False}, health["daily"])
             self.assertIsNone(health["broken"]["modules"])
-            self.assertTrue(health["broken"]["problem"])
+            self.assertIn("Expected ']]'", health["broken"]["problem"])
             self.module.chmod(0o600)
             refused = persona.board_health(0)["daily"]
             self.assertEqual(1, refused["modules"])
@@ -228,6 +231,7 @@ class PersonaTests(unittest.TestCase):
         self.assertFalse(self.state.exists())
 
     def test_board_health_falls_back_to_newest_baseline(self):
+        now = datetime.fromisoformat("2026-01-03T00:00:00Z").timestamp()
         self.write_config(second=self.module)
         self.check_record.parent.mkdir(parents=True)
         for filename, at in (("one.baseline.json", "2026-01-03T00:00:00Z"),
@@ -241,11 +245,40 @@ class PersonaTests(unittest.TestCase):
                 self.assertEqual({"modules": 2, "problem": None,
                                   "checked": datetime.fromisoformat("2026-01-03T00:00:00Z").timestamp(),
                                   "source": "baseline", "failed": [], "bad_record": bad_record},
-                                 persona.board_health(0)["daily"])
+                                 persona.board_health(now)["daily"])
         self.put_check_record()
-        health = persona.board_health(0)["daily"]
+        health = persona.board_health(now)["daily"]
         self.assertEqual("record", health["source"])
         self.assertEqual(datetime.fromisoformat("2026-01-01T00:00:00Z").timestamp(), health["checked"])
+
+    def test_unreadable_config_reports_cause_and_path_tail(self):
+        cfg = self.root / ("long-directory-" * 8) / "config"
+        cfg.parent.mkdir(mode=0o700)
+        self.config.rename(cfg)
+        path = cfg / "persona" / "daily.toml"
+        with (patch.dict(os.environ, {"FLEETWATCH_CONFIG_DIR": str(cfg)}),
+              patch.object(persona, "open", create=True,
+                           side_effect=PermissionError(errno.EACCES, "Permission denied", str(path)))):
+            health = persona.board_health(0)["daily"]
+        self.assertEqual(health["problem"], "Permission denied (…/persona/daily.toml)")
+
+    def test_board_health_limits_future_check_timestamps(self):
+        now = datetime.fromisoformat("2026-01-01T00:00:00Z").timestamp()
+        for source in ("record", "baseline"):
+            for offset in (300, 301):
+                with self.subTest(source=source, offset=offset):
+                    at = f"2026-01-01T00:05:{offset - 300:02d}Z"
+                    if source == "record":
+                        self.put_check_record(at=at)
+                    else:
+                        self.check_record.with_name("one.baseline.json").write_text(
+                            json.dumps({"v": 1, "checked_at": at, "items": {}}))
+                    health = persona.board_health(now)["daily"]
+                    self.assertEqual(health["bad_record"], offset > 300)
+                    self.assertEqual(health["checked"], now + offset if offset == 300 else None)
+                    self.assertEqual(health["source"], source if offset == 300 else None)
+            if source == "record":
+                self.check_record.unlink()
 
     def test_changed_gone_and_summary_only_change(self):
         self.call("check", "daily")
@@ -585,8 +618,10 @@ class PersonaTests(unittest.TestCase):
     def test_readme_has_module_examples(self):
         readme = (Path(__file__).parent.parent / "README.md").read_text()
         section = readme.split("## Persona modules\n", 1)[1].split("## Session memory and search", 1)[0]
-        for filename in ("gh_prs.py", "gh_ci_runs.py", "gh_outside_issues.py"):
+        for filename in ("gh_prs.py", "gh_closed_prs.py", "gh_ci_runs.py", "gh_outside_issues.py"):
             self.assertIn(f"| `{filename}` |", section)
+        for phrase in ("author labels", "HTTP 403", "push access", "`labels`"):
+            self.assertIn(phrase, section)
         self.assertIn("```python", section)
 
     def test_bad_module_prevents_second_module_running(self):

@@ -59,6 +59,22 @@ class GroupCountsCase(unittest.TestCase):
 
 
 class BreakdownAndExactTextTests(GroupCountsCase):
+    def test_sessions_counts_distinguish_live_sessions_with_the_same_name(self):
+        self.reg("Deploy", "s1", "/Users/alex/widget", status="busy", pid=os.getpid())
+        self.reg("Deploy", "s2", "/Users/alex/widget", pid=os.getpid())
+        self.w.status("deploy.json", session="Deploy", sessionId="s1", updated=standin.iso(-60),
+                      upcoming=[{"what": "Rotate staging key", "due": "2026-10-10", "kind": "todo"}])
+
+        async def go():
+            app = self.app()
+            async with app.run_test(size=(140, 30)) as pilot:
+                await boot(app, pilot)
+                await pilot.press("3")
+                sessions = app.lists[2]
+                self.assertEqual(sessions._by_key["sesg:working"].head.plain, "Working · 1 session · 1 overdue")
+                self.assertEqual(sessions._by_key["sesg:idle"].head.plain, "Idle · 1 session")
+        run(go())
+
     def test_1_one_prompt_helper_two_questions_one_overdue_open_and_folded(self):
         # 1 prompt from a stuck helper, 2 questions on the session, 1 overdue to-do.
         self.write_groups('[[group]]\nname = "widget"\npaths = ["/Users/alex/widget"]\n')

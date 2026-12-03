@@ -604,6 +604,8 @@ def _persona_head(check, now):
         return [(prefix, DIM), ("config refused: " + shown(check["problem"], 60), RED)]
     if check["modules"] is not None:
         prefix += plural(check["modules"], "module") + " · "
+    if check["bad_record"]:
+        return [(prefix, DIM), ("check record unreadable", RED)]
     if check["checked"] is None:
         return [(prefix + "never checked", DIM)]
     age = _persona_age(now, check["checked"])
@@ -660,8 +662,9 @@ def sessions_nodes(view, stale, now, sort="recent", grouping=None, ready=0):
     out = []
 
     def group_todos(group_rows):
-        names = {x["name"] for x in group_rows}
-        return [r for r in todos if r["sessions"] and r["sessions"][0] in names]
+        homes = {ident(x["r"]) for x in group_rows}
+        # The first report assigns the merged item to its top-level session.
+        return [r for r in todos if r["owners"] and r["owners"][0][0] in homes]
 
     if grouping is None:
         groups = {"working": [], "quiet": [], "idle": []}
@@ -889,21 +892,26 @@ def watch_group(rows, now, held=()):
 
 
 def persona_group(rows, now):
-    """The Needs you section for failed or late persona checks on live sessions."""
+    """The Needs you section for persona problems on live sessions."""
     if not rows:
         return None
     kids = []
     for x in rows:
         check, r = x["persona_health"], x["r"]
-        age = _persona_age(now, check["checked"])
         head = [(x["name"], "bold"), (" (%s)" % shown(check["name"], 64), ""), (" · ", DIM)]
-        if check["failed"]:
+        if check["problem"]:
+            head.append(("config refused: " + shown(check["problem"], 120), RED))
+        elif check["bad_record"]:
+            head.append(("check record unreadable", RED))
+        elif check["failed"]:
+            age = _persona_age(now, check["checked"])
             module, reason = check["failed"][0]
             detail = "check failed %s ago: %s (%s)" % (age, shown(module, 64), shown(reason, 120))
             if len(check["failed"]) > 1:
                 detail += " and %d more" % (len(check["failed"]) - 1)
             head.append((detail, RED))
         else:
+            age = _persona_age(now, check["checked"])
             head.append(("no check for %s, expected every %g min" % (age, check["late_cadence"]), "yellow"))
         kids.append(Node(node_key("needs-persona", ident(r)), _row_text(head), session=x["name"],
                          sid=r.get("sessionId"), tell=(address(r),), hang=2))

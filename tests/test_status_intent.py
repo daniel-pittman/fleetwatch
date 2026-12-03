@@ -6,7 +6,7 @@ import sys
 import threading
 import time
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -308,6 +308,34 @@ class StatusIntent(Tree):
         self.assertEqual(code, 0, err)
         self.assertIn("Send form", err)
         self.assertEqual(self.doc()["sessionId"], "sid-9")
+
+    def test_guard_compares_timed_due_with_end_of_local_day(self):
+        self.enterContext(mock.patch.object(data, "LOCAL_TZ", timezone(timedelta(hours=-7))))
+        code, _, err = self.command("todo", "add", "Send form", "--due", "2026-12-03T09:00-07:00")
+        self.assertEqual(code, 0, err)
+        item = self.doc()["upcoming"][0]
+        before = self.raw()
+        date_only = {"upcoming": [dict(item, due="2026-12-03")]}
+        code, _, err = self.write_status(date_only)
+        self.assertEqual(code, 2, err)
+        self.assertIn("refusing to change protected item 'Send form'", err)
+        self.assertEqual(self.raw(), before)
+        code, _, err = self.write_status(date_only, "--change", item["id"])
+        self.assertEqual(code, 0, err)
+        code, _, err = self.write_status({"upcoming": [dict(item, due="2026-12-03T18:00-07:00")]})
+        self.assertEqual(code, 0, err)
+        self.assertTrue(self.doc()["upcoming"][0]["due"].startswith("2026-12-03T18:00"))
+
+    def test_guard_accepts_whitespace_around_stored_due(self):
+        item = {"what": "Send form", "due": "2026-12-03"}
+        code, _, err = self.write_status({"upcoming": [item]})
+        self.assertEqual(code, 0, err)
+        doc = self.doc()
+        doc["upcoming"][0]["due"] = "  2026-12-03 \t"
+        with open(self.target, "w") as fh:
+            json.dump(doc, fh)
+        code, _, err = self.write_status({"upcoming": [item]})
+        self.assertEqual(code, 0, err)
 
     def test_far_future_item_is_protected(self):
         far = (datetime.now().astimezone().date() + timedelta(days=90)).isoformat()
@@ -730,6 +758,24 @@ class StatusIntent(Tree):
             self.assertEqual(self.raw(), before)
         self.assertEqual(self.write_status({"upcoming": [{**item, "what": "Rewritten"}]},
                                            "--change", item["id"])[0], 0)
+
+    def test_kind_edits_on_items_without_ids_need_change(self):
+        for kind in ("deadline", "milestone"):
+            with self.subTest(kind=kind):
+                item = {"what": "Send form", "kind": kind}
+                old = {"upcoming": [item]}
+                code, _, err = self.write_status(old)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(self.doc()["upcoming"], [item])
+                changed = {"upcoming": [dict(item, kind="todo")]}
+                code, _, err = self.write_status(changed)
+                self.assertEqual(code, 2, err)
+                self.assertIn("use --change 'Send form'", err)
+                self.assertEqual(self.doc()["upcoming"], [item])
+                code, _, err = self.write_status(changed, "--change", "Send form")
+                self.assertEqual(code, 0, err)
+                self.assertEqual(self.doc()["upcoming"], changed["upcoming"])
+                self.assertEqual(self.write_status({"upcoming": []}, "--drop", "Send form")[0], 0)
 
     def test_duplicate_text_replacements_match_ids_before_text(self):
         earlier = (datetime.now().astimezone().date() + timedelta(days=2)).isoformat()

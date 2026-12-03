@@ -243,7 +243,7 @@ class GhClosedPrs(Base):
         self.assertEqual(items["closed-17"]["key"], "merged:1a2b3c4d5e6f")
         self.assertEqual(items["closed-17"]["summary"],
                          "PR #17 by alex (outside) merged by sam into main as 1a2b3c4d5e6f: Fix the widget")
-        self.assertEqual(items["closed-18"]["key"], "closed")
+        self.assertEqual(items["closed-18"]["key"], "closed:" + ts)
         self.assertEqual(items["closed-18"]["summary"],
                          "PR #18 by dependabot (bot) closed without merge: Bump x")
         self.assertTrue(any("state=closed&sort=updated&direction=desc" in c for c in self.calls()), self.calls())
@@ -582,6 +582,61 @@ class ReadmeSetup(unittest.TestCase):
 
 @unittest.skipUnless(have_engine(), "needs fleetwatch.persona")
 class EngineWithExample(Base):
+    def test_reclosed_pr_changes_even_when_the_summary_is_unchanged(self):
+        now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+        first_close = (now - datetime.timedelta(hours=2)).strftime(FMT)
+        second_close = (now - datetime.timedelta(hours=1)).strftime(FMT)
+        path = "repos/%s/pulls state=closed" % REPO
+        entry = closed_pr(17, first_close, first_close)
+        fw = self.configure_engine("gh_closed_prs.py", "closed_prs", {path: [entry]}, report_gone=False)
+        first = fw("check", "demo")
+        self.assertEqual(first.returncode, 10, first.stdout + first.stderr)
+        self.assertIn("NEW closed_prs closed-17", first.stdout)
+        self.assertEqual(fw("commit", "demo").returncode, 0)
+        with open(self.fixture, "w") as fh:
+            json.dump({path: [dict(entry, updated_at=second_close, closed_at=second_close)]}, fh)
+        second = fw("check", "demo")
+        self.assertEqual(second.returncode, 10, second.stdout + second.stderr)
+        self.assertIn("CHANGED closed_prs closed-17", second.stdout)
+
+    def test_read_only_pr_modules_list_every_pr_and_report_labels_once(self):
+        now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+        ts = (now - datetime.timedelta(hours=1)).strftime(FMT)
+        opened = [pr(21, user="alex"), pr(22, user="pat"), pr(23, user="robot[bot]")]
+        closed = [closed_pr(n, ts, ts, user=p["user"]["login"]) for n, p in enumerate(opened, 17)]
+        denied = "repos/%s/collaborators/pat/permission" % REPO
+        routes = {
+            "repos/%s/pulls state=open" % REPO: opened,
+            "repos/%s/pulls state=closed" % REPO: closed,
+            denied: {"__fail__": 403},
+        }
+        for entry in opened:
+            detail = "repos/%s/pulls/%d" % (REPO, entry["number"])
+            routes[detail] = dict(entry, comments=0)
+            routes[detail + "/reviews"] = []
+        fw = self.configure_modules([("gh_prs.py", "prs", True), ("gh_closed_prs.py", "closed_prs", False)], routes)
+        first = fw("check", "demo")
+        self.assertEqual(first.returncode, 10, first.stdout + first.stderr)
+        for module, kind, entries in (("prs", "pr", opened), ("closed_prs", "closed", closed)):
+            for entry in entries:
+                n = entry["number"]
+                self.assertIn(f"NEW {module} {kind}-{n} PR #{n} by ", first.stdout)
+            self.assertEqual(first.stdout.count(f"NEW {module} labels "), 1)
+        self.assertEqual(first.stdout.count("Author labels need push access"), 2)
+        self.assertNotIn("(outside)", first.stdout)
+        self.assertNotIn("(bot)", first.stdout)
+        self.assertEqual(fw("commit", "demo").returncode, 0)
+        quiet = fw("check", "demo")
+        self.assertEqual(quiet.returncode, 0, quiet.stdout + quiet.stderr)
+        self.assertTrue(quiet.stdout.startswith("QUIET demo since "), quiet.stdout)
+        routes[denied] = {"__fail__": 500}
+        with open(self.fixture, "w") as fh:
+            json.dump(routes, fh)
+        failed = fw("check", "demo")
+        self.assertEqual(failed.returncode, 2)
+        self.assertIn("FAIL prs", failed.stdout)
+        self.assertIn("FAIL closed_prs", failed.stdout)
+
     def test_check_commit_quiet_check(self):
         self.check_commit_quiet_check()
 
