@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Workflow runs of OWNER/REPO created in the last --hours (default 24), read through `gh api` (REST) only.
+"""Workflow runs of OWNER/REPO, read through `gh api` (REST) only.
 
 Item `run-<id>`; key `status:conclusion`. A listing that cannot be shown complete is a failed read: fewer
-runs read than the listing's total_count, a malformed entry, or more than 500 runs. When FLEETWATCH_SINCE is
-older than the window's start, one extra item `window` names the span that was not read.
+runs read than the listing's total_count, a malformed entry, or more than 500 runs. Read from FLEETWATCH_SINCE
+minus 3 hours when set, or the last --hours (default 24), whichever is longer. Cap at 30 days; if the last
+check predates the cap, one extra item `window` names the span that was not read.
 """
 import argparse
 import datetime
@@ -71,7 +72,16 @@ def main(argv):
     if not REPO_RE.match(args.repo) or "." in parts or ".." in parts or not 1 <= args.hours <= 720:
         print("usage: gh_ci_runs.py OWNER/REPO [--hours 1-720] [--skip-skipped]", file=sys.stderr)
         return 2
-    start = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0) - datetime.timedelta(hours=args.hours)
+    now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+    start = now - datetime.timedelta(hours=args.hours)
+    since = os.environ.get("FLEETWATCH_SINCE", "")
+    try:
+        since_dt = datetime.datetime.strptime(since, FMT).replace(tzinfo=datetime.timezone.utc)
+    except ValueError:
+        since_dt = None
+    if since_dt:
+        start = min(start, since_dt - datetime.timedelta(hours=3))
+    start = max(start, now - datetime.timedelta(days=30))
     items = []
     for r in read_runs(args.repo, start):
         if not isinstance(r, dict) or not isinstance(r.get("id"), int) or not isinstance(r.get("status"), str):
@@ -83,11 +93,6 @@ def main(argv):
             r["id"], r.get("name", ""), r.get("head_branch", ""), r.get("event", ""), status,
             conclusion or "no conclusion yet", r.get("display_title", ""))
         items.append({"id": "run-%d" % r["id"], "key": "%s:%s" % (status, conclusion), "summary": summary})
-    since = os.environ.get("FLEETWATCH_SINCE", "")
-    try:
-        since_dt = datetime.datetime.strptime(since, FMT).replace(tzinfo=datetime.timezone.utc)
-    except ValueError:
-        since_dt = None
     if since_dt and since_dt < start:
         items.append({"id": "window", "key": since,
                       "summary": "runs created between %s and %s were not read" % (since, start.strftime(FMT))})
