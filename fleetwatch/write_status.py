@@ -3,6 +3,7 @@ import argparse
 import contextlib
 import fcntl
 import glob
+import hashlib
 import json
 import os
 import re
@@ -363,6 +364,18 @@ def set_aside(folder, aside):
     return [(old_sid, prune.park(folder, path, time.time()), carried) for old_sid, path, carried in aside]
 
 
+def legacy_id(field, entry, used):
+    """An ID for an entry written without one, derived from its content so that every call
+    (show, a failed match, the write that finally stores it) names it the same way."""
+    text = json.dumps([field, entry], sort_keys=True, ensure_ascii=False, default=str)
+    for n in range(1000):
+        value = hashlib.sha256(("%s\n%d" % (text, n)).encode("utf-8", "surrogatepass")).hexdigest()[:8]
+        if value not in used:
+            used.add(value)
+            return value
+    return new_id(used)
+
+
 def ensure_ids(doc):
     """Give legacy entries IDs while preserving IDs and all reader-visible fields."""
     used = {x.get("id") for field in ("upcoming", "questions") for x in doc.get(field, [])
@@ -375,7 +388,7 @@ def ensure_ids(doc):
             if field == "questions" and isinstance(entry, str):
                 entry = {"q": entry}
             if isinstance(entry, dict) and not entry.get("id"):
-                entry["id"] = new_id(used)
+                entry["id"] = legacy_id(field, entry, used)
             entries.append(entry)
         doc[field] = entries
     return doc
