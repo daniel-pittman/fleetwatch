@@ -1,5 +1,6 @@
 """Change one part of the calling session's status file."""
 import argparse
+import copy
 import json
 import os
 import sys
@@ -118,7 +119,7 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
                 doc.pop("unnamed", None)
             doc.setdefault("updated", (now or datetime.now().astimezone()).isoformat(timespec="seconds"))
             if args.command == "show":
-                _show(doc, out, args.json)
+                _show(doc if args.json else write_status.ensure_ids(copy.deepcopy(doc)), out, args.json)
                 return 0
             if args.command == "scope" and args.area is None:
                 _show_scope(doc, out)

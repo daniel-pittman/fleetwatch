@@ -267,6 +267,26 @@ class StatusIntent(Tree):
         self.assertIn("id", doc["upcoming"][0])
         self.assertIn("id", doc["questions"][0])
 
+    def test_legacy_items_show_the_same_id_on_every_call(self):
+        self.write_status({"upcoming": [{"what": "Legacy", "due": "2026-12-10", "yours": True}],
+                           "questions": ["Old question", "Old question"]})
+        first = self.command("show")[1]
+        self.assertEqual(self.command("show")[1], first)
+        code, _, err = self.command("question", "answer", "zzzz")
+        self.assertNotEqual(code, 0)
+        _, _, err2 = self.command("question", "answer", "zzzz")
+        self.assertEqual(err, err2)
+        ident = first.split("Questions:")[1].split()[0]
+        self.assertRegex(ident, "^[0-9a-f]{8}$")
+        self.assertIn(ident, err)
+        code, out, err = self.command("question", "answer", ident)
+        self.assertEqual(code, 0, err)
+        self.assertIn(ident, out)
+        doc = self.doc()
+        self.assertEqual([q["q"] for q in doc["questions"]], ["Old question"])
+        self.assertNotIn(ident, [q["id"] for q in doc["questions"]])
+        self.assertEqual(len({q["id"] for q in doc["questions"]} | {doc["upcoming"][0]["id"]}), 2)
+
     def test_write_status_guard_and_explicit_change(self):
         due = (datetime.now().astimezone().date() + timedelta(days=3)).isoformat()
         later = (datetime.now().astimezone().date() + timedelta(days=10)).isoformat()
