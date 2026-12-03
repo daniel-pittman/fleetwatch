@@ -3,6 +3,7 @@ message: "If you use fleetwatch in your work, please cite it using these metadat
 title: "fleetwatch"
 abstract: "A terminal dashboard for many Claude Code sessions at once: which ones need you, desktop notifications, and a searchable memory that survives compaction."
 type: software
+doi: "10.5281/zenodo.24775863"
 authors:
   - family-names: "Pittman"
     given-names: "Daniel"
