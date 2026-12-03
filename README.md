@@ -654,7 +654,7 @@ If a firing stops before `commit`, the next `check` reports the same changes. `c
 
 ```text
 NEW prs pr-17 PR #17 by alex: review requested
-CHANGED prs pr-17 PR #17 by alex: approved
+CHANGED prs pr-17 PR #17 by alex: approved (was: PR #17 by alex: review requested)
 GONE prs pr-17
 FAIL prs (exit 1: request failed)
 QUIET daily since 2026-12-01T06:14:00Z
@@ -709,7 +709,7 @@ The examples in `examples/persona-modules/` use the public `gh` CLI:
 
 Copy one to your own trusted module folder, make it executable, and register its absolute or `~/` path; fleetwatch never imports it automatically.
 
-State lives under `<state dir>/persona/<NAME>/`, with one baseline and pending file per module, and `<state dir>/persona/<NAME>/modules/<id>/` for private module caches. Engine state holds item ids, key digests, times, and optional marks. It never holds summaries or stderr. A first run reports every item. Give a module a new id when you change what its arguments read. This is not a sandbox: modules run as you, and these checks cannot protect against a program already running as you. Persona modules support macOS and Linux.
+State lives under `<state dir>/persona/<NAME>/`, with one baseline and pending file per module, and `<state dir>/persona/<NAME>/modules/<id>/` for private module caches. Engine state holds item ids, key digests, cleaned summaries (up to 300 characters), times, and optional marks. It never holds stderr. A changed item's line shows its new summary followed by `(was: <previous summary>)`; older baselines without summaries still load and omit the `was` part. Output is cleaned to one line and capped at 500 characters per line. A first run reports every item. Give a module a new id when you change what its arguments read. This is not a sandbox: modules run as you, and these checks cannot protect against a program already running as you. Persona modules support macOS and Linux.
 
 ## Session memory and search
 
