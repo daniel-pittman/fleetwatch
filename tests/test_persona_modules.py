@@ -201,7 +201,7 @@ class PersonaTests(unittest.TestCase):
     def test_board_health_recleans_hostile_failure_reason(self):
         reason = "\x1b[31mrequest\u202e\u2028failed\x1b[0m\u200d\x00\x85again"
         self.put_check_record(result="failed", failed=[{"module": "one", "reason": reason}])
-        health = persona.board_health(0)["daily"]
+        health = persona.board_health(datetime.fromisoformat("2026-01-01T00:00:00Z").timestamp())["daily"]
         self.assertEqual([("one", "request failed again")], health["failed"])
         self.assertEqual("record", health["source"])
         self.assertEqual(datetime.fromisoformat("2026-01-01T00:00:00Z").timestamp(), health["checked"])
@@ -228,6 +228,7 @@ class PersonaTests(unittest.TestCase):
         self.assertFalse(self.state.exists())
 
     def test_board_health_falls_back_to_newest_baseline(self):
+        now = datetime.fromisoformat("2026-01-03T00:00:00Z").timestamp()
         self.write_config(second=self.module)
         self.check_record.parent.mkdir(parents=True)
         for filename, at in (("one.baseline.json", "2026-01-03T00:00:00Z"),
@@ -241,11 +242,29 @@ class PersonaTests(unittest.TestCase):
                 self.assertEqual({"modules": 2, "problem": None,
                                   "checked": datetime.fromisoformat("2026-01-03T00:00:00Z").timestamp(),
                                   "source": "baseline", "failed": [], "bad_record": bad_record},
-                                 persona.board_health(0)["daily"])
+                                 persona.board_health(now)["daily"])
         self.put_check_record()
-        health = persona.board_health(0)["daily"]
+        health = persona.board_health(now)["daily"]
         self.assertEqual("record", health["source"])
         self.assertEqual(datetime.fromisoformat("2026-01-01T00:00:00Z").timestamp(), health["checked"])
+
+    def test_board_health_limits_future_check_timestamps(self):
+        now = datetime.fromisoformat("2026-01-01T00:00:00Z").timestamp()
+        for source in ("record", "baseline"):
+            for offset in (300, 301):
+                with self.subTest(source=source, offset=offset):
+                    at = f"2026-01-01T00:05:{offset - 300:02d}Z"
+                    if source == "record":
+                        self.put_check_record(at=at)
+                    else:
+                        self.check_record.with_name("one.baseline.json").write_text(
+                            json.dumps({"v": 1, "checked_at": at, "items": {}}))
+                    health = persona.board_health(now)["daily"]
+                    self.assertEqual(health["bad_record"], offset > 300)
+                    self.assertEqual(health["checked"], now + offset if offset == 300 else None)
+                    self.assertEqual(health["source"], source if offset == 300 else None)
+            if source == "record":
+                self.check_record.unlink()
 
     def test_changed_gone_and_summary_only_change(self):
         self.call("check", "daily")

@@ -185,8 +185,8 @@ class Snapshot:
         for x in self.view["rows"]:
             check = views.session_persona(x["r"], self.persona_health, now)
             x["persona_health"] = check
-            if (x["r"]["live"] and check and check["checked"] is not None
-                    and (check["failed"] or check["late_cadence"] is not None)):
+            if (x["r"]["live"] and check
+                    and (check["bad_record"] or check["failed"] or check["late_cadence"] is not None)):
                 self.persona_flags.append(x)
         self.counts = views.tab_counts(self.view, stale)
         self.warnings = self.base_warnings + self.view["up_warnings"]
@@ -223,7 +223,8 @@ class Snapshot:
                 name, (self.gone.get(name) or {}).get("cwd"), (self.gone.get(name) or {}).get("sessionId")))
         bad = len(index_health.problem_rows(self.indexes.rows, now))
         header_args = dict(index_problems=bad, watch_flags=len(self.watches), persona_flags=len(self.persona_flags),
-                           persona_failed=any(x["persona_health"]["failed"] for x in self.persona_flags))
+                           persona_failed=any(x["persona_health"]["bad_record"] or x["persona_health"]["failed"]
+                                              for x in self.persona_flags))
         self.header = views.header_text(self.view, self.counts, now, self.warnings, **header_args)
         self.header_mid = views.header_text(self.view, self.counts, now, self.warnings, stamp=False, **header_args)
         self.header_short = views.header_text(self.view, self.counts, now, self.warnings, short=True, **header_args)

@@ -604,6 +604,8 @@ def _persona_head(check, now):
         return [(prefix, DIM), ("config refused: " + shown(check["problem"], 60), RED)]
     if check["modules"] is not None:
         prefix += plural(check["modules"], "module") + " · "
+    if check["bad_record"]:
+        return [(prefix, DIM), ("check record unreadable", RED)]
     if check["checked"] is None:
         return [(prefix + "never checked", DIM)]
     age = _persona_age(now, check["checked"])
@@ -895,15 +897,18 @@ def persona_group(rows, now):
     kids = []
     for x in rows:
         check, r = x["persona_health"], x["r"]
-        age = _persona_age(now, check["checked"])
         head = [(x["name"], "bold"), (" (%s)" % shown(check["name"], 64), ""), (" · ", DIM)]
-        if check["failed"]:
+        if check["bad_record"]:
+            head.append(("check record unreadable", RED))
+        elif check["failed"]:
+            age = _persona_age(now, check["checked"])
             module, reason = check["failed"][0]
             detail = "check failed %s ago: %s (%s)" % (age, shown(module, 64), shown(reason, 120))
             if len(check["failed"]) > 1:
                 detail += " and %d more" % (len(check["failed"]) - 1)
             head.append((detail, RED))
         else:
+            age = _persona_age(now, check["checked"])
             head.append(("no check for %s, expected every %g min" % (age, check["late_cadence"]), "yellow"))
         kids.append(Node(node_key("needs-persona", ident(r)), _row_text(head), session=x["name"],
                          sid=r.get("sessionId"), tell=(address(r),), hang=2))

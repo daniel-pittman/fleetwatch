@@ -145,6 +145,28 @@ class PersonaBoardTests(unittest.TestCase):
                 self.assertEqual(app.tab_counts()[0], 1)
         asyncio.run(go())
 
+    def test_unreadable_record_is_flagged_even_with_a_recent_baseline(self):
+        folder = self.state / "support"
+        (folder / "last-check.json").write_text("{")
+        stamp = datetime.fromtimestamp(standin.NOW - 60, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        (folder / "prs.baseline.json").write_text(json.dumps({"v": 1, "checked_at": stamp, "items": {}}))
+
+        async def go():
+            app = self.app()
+            async with app.run_test(size=(140, 30)) as pilot:
+                await boot(app, pilot)
+                self.assertEqual(app.snapshot.persona_health["support"]["source"], "baseline")
+                head = app.lists[2]._by_key[rowkeys.ses("billing")].head
+                self.assertIn("check record unreadable", head.plain)
+                self.assertTrue(any(head.plain[s.start:s.end] == "check record unreadable" and "red" in s.style
+                                    for s in head.spans))
+                self.assertIn("Billing Bot (support) · check record unreadable", app.lists[0].visible_text())
+                self.assertEqual(app.tab_counts()[0], 1)
+                header = app.snapshot.header
+                self.assertTrue(any(header.plain[s.start:s.end] == "1 persona check" and "red" in s.style
+                                    for s in header.spans))
+        asyncio.run(go())
+
     def test_enter_and_tell_use_the_persona_rows_own_session(self):
         self.record("support", 12 * 60, ("prs", "exit 1: request failed"))
         self.session("Billing Bot", "review", "reviews")  # Same display name, distinct ID.

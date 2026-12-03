@@ -36,6 +36,7 @@ TERMINAL_ESCAPE = re.compile(
 CHECK_RECORD = "last-check.json"
 CHECK_FAILURE_LIMIT = 33
 CHECK_REASON_LIMIT = 120
+CHECK_FUTURE_S = 5 * 60
 LINE_LIMIT = 500
 DEFAULT_PATH = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
 REFUSED = {"PATH", "HOME", "USER", "LOGNAME", "SHELL", "IFS", "ENV", "BASH_ENV", "CDPATH"}
@@ -279,17 +280,22 @@ def _read_check(folder):
     return datetime.fromisoformat(value["at"]).timestamp(), failed
 
 
-def _newest_baseline(folder, modules):
+def _newest_baseline(folder, modules, latest):
     stamps = []
+    future = False
     for mod in modules:
         try:
             # The biggest baseline written by _atomic has 500 ASCII IDs of up to 120 characters.
             base = _load(_state_path(folder, mod, "baseline"), limit=128 * 1024)
             if base is not None:
-                stamps.append(datetime.fromisoformat(base["checked_at"]).timestamp())
+                checked = datetime.fromisoformat(base["checked_at"]).timestamp()
+                if checked <= latest:
+                    stamps.append(checked)
+                else:
+                    future = True
         except (PersonaError, OSError, ValueError, OverflowError, RecursionError):
             continue
-    return max(stamps, default=None)
+    return max(stamps, default=None), future
 
 
 def _config_names():
@@ -304,6 +310,7 @@ def board_health(now):
     except (OSError, ValueError, RecursionError):
         return {}
     health = {}
+    latest = now + CHECK_FUTURE_S
     for name in names:
         modules = None
         problem = None
@@ -319,14 +326,18 @@ def board_health(now):
         folder = None
         try:
             folder = _state_dir(name)
-            checked, failed = _read_check(folder)
-            source = "record"
+            at, failures = _read_check(folder)
+            if at > latest:
+                bad_record = True
+            else:
+                checked, failed, source = at, failures, "record"
         except FileNotFoundError:
             pass
         except (OSError, ValueError, OverflowError, RecursionError):
             bad_record = True
         if source is None and folder is not None and modules is not None:
-            checked = _newest_baseline(folder, modules)
+            checked, future = _newest_baseline(folder, modules, latest)
+            bad_record = bad_record or future
             if checked is not None:
                 source = "baseline"
         health[name] = {"modules": len(modules) if modules is not None else None, "problem": problem,
