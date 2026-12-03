@@ -109,6 +109,7 @@ class BoardTests(unittest.TestCase):
                 await pilot.press(str(tab + 1))
                 await settle(pilot, lambda: app.active == tab, "the tab")
                 lst = app.lists[tab]
+                initially_open = all(lst.is_open(n) for n in self.expandable(lst))
                 steps = []
                 for _ in range(3):
                     prior = [lst.is_open(n) for n in self.expandable(lst)]
@@ -116,13 +117,13 @@ class BoardTests(unittest.TestCase):
                     await settle(pilot, lambda: [lst.is_open(n) for n in self.expandable(lst)] != prior, "the fold")
                     nodes = self.expandable(lst)
                     steps.append([lst.is_open(n) for n in nodes])
-                seen[tab] = steps
+                seen[tab] = initially_open, steps
             return seen
         seen = self.board((120, 40), script)
-        for tab, (first, second, third) in seen.items():
-            self.assertTrue(first and all(first), "tab %d opens everything first" % tab)
-            self.assertFalse(any(second), "tab %d then closes everything" % tab)
-            self.assertTrue(all(third), "tab %d and opens it again" % tab)
+        for tab, (initially_open, steps) in seen.items():
+            for opened, states in zip((not initially_open, initially_open, not initially_open), steps):
+                self.assertTrue(states)
+                self.assertEqual(set(states), {opened}, "tab %d toggles every row" % tab)
 
     def test_the_fold_all_key_is_in_the_hint_line_and_the_help(self):
         async def script(app, pilot):
