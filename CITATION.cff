@@ -8,7 +8,7 @@ authors:
   - family-names: "Pittman"
     given-names: "Daniel"
     orcid: "https://orcid.org/0000-0002-0888-3587"
-version: "1.4.0"
+version: "1.5.0"
 date-released: "2026-12-03"
 license: MIT
 repository-code: "https://github.com/daniel-pittman/fleetwatch"
