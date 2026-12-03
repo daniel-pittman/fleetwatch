@@ -654,7 +654,7 @@ If a firing stops before `commit`, the next `check` reports the same changes. `c
 
 ```text
 NEW prs pr-17 PR #17 by alex: review requested
-CHANGED prs pr-17 PR #17 by alex: approved
+CHANGED prs pr-17 PR #17 by alex: approved (was: PR #17 by alex: review requested)
 GONE prs pr-17
 FAIL prs (exit 1: request failed)
 QUIET daily since 2026-12-01T06:14:00Z
@@ -709,7 +709,9 @@ The examples in `examples/persona-modules/` use the public `gh` CLI:
 
 Copy one to your own trusted module folder, make it executable, and register its absolute or `~/` path; fleetwatch never imports it automatically.
 
-State lives under `<state dir>/persona/<NAME>/`, with one baseline and pending file per module, and `<state dir>/persona/<NAME>/modules/<id>/` for private module caches. Engine state holds item ids, key digests, times, and optional marks. It never holds summaries or stderr. A first run reports every item. Give a module a new id when you change what its arguments read. This is not a sandbox: modules run as you, and these checks cannot protect against a program already running as you. Persona modules support macOS and Linux.
+The CI runs example reads the last `--hours` (24 by default) or extends the lookback to `FLEETWATCH_SINCE` minus three hours, up to 30 days. Missing, malformed, or out-of-range times use `--hours`. If the extended window exceeds the item limit, it retries the `--hours` window. A `window` item names the skipped span and leaves room for at most 499 run items. An `--hours` window with more than 500 runs fails the read. The REST query uses `created=YYYY-MM-DDTHH:MM:SSZ..*`.
+
+State lives under `<state dir>/persona/<NAME>/`, with one baseline and pending file per module, and `<state dir>/persona/<NAME>/modules/<id>/` for private module caches. The baseline and pending files keep the 1.3.0 format with item ids, key digests, times, and optional pending marks. Separate summary files hold cleaned summaries (up to 300 characters) with their check times and digests. A changed item's line adds `(was: <previous summary>)` when a nonempty summary matches the baseline's check time and the item's digest. Missing, unreadable, or stale summaries are skipped. Output is cleaned to one line and capped at 500 characters per line. The previous summary is shortened as needed to keep the closing parenthesis. A first run reports every item. Give a module a new id when you change what its arguments read. Modules run as you, and these checks cannot protect against a program already running as you. Persona modules support macOS and Linux.
 
 ## Session memory and search
 

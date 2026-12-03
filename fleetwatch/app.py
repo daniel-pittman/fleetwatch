@@ -125,10 +125,10 @@ TODO_GROUP_NOTE = {
     "folder": "  ·  grouped by project folder (G: no groups, then by day)",
     "none": "",
 }
-HINTS = [("⏎", "go to session"), ("/", "find"), ("␣", "fold"), ("z", "fold all"), ("s", "sort"), ("G", "groups"), ("m", "move"),
+HINTS = [("⏎", "go to session"), ("t", "tell"), ("/", "find"), ("␣", "fold"), ("z", "fold all"), ("s", "sort"), ("G", "groups"), ("m", "move"),
          ("r", "refresh"), ("?", "help"), ("q", "quit"), ("⌃⇧F", "hide")]
 CORE_HINTS = ("⏎", "␣", "?", "q")
-DROP_ORDER = ("⌃⇧F", "r", "G", "m", "s", "z")     # least important first
+DROP_ORDER = ("⌃⇧F", "r", "G", "z", "s", "m", "t")     # least important first; keys that act on the row last
 RESUME_HINTS = [("⏎", "resume here"), ("o", "new window"), ("/", "find"), ("p", "park"), ("u", "unpark"),
                 ("i", "details"), ("␣", "fold"), ("z", "fold all"), ("s", "sort"), ("?", "help"), ("q", "quit"),
                 ("⌃⇧F", "hide")]

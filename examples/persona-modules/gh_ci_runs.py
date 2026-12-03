@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Workflow runs of OWNER/REPO created in the last --hours (default 24), read through `gh api` (REST) only.
+"""Workflow runs of OWNER/REPO, read through `gh api` (REST) only.
 
-Item `run-<id>`; key `status:conclusion`. A listing that cannot be shown complete is a failed read: fewer
-runs read than the listing's total_count, a malformed entry, or more than 500 runs. When FLEETWATCH_SINCE is
-older than the window's start, one extra item `window` names the span that was not read.
+Item `run-<id>`; key `status:conclusion`. Extend --hours (default 24) to FLEETWATCH_SINCE minus 3 hours,
+up to 30 days. Use --hours if since is missing, invalid or out of range, or the extended window exceeds
+the item limit. A `window` item names the span skipped by the cap or fallback and leaves room for up to
+499 run items. Fail if the --hours window holds over 500 runs or the listing is incomplete.
+The REST query uses an open-ended `created` date-time range (`YYYY-MM-DDTHH:MM:SSZ..*`).
 """
 import argparse
 import datetime
@@ -41,8 +43,8 @@ def gh_get(path):
         die("gh api returned invalid JSON: " + path)
 
 
-def read_runs(repo, start):
-    created = urllib.parse.quote(">=" + start.strftime(FMT), safe="")
+def read_runs(repo, start, limit):
+    created = urllib.parse.quote(start.strftime(FMT) + "..*", safe="")
     runs, total, page = [], None, 1
     while True:
         body = gh_get("repos/%s/actions/runs?created=%s&per_page=%d&page=%d" % (repo, created, PER_PAGE, page))
@@ -50,8 +52,8 @@ def read_runs(repo, start):
                 or not isinstance(body.get("total_count"), int):
             die("unexpected response shape: actions/runs")
         total = body["total_count"]
-        if total > MAX_RUNS:
-            die("more than %d runs in the window" % MAX_RUNS)
+        if total > limit or len(runs) + len(body["workflow_runs"]) > limit:
+            return None
         runs.extend(body["workflow_runs"])
         if not body["workflow_runs"] or len(runs) >= total:
             break
@@ -71,9 +73,28 @@ def main(argv):
     if not REPO_RE.match(args.repo) or "." in parts or ".." in parts or not 1 <= args.hours <= 720:
         print("usage: gh_ci_runs.py OWNER/REPO [--hours 1-720] [--skip-skipped]", file=sys.stderr)
         return 2
-    start = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0) - datetime.timedelta(hours=args.hours)
+    now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+    hours_start = now - datetime.timedelta(hours=args.hours)
+    cap = now - datetime.timedelta(days=30)
+    since = os.environ.get("FLEETWATCH_SINCE", "")
+    try:
+        since_start = datetime.datetime.strptime(since, FMT).replace(tzinfo=datetime.timezone.utc) - datetime.timedelta(hours=3)
+    except (ValueError, OverflowError):
+        since_start = hours_start
+    lookback = min(hours_start, since_start)
+    start = max(lookback, cap)
+    unread_start = lookback if lookback < cap else None
+    runs = None
+    if start < hours_start:
+        runs = read_runs(args.repo, start, MAX_RUNS - int(unread_start is not None))
+        if runs is None:
+            unread_start, start = start, hours_start
+    if runs is None:
+        runs = read_runs(args.repo, hours_start, MAX_RUNS)
+        if runs is None:
+            die("more than %d runs in the window" % MAX_RUNS)
     items = []
-    for r in read_runs(args.repo, start):
+    for r in runs:
         if not isinstance(r, dict) or not isinstance(r.get("id"), int) or not isinstance(r.get("status"), str):
             die("malformed workflow run entry")
         if args.skip_skipped and r.get("conclusion") == "skipped":
@@ -83,14 +104,13 @@ def main(argv):
             r["id"], r.get("name", ""), r.get("head_branch", ""), r.get("event", ""), status,
             conclusion or "no conclusion yet", r.get("display_title", ""))
         items.append({"id": "run-%d" % r["id"], "key": "%s:%s" % (status, conclusion), "summary": summary})
-    since = os.environ.get("FLEETWATCH_SINCE", "")
-    try:
-        since_dt = datetime.datetime.strptime(since, FMT).replace(tzinfo=datetime.timezone.utc)
-    except ValueError:
-        since_dt = None
-    if since_dt and since_dt < start:
+    if unread_start is not None:
+        summary = "runs created between %s and %s were not read" % (unread_start.strftime(FMT), start.strftime(FMT))
+        if len(items) == MAX_RUNS:
+            items.pop()
+            summary += "; one run omitted from the --hours window to report this gap"
         items.append({"id": "window", "key": since,
-                      "summary": "runs created between %s and %s were not read" % (since, start.strftime(FMT))})
+                      "summary": summary})
     for it in items:
         print(json.dumps(it))
     return 0

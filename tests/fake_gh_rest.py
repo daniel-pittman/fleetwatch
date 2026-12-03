@@ -6,8 +6,11 @@ FAKE_GH_FIXTURE names a JSON file mapping an endpoint path (no query) to the bod
 """
 import json
 import os
+import re
 import sys
 import urllib.parse
+
+CREATED_RANGE = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)\.\.\*")
 
 
 def main(argv):
@@ -21,6 +24,13 @@ def main(argv):
         routes = json.load(fh)
     path, _, query = endpoint.partition("?")
     params = dict(urllib.parse.parse_qsl(query))
+    cutoff = None
+    if path.endswith("/actions/runs"):
+        match = CREATED_RANGE.fullmatch(params.get("created", ""))
+        if match is None:
+            print("fake gh: expected created=YYYY-MM-DDTHH:MM:SSZ..*", file=sys.stderr)
+            return 64
+        cutoff = match[1]
     page = int(params.get("page", "1"))
     key = path if page == 1 else "%s page=%d" % (path, page)
     if key not in routes:
@@ -33,6 +43,11 @@ def main(argv):
     if isinstance(body, dict) and "__fail__" in body:
         print("gh: server error (HTTP 502)", file=sys.stderr)
         return 1
+    if cutoff is not None and isinstance(body, dict):
+        runs = body.get("workflow_runs", [])
+        if runs and all("created_at" in run for run in runs):
+            filtered = [run for run in runs if run["created_at"] >= cutoff]
+            body = dict(body, workflow_runs=filtered, total_count=len(filtered))
     print(json.dumps(body))
     return 0
 

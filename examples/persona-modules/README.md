@@ -12,7 +12,7 @@ stderr and exits 2. None prints a mark: these sources have no read pointer.
 | Module | Reads | Item | Key |
 |---|---|---|---|
 | `gh_prs.py OWNER/REPO` | open pull requests, then each one's details (for its comment count) and reviews | `pr-<n>` | head sha, review decision, each reviewer's latest state, comment count |
-| `gh_ci_runs.py OWNER/REPO [--hours N] [--skip-skipped]` | workflow runs created in the last N hours (default 24) | `run-<id>` | `status:conclusion` |
+| `gh_ci_runs.py OWNER/REPO [--hours N] [--skip-skipped]` | workflow runs created since the last check minus 3 hours, or in the last N hours (default 24), whichever is longer; capped at 30 days | `run-<id>` | `status:conclusion` |
 | `gh_outside_issues.py OWNER/REPO` | open issues whose author is not an owner, member or collaborator | `issue-<n>` | comment count |
 
 Details that differ from `gh pr list`:
@@ -22,9 +22,10 @@ Details that differ from `gh pr list`:
   reviewer logins, and a review with no user is `ghost`. A review state other than those three (`COMMENTED`,
   `PENDING`, or one GitHub adds later) is no decision. The comment count is the pull request's own `comments`
   field; a missing or non-integer count is a failed read, and so is more than 300 open pull requests.
-- `gh_ci_runs.py` fails when it reads fewer runs than the listing's `total_count` or when the window holds more
-  than 500. When `FLEETWATCH_SINCE` is older than the window's start it adds one item, `window`, naming the span
-  that was not read.
+- `gh_ci_runs.py` fails when it reads fewer runs than the listing's `total_count` or when the `--hours` window
+  holds more than 500 runs. It reads the last `--hours` when `FLEETWATCH_SINCE` is missing, invalid, or out of
+  range, or when the extended window exceeds the item limit. The `window` item names the span skipped by the
+  30-day cap or the fallback and leaves room for at most 499 run items. REST uses `created=YYYY-MM-DDTHH:MM:SSZ..*`.
 - `gh_outside_issues.py` fails when more than 500 open entries (issues and pull requests together) exist.
 
 Each output line is `{"id", "key", "summary"}`, built with `json.dumps`. A summary states the item's current state
