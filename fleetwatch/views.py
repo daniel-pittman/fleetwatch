@@ -15,6 +15,8 @@ from .resume import home_folder, left_off, short_folder, tags
 
 RED = "bold red"
 DIM = "dim"
+BREAKDOWN_KINDS = ("prompt", "question", "overdue", "today", "todo")
+BREAKDOWN_MARKERS = {"prompt": "!", "question": "?", "overdue": "⏰", "today": "◷", "todo": "✎"}
 TAB_TITLES = ("Needs you", "Your to-dos", "Sessions", "Resume", "Indexes")
 SHORT_TITLES = ("Needs", "To-dos", "Sessions", "Resume", "Indexes")
 TINY_TITLES = ("Need", "Todo", "All", "Resume", "Idx")   # the labels must still fit 60 columns
@@ -100,6 +102,7 @@ class Node:
     index: str = None                              # an Indexes row: the index name
     watch: tuple = None                            # a Watches row: (owner sessionId, owner name)
     head_shut: Text = None                         # shown instead of head while the row is closed
+    head_forms: tuple = ()                         # candidate head Texts, widest first, picked to fit width
     todo: tuple = None                             # an item row: (hold keys, what), for snooze and done
     held: str = None                               # a hidden item shown on request: "snoozed" or "done"
 
@@ -457,23 +460,115 @@ def todo_nodes(view, now, sort="date", grouping=None, mode=None):
         def mine(rows):
             return [r for r in rows if grouping.of(r["sessions"][0]) == g]
         u, d, o = mine(undated), mine(dated), mine(other)
-        out.append(_group_node(TODO_TAB, g, len(u) + len(d) + len(o), block(u, d, o, ":" + g)))
+        group_rows = u + d + o
+        out.append(_group_node(TODO_TAB, g, len(group_rows), block(u, d, o, ":" + g),
+                               counts=breakdown(todos=group_rows, now=now)))
     return out
 
 
-def _group_node(tab, group, count, kids):
-    head = _row_text([(group, "bold"), (" · %d" % count, DIM)])
-    return Node("grp:%d:%s" % (tab, group), head, children=kids, start_open=True, section=True)
+def breakdown(needs=(), todos=(), sessions=(), now=None):
+    """Per-kind item counts for a group header: {prompt, question, overdue, today, todo}.
+
+    `needs` counts Needs-you session rows (prompts, questions, and tasks deduplicated by id; undated
+    counts as todo). `sessions` counts prompts and questions on Sessions rows. `todos` counts timeline
+    rows (`red` overdue, due today today, the rest todo)."""
+    counts = dict.fromkeys(BREAKDOWN_KINDS, 0)
+    seen_tasks = set()
+    for x in needs:
+        counts["prompt"] += (1 if x["stuck"] is not None else 0) + len(x["helper_stuck"])
+        counts["question"] += len(x["qs"])
+        for t in x["tasks"]:
+            tid = t["id"]
+            if tid in seen_tasks:
+                continue
+            seen_tasks.add(tid)
+            if t["kind"] == "overdue":
+                counts["overdue"] += 1
+            elif t["kind"] == "today":
+                counts["today"] += 1
+            else:
+                counts["todo"] += 1
+    for x in sessions:
+        counts["prompt"] += (1 if x["stuck"] is not None else 0) + len(x["helper_stuck"])
+        counts["question"] += len(x["qs"])
+    if todos:
+        today = datetime.fromtimestamp(now, LOCAL_TZ).date() if now is not None else datetime.now(LOCAL_TZ).date()
+        for r in todos:
+            if r["red"]:
+                counts["overdue"] += 1
+            elif r["due"] is not None and r["due"].astimezone(LOCAL_TZ).date() == today:
+                counts["today"] += 1
+            else:
+                counts["todo"] += 1
+    return counts
 
 
-def _grouped(tab, nodes, grouping):
+def _group_head_forms(group, counts, sessions=None):
+    """(F1, F2, F3) Text forms for a group header, widest first; only nonzero kinds, urgent first."""
+    items = [(k, counts.get(k, 0)) for k in BREAKDOWN_KINDS if counts.get(k, 0)]
+    if not items:
+        if sessions is None:
+            return (_row_text([(group, "bold")]),)
+        return (
+            _row_text([(group, "bold"), (" · ", DIM), (plural(sessions, "session"), DIM)]),
+            _row_text([(group, "bold"), (" · ", DIM), ("%d" % sessions, DIM)]),
+        )
+
+    def style_of(k):
+        return RED if k in ("prompt", "overdue") else ""
+
+    def label_f1(k, n):
+        if k == "prompt":
+            return plural(n, "prompt")
+        if k == "question":
+            return plural(n, "question")
+        if k == "overdue":
+            return "%d overdue" % n
+        if k == "today":
+            return "%d due today" % n
+        return plural(n, "to-do")
+
+    def label_f2(k, n):
+        return "%d %s" % (n, {"prompt": "stuck", "question": "q", "overdue": "overdue",
+                              "today": "today", "todo": "to-do"}[k])
+
+    f1 = [(group, "bold")]
+    f2 = [(group, "bold")]
+    f3 = [(group, "bold")]
+    if sessions is not None:
+        f1 += [(" · ", DIM), (plural(sessions, "session"), DIM)]
+        f2 += [(" · ", DIM), ("%d" % sessions, DIM)]
+        f3 += [(" · ", DIM), ("%d" % sessions, DIM)]
+    for k, n in items:
+        st = style_of(k)
+        f1 += [(" · ", DIM), (label_f1(k, n), st)]
+        f2 += [(" · ", DIM), (label_f2(k, n), st)]
+    f3.append((" · ", DIM))
+    for i, (k, n) in enumerate(items):
+        if i:
+            f3.append((" ", ""))
+        f3.append(("%s%d" % (BREAKDOWN_MARKERS[k], n), style_of(k)))
+    return (_row_text(f1), _row_text(f2), _row_text(f3))
+
+
+def _group_node(tab, group, count, kids, counts=None, sessions=None, key=None):
+    node_id = key if key is not None else "grp:%d:%s" % (tab, group)
+    if counts is None:
+        head = _row_text([(group, "bold"), (" · %d" % count, DIM)])
+        return Node(node_id, head, children=kids, start_open=True, section=True)
+    forms = _group_head_forms(group, counts, sessions=sessions)
+    return Node(node_id, forms[0], children=kids, start_open=True, section=True, head_forms=forms)
+
+
+def _grouped(tab, nodes, grouping, rows_by_group=None):
     """Wrap session-owned nodes in one folding section per group, in group order."""
     if grouping is None:
         return nodes
     out = []
     for g in grouping.present([n.session for n in nodes]):
         kids = [n for n in nodes if grouping.of(n.session) == g]
-        out.append(_group_node(tab, g, len(kids), kids))
+        counts = breakdown(needs=rows_by_group.get(g, ())) if rows_by_group is not None else None
+        out.append(_group_node(tab, g, len(kids), kids, counts=counts))
     return out
 
 
@@ -526,21 +621,31 @@ def _session_key(sort):
 
 def sessions_nodes(view, stale, now, sort="recent", grouping=None, ready=0):
     rows = sorted(view["rows"], key=_session_key(sort))
+    todos = timeline_rows(view["timeline"])
     out = []
+
+    def group_todos(group_rows):
+        names = {x["name"] for x in group_rows}
+        return [r for r in todos if r["sessions"] and r["sessions"][0] in names]
+
     if grouping is None:
         groups = {"working": [], "quiet": [], "idle": []}
         for x in rows:
             groups["quiet" if x["quiet"] else "working" if x["working"] else "idle"].append(x)
         for key, title in (("working", "Working"), ("quiet", "Gone quiet"), ("idle", "Idle")):
             if groups[key]:
-                node = Node("sesg:" + key, _row_text([(title, "bold"), (" · %d" % len(groups[key]), DIM)]),
-                            start_open=True, section=True)
-                node.children = [session_node(x, now) for x in groups[key]]
-                out.append(node)
+                group_rows = groups[key]
+                counts = breakdown(sessions=group_rows, todos=group_todos(group_rows), now=now)
+                out.append(_group_node(SESSIONS_TAB, title, len(group_rows),
+                                       [session_node(x, now) for x in group_rows],
+                                       counts=counts, sessions=len(group_rows), key="sesg:" + key))
     else:
         for g in grouping.present([x["name"] for x in rows]):
-            kids = [session_node(x, now) for x in rows if grouping.of(x["name"]) == g]
-            out.append(_group_node(SESSIONS_TAB, g, len(kids), kids))
+            group_rows = [x for x in rows if grouping.of(x["name"]) == g]
+            counts = breakdown(sessions=group_rows, todos=group_todos(group_rows), now=now)
+            out.append(_group_node(SESSIONS_TAB, g, len(group_rows),
+                                   [session_node(x, now) for x in group_rows],
+                                   counts=counts, sessions=len(group_rows)))
     if view["orphans"]:
         node = Node("sesg:orphans", _row_text([("Unattached helpers", "bold"),
                                                (" · %d" % len(view["orphans"]), DIM)]), section=True)
@@ -763,7 +868,12 @@ def build_tabs(view, stale, now, sorts=(None,) * 3, grouping=None, seen=(), read
     """
     s = [sort_id(i, sorts[i]) for i in range(3)]
     needs = stabilise(needs_nodes(view, now, s[0]), seen)
-    needs_tab = list(_grouped(0, needs, grouping))
+    by_group = None
+    if grouping is not None:
+        by_group = {}
+        for x in view["for_you"]:
+            by_group.setdefault(grouping.of(x["name"]), []).append(x)
+    needs_tab = list(_grouped(0, needs, grouping, by_group))
     bad = index_problem_group(indexes, now, owners)
     if bad is not None:
         needs_tab.append(bad)
