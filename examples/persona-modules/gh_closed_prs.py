@@ -3,11 +3,10 @@
 
 Reads `pulls?state=closed&sort=updated&direction=desc` page by page until `updated_at` passes the
 window start, keeping PRs whose `closed_at` falls in the window (`FLEETWATCH_SINCE` minus 3 hours,
-at least `--hours` default 24, at most 30 days), plus `pulls/<n>` for merged PRs and
-`collaborators/<login>/permission` (cached per run) for author write access.
+at least `--hours` default 24, at most 30 days), plus merge details and author write access.
 Item `closed-<n>`; key `merged:<merge_commit_sha[:12]>` or `closed` (plus `window` past 30 days).
-Exits 2 with one stderr line on >500 PRs in the window, malformed data, or any failed call
-(HTTP 404 on collaborator permission means outside; any other error fails).
+HTTP 404 on collaborator permission means outside. HTTP 403 disables labels with a notice.
+Exits 2 with one stderr line on other errors or a listing that exceeds the item limit.
 """
 import argparse
 import datetime
@@ -23,6 +22,11 @@ MAX_PRS = 500
 PER_PAGE = 100
 FMT = "%Y-%m-%dT%H:%M:%SZ"
 WRITE_ROLES = ("admin", "maintain", "write")
+LABELS_NOTICE = {"id": "labels", "key": "push-access", "summary": "Author labels need push access"}
+
+
+class LabelsUnavailable(Exception):
+    pass
 
 
 def die(msg):
@@ -30,7 +34,7 @@ def die(msg):
     sys.exit(2)
 
 
-def gh_get(path, allow_404=False):
+def gh_get(path, permission_lookup=False):
     try:
         p = subprocess.run(["gh", "api", "--method", "GET", path], capture_output=True, text=True,
                            timeout=60, stdin=subprocess.DEVNULL)
@@ -39,7 +43,9 @@ def gh_get(path, allow_404=False):
     except subprocess.TimeoutExpired:
         die("gh api timed out: " + path)
     if p.returncode != 0:
-        if allow_404 and "(HTTP 404)" in p.stderr:
+        if permission_lookup and "(HTTP 403)" in p.stderr:
+            raise LabelsUnavailable
+        if permission_lookup and "(HTTP 404)" in p.stderr:
             return None
         die("gh api failed (exit %d): %s %s" % (p.returncode, path, p.stderr.strip()[:100]))
     try:
@@ -64,30 +70,21 @@ def login(user):
     return name[:-5] if name.endswith("[bot]") else name
 
 
-def has_write(repo, raw_login, cache):
-    key = raw_login.lower()
-    if key in cache:
-        return cache[key]
-    path = "repos/%s/collaborators/%s/permission" % (repo, urllib.parse.quote(raw_login, safe=""))
-    body = gh_get(path, allow_404=True)
-    if body is None:
-        cache[key] = False
-        return False
-    if not isinstance(body, dict) or (
-        not isinstance(body.get("permission"), str) and not isinstance(body.get("role_name"), str)
-    ):
-        die("unexpected response shape: " + path)
-    cache[key] = body.get("permission") in WRITE_ROLES or body.get("role_name") in WRITE_ROLES
-    return cache[key]
-
-
 def author(repo, user, cache):
     name = user.get("login") if isinstance(user, dict) else None
     if not isinstance(name, str) or not name:
         return "ghost (outside)"
     if name.endswith("[bot]") or user.get("type") == "Bot":
         return "%s (bot)" % (name[:-5] if name.endswith("[bot]") else name)
-    return name if has_write(repo, name, cache) else "%s (outside)" % name
+    key = name.lower()
+    if key not in cache:
+        path = "repos/%s/collaborators/%s/permission" % (repo, urllib.parse.quote(name, safe=""))
+        body = gh_get(path, permission_lookup=True)
+        if body is not None and (not isinstance(body, dict) or not any(
+                isinstance(body.get(field), str) for field in ("permission", "role_name"))):
+            die("unexpected response shape: " + path)
+        cache[key] = body is not None and any(body.get(field) in WRITE_ROLES for field in ("permission", "role_name"))
+    return name if cache[key] else "%s (outside)" % name
 
 
 def main(argv):
@@ -139,9 +136,15 @@ def main(argv):
             break
         page += 1
     items, perms = [], {}
-    for pr in kept:
+    try:
+        authors = [author(args.repo, pr.get("user"), perms) for pr in kept]
+    except LabelsUnavailable:
+        authors = [login(pr.get("user")) for pr in kept]
+        items.append(LABELS_NOTICE)
+        if len(kept) >= limit:
+            die("no room in the 500-item limit for the author labels notice")
+    for pr, who in zip(kept, authors):
         n = pr["number"]
-        who = author(args.repo, pr.get("user"), perms)
         title = pr.get("title") or ""
         if pr.get("merged_at") is not None:
             if parse_ts(pr.get("merged_at")) is None:
