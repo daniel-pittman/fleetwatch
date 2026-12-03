@@ -431,6 +431,10 @@ def _effective_due(value):
     return due.astimezone(timezone.utc)
 
 
+def _same_idless_text(item, replacement):
+    return not item.get("id") and not replacement.get("id") and item.get("what") == replacement.get("what")
+
+
 def guard_changes(old, doc, drops, changes):
     """Refuse silent removal or weakening of any stored upcoming item."""
     before = old.get("upcoming", []) if isinstance(old, dict) else []
@@ -452,9 +456,10 @@ def guard_changes(old, doc, drops, changes):
             matches = [(i, x) for i, x in enumerate(after) if i not in used_after and i not in reserved_after and
                        isinstance(x, dict) and
                        item_label(x).casefold() == item_label(item).casefold()]
-        replacement = matches[0][1] if matches else None
+        replacement = None
         if matches:
-            used_after.add(matches[0][0])
+            index, replacement = next((m for m in matches if _same_idless_text(item, m[1])), matches[0])
+            used_after.add(index)
         named_drop = old_index in named_drops
         named_change = old_index in named_changes
         done = bool(replacement and replacement.get("done"))
@@ -472,11 +477,14 @@ def guard_changes(old, doc, drops, changes):
             replacement_due = _effective_due(replacement.get("due")) if replacement else None
         except (ValueError, OverflowError):
             raise StatusError("invalid due for item %r" % item_label(replacement), 2)
-        weakened = bool(replacement and not done and
-                        ((item.get("id") and replacement.get("id") == item["id"] and
-                          (item.get("what") != replacement.get("what") or
-                           item.get("kind", "milestone") != replacement.get("kind", "milestone"))) or
-                         (due is not None and (replacement_due is None or replacement_due > due))))
+        weakened = False
+        if replacement and not done:
+            same_id = item.get("id") and replacement.get("id") == item["id"]
+            changed_text = same_id and item.get("what") != replacement.get("what")
+            changed_kind = ((same_id or _same_idless_text(item, replacement))
+                            and item.get("kind", "milestone") != replacement.get("kind", "milestone"))
+            later_due = due is not None and (replacement_due is None or replacement_due > due)
+            weakened = changed_text or changed_kind or later_due
         if not done and ((replacement is None and not named_drop) or (weakened and not named_change)):
             action = "change" if weakened else "drop"
             raise StatusError("refusing to %s protected item %r; use --%s %r or fleetwatch status todo %s"

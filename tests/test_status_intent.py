@@ -759,6 +759,24 @@ class StatusIntent(Tree):
         self.assertEqual(self.write_status({"upcoming": [{**item, "what": "Rewritten"}]},
                                            "--change", item["id"])[0], 0)
 
+    def test_kind_edits_on_items_without_ids_need_change(self):
+        for kind in ("deadline", "milestone"):
+            with self.subTest(kind=kind):
+                item = {"what": "Send form", "kind": kind}
+                old = {"upcoming": [item]}
+                code, _, err = self.write_status(old)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(self.doc()["upcoming"], [item])
+                changed = {"upcoming": [dict(item, kind="todo")]}
+                code, _, err = self.write_status(changed)
+                self.assertEqual(code, 2, err)
+                self.assertIn("use --change 'Send form'", err)
+                self.assertEqual(self.doc()["upcoming"], [item])
+                code, _, err = self.write_status(changed, "--change", "Send form")
+                self.assertEqual(code, 0, err)
+                self.assertEqual(self.doc()["upcoming"], changed["upcoming"])
+                self.assertEqual(self.write_status({"upcoming": []}, "--drop", "Send form")[0], 0)
+
     def test_duplicate_text_replacements_match_ids_before_text(self):
         earlier = (datetime.now().astimezone().date() + timedelta(days=2)).isoformat()
         later = (datetime.now().astimezone().date() + timedelta(days=5)).isoformat()
