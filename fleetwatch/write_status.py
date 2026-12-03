@@ -475,7 +475,7 @@ def _check_due_dates(submitted, prior):
     """Require dates in the payload, except for unchanged undated items from the stored file."""
     warnings = []
     for index, item in enumerate(submitted):
-        if item.get("due") is not None:
+        if item.get("due") is not None or item.get("done"):
             continue
         old = prior.get(index, {})
         label = shown(item["what"], None)

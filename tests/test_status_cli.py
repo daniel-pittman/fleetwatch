@@ -84,6 +84,24 @@ class StatusCLI(unittest.TestCase):
                                  (1, "", self.due_error % item["what"]))
         self.assertFalse(self.target.exists())
 
+    def test_write_finishes_stored_undated_items(self):
+        for ident in ({"id": "abcd1234"}, {}):
+            with self.subTest(ident=ident):
+                item = {"what": "Pick a venue", "kind": "todo", **ident}
+                self.store(item)
+                result = self.cli("write-status", payload={"upcoming": [dict(item, done=True)]})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"removed {ident.get('id', '(no id)')}: Pick a venue", result.stderr)
+                self.assertNotIn("warning:", result.stderr)
+                self.assertEqual(json.loads(self.target.read_text())["upcoming"], [])
+
+    def test_write_discards_new_undated_done_item(self):
+        item = {"what": "Pick a venue", "kind": "todo", "done": True}
+        result = self.cli("write-status", payload={"upcoming": [item]})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("warning:", result.stderr)
+        self.assertEqual(json.loads(self.target.read_text())["upcoming"], [])
+
     def test_write_warns_once_per_unchanged_undated_item_then_dates_only_that_item(self):
         venue = {"what": "Pick a venue", "kind": "todo", "id": "abcd1234"}
         form = {"what": "Send the form", "kind": "deadline"}
