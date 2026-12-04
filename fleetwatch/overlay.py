@@ -50,13 +50,16 @@ def command(shell=None, argv=None):
 
 
 def profile(cmd):
+    """The board's window. A dynamic profile inherits every key it leaves out from its parent (Default),
+    so "HotKey Window Floats" is set here: floating over other apps must not depend on the person's
+    Default profile. The same holds for jump_profile."""
     return {
         "Name": NAME, "Guid": GUID, "Tags": ["fleetwatch"], "Rewritable": True,
         "Dynamic Profile Parent Name": "Default", "Custom Command": "Yes", "Command": cmd,
         "Window Type": 2, "Screen": -2, "Space": -1, "Columns": 120, "Rows": 40,
         "Has Hotkey": True, "HotKey Key Code": 3, "HotKey Modifier Flags": 393216,
         "HotKey Characters": "\u0006", "HotKey Characters Ignoring Modifiers": "F",
-        "HotKey Window AutoHides": True, "HotKey Window Animates": False,
+        "HotKey Window AutoHides": True, "HotKey Window Animates": False, "HotKey Window Floats": True,
         "HotKey Window Dock Click Action": 1,
         # An empty trigger list replaces the triggers the profile would inherit from Default.
         # iTerm2's Claude Code integration adds triggers there that show its agent toolbar
@@ -76,7 +79,7 @@ def jump_profile(cmd):
         "Window Type": 0, "Screen": -2, "Space": -1, "Columns": 80, "Rows": 16,
         "Has Hotkey": True, "HotKey Key Code": 2, "HotKey Modifier Flags": 393216,
         "HotKey Characters": "\u0004", "HotKey Characters Ignoring Modifiers": "D",
-        "HotKey Window AutoHides": True, "HotKey Window Animates": False,
+        "HotKey Window AutoHides": True, "HotKey Window Animates": False, "HotKey Window Floats": True,
         "HotKey Window Dock Click Action": 1,
         "Triggers": [],
     }

@@ -22,6 +22,7 @@
       "HotKey Characters Ignoring Modifiers": "D",
       "HotKey Window AutoHides": true,
       "HotKey Window Animates": false,
+      "HotKey Window Floats": true,
       "HotKey Window Dock Click Action": 1,
       "Triggers": []
     }

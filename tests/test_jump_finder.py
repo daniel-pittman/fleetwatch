@@ -539,6 +539,12 @@ class Profile(unittest.TestCase):
         self.assertNotEqual(board[1]["Command"], "stale")
         self.assertNotEqual(jumps[0]["Command"], "stale")
 
+    def test_both_profiles_float(self):
+        for built, copy in ((overlay.profile("x"), "fleetwatch.json"), (overlay.jump_profile("x"), "fleetwatch-jump.json")):
+            self.assertIs(built.get("HotKey Window Floats"), True, copy)
+            with open(os.path.join(ROOT, "iterm", copy)) as fh:
+                self.assertIs(json.load(fh)["Profiles"][0].get("HotKey Window Floats"), True, copy)
+
 
 if __name__ == "__main__":
     unittest.main()
