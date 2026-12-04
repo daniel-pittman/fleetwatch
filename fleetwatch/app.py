@@ -7,6 +7,7 @@ import threading
 import time
 from datetime import datetime
 
+from rich.cells import cell_len
 from rich.text import Text
 from textual import events
 from textual.app import App, ComposeResult
@@ -945,15 +946,20 @@ class FindScreen(ModalScreen):
             t.append(e["name"], style="bold")
             if e["persona"]:
                 t.append(" (%s)" % e["persona"])
+            group = e["group"]
             forms = e.get("counts") or ()
             if forms:
-                tail = len(e["group"]) + len(e["status"]) + 4
+                tail = cell_len(group) + cell_len(e["status"]) + 4
                 for form in forms:
-                    if len(t.plain) + 2 + len(form.plain) + tail <= room:
+                    if t.cell_len + 2 + form.cell_len + tail <= room:
                         break
+                else:
+                    # A row that overflows wraps in the list; the counts and the status matter more than the group.
+                    group = ""
                 t.append("  ")
                 t.append_text(form)
-            t.append("  " + e["group"], style="dim")
+            if group:
+                t.append("  " + group, style="dim")
             t.append("  " + e["status"], style="italic")
             lst.add_option(Option(t))
         if self.shown:
