@@ -6,6 +6,7 @@ import os
 
 os.environ.setdefault("FLEETWATCH_NO_MIGRATE", "1")  # tests never move a real home folder
 import shlex
+import signal
 import stat
 import subprocess
 import sys
@@ -1461,8 +1462,8 @@ def wait_for(path, timeout=20):
     return False
 
 
-class LockTests(StandIns):
-    """At most one resume of a session gets past the gate: a per-session flock, held by the claude it starts."""
+class LockWorld(StandIns):
+    """Helpers for the resume-lock tests."""
 
     def lock_file(self, session):
         return os.path.join(self.state, "fleetwatch", "resume-locks", session + ".lock")
@@ -1500,6 +1501,10 @@ class LockTests(StandIns):
                 mock.patch.object(sys, "stderr", err):
             code = resume.go(entry, self.paths, here, out=buf)
         return code, buf.getvalue(), err.getvalue(), sleeps, ex
+
+
+class LockTests(LockWorld):
+    """At most one resume of a session gets past the gate: a per-session flock, held by the claude it starts."""
 
     def test_a_second_go_in_another_process_is_refused_while_the_first_holds_the_lock(self):
         s, _ = self.transcript("Twice Restored")
@@ -1613,3 +1618,117 @@ class LockTests(StandIns):
         out, _ = proc.communicate(timeout=30)
         self.assertEqual(proc.returncode, 0, out)
         self.assertTrue(self.free_from_another_process(s), "the lock outlived the claude that held it")
+
+
+# A stand-in for whatever holds a session's lock: it takes the lock, records its own pid as a resume does,
+# then either waits until it is killed or hands the fd to a child and exits.
+HOLDER_SCRIPT = r"""
+import fcntl, os, subprocess, sys, time
+path, ready, mode = sys.argv[1], sys.argv[2], sys.argv[3]
+os.makedirs(os.path.dirname(path), exist_ok=True)
+fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+os.ftruncate(fd, 0)
+os.pwrite(fd, b"%d\n" % os.getpid(), 0)
+if mode == "orphan":
+    child = subprocess.Popen(["sleep", "60"], pass_fds=[fd], stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+    with open(ready, "w") as fh:
+        fh.write(str(child.pid))
+    sys.exit(0)
+open(ready, "w").close()
+while True:
+    time.sleep(60)
+"""
+
+
+class StaleLockTests(LockWorld):
+    """A held lock refuses only while its holder may still be resuming this session."""
+
+    def holder(self, session):
+        """A process holding the session's lock with its pid recorded, waiting until the test ends."""
+        ready = os.path.join(self.root, "holder-ready")
+        proc = subprocess.Popen([sys.executable, "-c", HOLDER_SCRIPT, self.lock_file(session), ready, "wait"])
+        self.addCleanup(lambda: (proc.kill(), proc.wait(timeout=30)))
+        self.assertTrue(wait_for(ready), "the stand-in holder never took the lock")
+        return proc
+
+    def orphan(self, session):
+        """A holder that exited and left the lock to a child that inherited its fd. Returns the holder's pid."""
+        ready = os.path.join(self.root, "orphan-ready")
+        proc = subprocess.Popen([sys.executable, "-c", HOLDER_SCRIPT, self.lock_file(session), ready, "orphan"])
+        self.assertEqual(proc.wait(timeout=30), 0)
+        with open(ready) as fh:
+            child = int(fh.read())
+        self.addCleanup(os.kill, child, signal.SIGKILL)
+        return proc.pid
+
+    def test_a_holder_now_registered_on_another_session_is_passed_over_with_a_warning(self):
+        s, _ = self.transcript("Switched Away")
+        other, _ = self.transcript("Somewhere Else", slug="-b")
+        proc = self.holder(s)
+        self.reg("Somewhere Else", other, pid=proc.pid)
+        self.assertFalse(self.free_from_another_process(s))
+        code, out, err, _, ex = self.run_go(s)
+        self.assertEqual(code, 0, out + err)
+        ex.assert_called_once()
+        self.assertEqual(len(err.strip().splitlines()), 1, err)
+        self.assertIn("warning", err)
+        self.assertIn(self.lock_file(s), err)
+        self.assertIn(str(proc.pid), err)
+
+    def test_a_lock_left_to_the_child_of_an_exited_holder_is_passed_over_with_a_warning(self):
+        s, _ = self.transcript("Orphaned Lock")
+        pid = self.orphan(s)
+        self.assertFalse(self.free_from_another_process(s), "the child does not hold the lock")
+        code, out, err, _, ex = self.run_go(s)
+        self.assertEqual(code, 0, out + err)
+        ex.assert_called_once()
+        self.assertEqual(len(err.strip().splitlines()), 1, err)
+        self.assertIn(self.lock_file(s), err)
+        self.assertIn(str(pid), err)
+
+    def test_a_live_unregistered_holder_is_still_refused_and_the_message_names_the_lock(self):
+        s, _ = self.transcript("Still Starting")
+        self.holder(s)
+        code, out, err, _, ex = self.run_go(s)
+        self.assertEqual(code, 3)
+        ex.assert_not_called()
+        self.assertIn("Still Starting is being resumed in another window.", out)
+        self.assertIn(self.lock_file(s), out)
+        self.assertIn("lsof", out)
+        self.assertLessEqual(len(out.strip().splitlines()), 2, out)
+        self.assertEqual(err, "")
+
+    def test_a_holder_registered_on_this_session_is_refused_as_running(self):
+        s, _ = self.transcript("Mine Still")
+        proc = self.holder(s)
+        self.reg("Mine Still", s, pid=proc.pid)
+        code, out, _, _, ex = self.run_go(s)
+        self.assertEqual(code, 3)
+        self.assertIn("still running", out)
+        ex.assert_not_called()
+
+    def test_an_empty_pid_keeps_the_refusal(self):
+        s, _ = self.transcript("No Pid")
+        fd = self.hold(s)
+        os.ftruncate(fd, 0)
+        code, out, err, _, ex = self.run_go(s)
+        self.assertEqual(code, 3)
+        self.assertIn("being resumed in another window", out)
+        ex.assert_not_called()
+
+    def test_a_resume_records_its_pid_in_the_lock(self):
+        s, _ = self.transcript("Records Pid")
+        seen = []
+
+        def look(entry, out=None, hold=None):
+            with open(self.lock_file(s)) as fh:
+                seen.append(fh.read())
+            return 0
+
+        with mock.patch.object(resume, "exec_here", look):
+            self.assertEqual(resume.go(next(e for e in self.entries() if e["sid"] == s), self.paths, True,
+                                       out=io.StringIO()), 0)
+        self.assertEqual(seen, ["%d\n" % os.getpid()])
+

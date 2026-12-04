@@ -32,6 +32,7 @@ RETRY_MARGIN_S = 2
 MAX_RETRIES = 2
 MAX_WAIT_S = 180
 LOCK_FOLDER = "resume-locks"   # under fleetwatch's state folder: one lock file per session ID
+HOLDER_SETTLE_S = 0.2     # far longer than a new holder takes between its flock and writing its pid
 MAX_EPOCH = 4e10          # year 3000; parked.json is hand-editable and date_label must not overflow
 LOOP_NOTE = "%s ran on a scheduled loop. A cron does not survive a session ending, so start its loop " \
             "again once it is back."
@@ -527,13 +528,26 @@ def reserve(entry, paths):
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        os.close(fd)
-        raise _busy(entry, paths) from None
+        try:
+            refusal = _busy(entry, paths, path, fd)
+        finally:
+            os.close(fd)
+        if refusal is not None:
+            raise refusal from None
+        return None
     except OSError as exc:
         os.close(fd)
         # Fails open for the same reason: a filesystem without flock support.
         print("warning: resuming without a lock: %s" % data.clean(exc)[:120], file=sys.stderr)
         return None
+    # The holder's pid lets a later resume tell a lock held for this session from one whose holder has
+    # moved on. os.getpid() is also the claude's pid after exec_here. A failed write leaves the holder
+    # unknown, which keeps the plain refusal.
+    try:
+        os.ftruncate(fd, 0)
+        os.pwrite(fd, b"%d\n" % os.getpid(), 0)
+    except OSError:
+        pass
     return fd
 
 
@@ -542,19 +556,64 @@ def release(fd):
         os.close(fd)
 
 
-def _busy(entry, paths):
-    """The refusal when another process holds the session's lock. A claude that fleetwatch started holds
-    it for as long as it runs, so a session the registry shows running gets that refusal and its jump."""
+def _holder_pid(fd):
+    """The pid recorded in a lock file, or None when it is empty or unreadable."""
     try:
-        _refuse_if_held(entry, paths)
+        raw = os.pread(fd, 32, 0)
+    except OSError:
+        return None
+    m = re.fullmatch(rb"\s*([1-9][0-9]{0,9})\s*", raw)
+    return int(m.group(1)) if m else None
+
+
+def _moved_on(pid, sid, records):
+    """Why the lock's recorded holder is no longer resuming session sid, or None when it may still be.
+    Only an exited pid, or a live one the registry shows on another session, counts as moved on."""
+    if pid is None:
+        return None
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return "its holder (pid %d) has exited" % pid
+    except OSError:
+        pass
+    others = {r["sessionId"] for r in records if r.get("pid") == pid and r.get("sessionId")}
+    if others and sid not in others:
+        return "its holder (pid %d) is now on another session" % pid
+    return None
+
+
+def _busy(entry, paths, path, fd):
+    """The refusal when another process holds the session's lock, or None to resume without the lock.
+
+    A claude that fleetwatch started holds the lock for as long as it runs, so a session the registry shows
+    running gets that refusal and its jump. The lock follows the open file, not the session: a claude that
+    switches to another session keeps it, and so does a child that outlives the claude. Such a lock is
+    passed over with a warning, judged by the pid its holder recorded.
+    """
+    records = None
+    try:
+        records = _refuse_if_held(entry, paths)
     except Blocked as b:
         if b.kind in ("live", "background"):
             return b
-    return Blocked("resuming", "%s is being resumed in another window." % entry["name"])
+    pid = _holder_pid(fd)
+    why = None if records is None else _moved_on(pid, entry["sid"], records)
+    # A new holder writes its pid just after taking the lock, so the previous holder's pid can be read in
+    # between. It counts only when it is still there a moment later.
+    if why:
+        time.sleep(HOLDER_SETTLE_S)
+        if _holder_pid(fd) == pid:
+            print("warning: resuming without a lock, passing over %s: %s." % (data.clean(path), why),
+                  file=sys.stderr)
+            return None
+    return Blocked("resuming", "%s is being resumed in another window.\n(lock: %s; `lsof %s` shows what "
+                               "holds it)" % (entry["name"], data.clean(path), shlex.quote(data.clean(path))))
 
 
 def _refuse_if_held(entry, paths):
-    """Raise Blocked when the session is running, or when fleetwatch cannot tell. Read fresh every time."""
+    """Raise Blocked when the session is running, or when fleetwatch cannot tell. Read fresh every time.
+    Returns the records it read."""
     name = entry["name"]
     failed = []
     records = data.build_records(paths, time.time(), [], failed=failed)
@@ -572,6 +631,7 @@ def _refuse_if_held(entry, paths):
         raise Blocked("background", "%s is a background session. Use `claude attach %s`. If it is a "
                                     "leftover record with nothing running, moving ~/.claude/jobs/%s "
                                     "aside clears it." % (name, short, short), record)
+    return records
 
 
 def prepare(entry, paths):
