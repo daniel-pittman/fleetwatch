@@ -145,7 +145,13 @@ def install(out=print):
         out("Command: %s" % jump_cmd)
         out("Press Control-Shift-D to type part of a session's name and jump to its tab.")
     else:
-        out("Skipped the jump profile ([iterm] jump_window = false in settings.toml).")
+        # Turning the window off after an install must free Control-Shift-D, so fleetwatch's own entry
+        # goes; anything else in that file is someone else's and stays.
+        if _drop_ours(jump_target, JUMP_GUID):
+            out("Removed the fleetwatch jump profile from %s ([iterm] jump_window = false in settings.toml)."
+                % jump_target)
+        else:
+            out("Skipped the jump profile ([iterm] jump_window = false in settings.toml).")
     return 0
 
 
@@ -166,12 +172,17 @@ def status(out=print):
         out(NOT_MAC)
         return 0
     out("iTerm2: %s" % ("installed" if iterm_installed() else "not found"))
+    off = not jump_window_enabled()
     for label, file, guid in (("Hotkey profile", FILE, GUID), ("Jump profile", JUMP_FILE, JUMP_GUID)):
         target = os.path.join(profiles_dir(), file)
         ours = [p for p in _read(target) or [] if isinstance(p, dict) and p.get("Guid") == guid]
+        jump_off = off and guid == JUMP_GUID
         if ours:
-            out("%s: installed (%s)" % (label, target))
+            out("%s: installed (%s)%s" % (label, target, "; turned off in settings.toml, "
+                                          "`fleetwatch iterm install` removes it" if jump_off else ""))
             out("Command: %s" % ours[0].get("Command", ""))
+        elif jump_off:
+            out("%s: turned off ([iterm] jump_window = false in settings.toml)" % label)
         else:
             out("%s: not installed (run: fleetwatch iterm install)" % label)
     return 0

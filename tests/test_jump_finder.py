@@ -480,5 +480,51 @@ class Profile(unittest.TestCase):
         self.assertEqual(sample, built)
 
 
+    def opt_out(self):
+        with open(os.path.join(self.cfg, "settings.toml"), "w") as fh:
+            fh.write("[iterm]\njump_window = false\n")
+
+    def write(self, name, profs):
+        os.makedirs(self.dir, exist_ok=True)
+        with open(os.path.join(self.dir, name), "w") as fh:
+            json.dump({"Profiles": profs}, fh)
+
+    def all_of(self, name):
+        with open(os.path.join(self.dir, name)) as fh:
+            return json.load(fh)["Profiles"]
+
+    def test_opting_out_after_an_install_removes_the_jump_profile(self):
+        self.run_cmd(overlay.install)
+        self.assertIn("fleetwatch-jump.json", os.listdir(self.dir))
+        self.opt_out()
+        self.lines.clear()
+        self.assertEqual(self.run_cmd(overlay.install), 0)
+        self.assertEqual(os.listdir(self.dir), ["fleetwatch.json"])
+        self.assertTrue(any("Removed the fleetwatch jump profile" in x for x in self.lines), self.lines)
+
+    def test_opting_out_keeps_other_profiles_in_the_jump_file(self):
+        self.write("fleetwatch-jump.json", [{"Name": "mine", "Guid": "AAAA"},
+                                            {"Name": "j", "Guid": overlay.JUMP_GUID}])
+        self.opt_out()
+        self.run_cmd(overlay.install)
+        self.assertEqual([p["Guid"] for p in self.all_of("fleetwatch-jump.json")], ["AAAA"])
+
+    def test_opting_out_leaves_a_foreign_jump_file_alone(self):
+        self.write("fleetwatch-jump.json", [{"Name": "other", "Guid": "CCCC"}])
+        before = open(os.path.join(self.dir, "fleetwatch-jump.json")).read()
+        self.opt_out()
+        self.assertEqual(self.run_cmd(overlay.install), 0)
+        self.assertEqual(open(os.path.join(self.dir, "fleetwatch-jump.json")).read(), before)
+        self.assertFalse(any("Removed" in x for x in self.lines), self.lines)
+
+    def test_status_says_the_jump_window_is_turned_off(self):
+        self.opt_out()
+        self.run_cmd(overlay.status)
+        jump_line = [x for x in self.lines if x.startswith("Jump profile:")]
+        self.assertEqual(len(jump_line), 1, self.lines)
+        self.assertIn("turned off", jump_line[0])
+        self.assertNotIn("run: fleetwatch iterm install", jump_line[0])
+
+
 if __name__ == "__main__":
     unittest.main()
