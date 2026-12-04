@@ -330,7 +330,13 @@ def _row(mod, name, entry, root, scheduled, interval_s, cache, run_active=False,
     files = _corpus_files(root, name, _mtime(path), cache) if state != "never" else None
     lock = _lock_age(root, name)
     refresh_state = "refreshing" if lock is not None and lock < mod.LOCK_STALE_S else ""
-    stale_after = interval_s * STALE_FACTOR if scheduled else NO_SCHEDULE_STALE_S
+    # The next run starts one interval after the previous one ENDS, so an index is refreshed about one
+    # run duration later than the schedule alone says; the last run's length is added, capped at the base.
+    stale_after = NO_SCHEDULE_STALE_S
+    if scheduled:
+        base = interval_s * STALE_FACTOR
+        took = run.ended - run.started if run is not None and run.ended is not None else 0
+        stale_after = base + min(max(took, 0), base)
     # A run that finished this index vouches for it until it ended; a run that skipped it does not.
     covered = run.ended if run is not None and run.ended is not None and name in run.finished else None
     current = max(finished or 0, covered or 0) or None
