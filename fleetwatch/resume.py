@@ -27,6 +27,9 @@ HEAD_LINES = 2000
 CACHE_VERSION = 1
 # A transcript written this recently may belong to a process fleetwatch cannot see yet.
 IN_USE_S = 60
+RETRY_MARGIN_S = 2
+MAX_RETRIES = 2
+MAX_WAIT_S = 180
 MAX_EPOCH = 4e10          # year 3000; parked.json is hand-editable and date_label must not overflow
 LOOP_NOTE = "%s ran on a scheduled loop. A cron does not survive a session ending, so start its loop " \
             "again once it is back."
@@ -625,11 +628,52 @@ def _offer_jump(blocked, out, ask=input):
     return 3
 
 
+def _sleep(seconds):
+    """The one place a retry waits; tests replace it so they never really sleep."""
+    time.sleep(seconds)
+
+
+def _retry_wait(entry):
+    """Seconds until the transcript is IN_USE_S old plus a margin, or None when it cannot be read."""
+    try:
+        age = time.time() - os.stat(entry["path"]).st_mtime
+    except (OSError, TypeError):
+        return None
+    return max(IN_USE_S + RETRY_MARGIN_S - age, 1)
+
+
+def prepare_waiting(entry, paths, here, out):
+    """prepare(), and with `here` wait out a `recent` refusal and prepare again.
+
+    Only `--here` waits: that is the path a terminal's restored window takes, where the session quit
+    moments ago and its transcript settles on its own. Without it a person is at the keyboard and is
+    told at once. The gate runs in full on every try so the live-session check is read fresh. A
+    transcript still being written after the bound means something really is writing it, so the
+    refusal stands.
+    """
+    waited = 0
+    for attempt in range(MAX_RETRIES + 1):
+        try:
+            return prepare(entry, paths)
+        except Blocked as b:
+            wait = _retry_wait(entry) if here and b.kind == "recent" else None
+            if wait is None or attempt == MAX_RETRIES or waited + wait > MAX_WAIT_S:
+                raise
+            print("%s was written moments ago; waiting %d seconds, then will retry." % (
+                data.clean(entry["name"]), math.ceil(wait)), file=out)
+            out.flush()
+            waited += wait
+            _sleep(wait)
+
+
 def go(entry, paths, here, out=None):
     """Run one resume from the command line. Returns the exit code."""
     out = out or sys.stdout
     try:
-        entry = prepare(entry, paths)
+        entry = prepare_waiting(entry, paths, here, out)
+    except KeyboardInterrupt:
+        print("\nInterrupted; claude was not started.", file=out)
+        return 1
     except Blocked as b:
         print(b, file=out)
         if b.kind == "live":
