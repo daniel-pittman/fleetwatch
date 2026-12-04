@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import test_app  # noqa: E402  (sets FLEETWATCH_CONFIG_DIR before fleetwatch reads it)
 from test_app import TTY, World  # noqa: E402
 from fleetwatch import app as fapp, iterm, jump, overlay  # noqa: E402
+from textual import events  # noqa: E402
 from textual.widgets import Input  # noqa: E402
 from waiting import settle  # noqa: E402
 
@@ -548,3 +549,126 @@ class Profile(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def row_text(app, name):
+    """The finder row for `name` as a Text, or None."""
+    lst = app.screen.query_one("#results")
+    for i, e in enumerate(app.screen.shown):
+        if e["name"] == name:
+            return lst.get_option_at_index(i).prompt
+    return None
+
+
+def red_words(text):
+    """The substrings of a row drawn in red."""
+    return [text.plain[s.start:s.end] for s in text.spans if "red" in str(s.style)]
+
+
+class RowCounts(unittest.TestCase):
+    """Each finder row shows what the session needs from the person, in the board's group-header style."""
+
+    def setUp(self):
+        self.w = World(bare=True)
+        self.addCleanup(self.w.close)
+        patch = mock.patch.object(iterm, "osascript", lambda script, args=(): (True, "ok"))
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.w.reg("Asker", "a1", status="idle", age=60, pid=test_app.standin.PARENT_PID)
+        self.w.status("asker.json", session="Asker", sessionId="a1", updated=test_app.standin.iso(-60),
+                      questions=["Which branch?"],
+                      upcoming=[{"what": "Late thing", "due": "2026-10-10", "kind": "deadline", "yours": True}])
+        self.w.reg("Calm", "c1", status="idle", age=120, pid=test_app.standin.PARENT_PID)
+
+    async def finder(self, app, pilot, count):
+        await settle(pilot, lambda: app.loaded and isinstance(app.screen, fapp.FindScreen)
+                     and len(app.screen.shown) == count, "the finder rows")
+        await pilot.pause()
+
+    def test_a_question_and_an_overdue_todo_show_with_overdue_in_red(self):
+        async def go():
+            app = fapp.JumpApp(self.w.snapshot)
+            async with app.run_test(size=(80, 16)) as pilot:
+                await self.finder(app, pilot, 2)
+                row = row_text(app, "Asker")
+                self.assertIn("1 question · 1 overdue", row.plain)
+                self.assertEqual(red_words(row), ["1 overdue"])
+        asyncio.run(go())
+
+    def test_a_session_with_nothing_waiting_shows_no_counts(self):
+        async def go():
+            app = fapp.JumpApp(self.w.snapshot)
+            async with app.run_test(size=(80, 16)) as pilot:
+                await self.finder(app, pilot, 2)
+                row = row_text(app, "Calm")
+                self.assertEqual(row.plain.split("  ")[0], "Calm")
+                self.assertNotRegex(row.plain, r"\d (question|overdue|to-do|due today)|[?!⏰◷✎]\d")
+        asyncio.run(go())
+
+    def test_a_helpers_stuck_prompt_counts_on_its_parent(self):
+        self.w.reg("wt-helper-1", "h1", status="waiting", age=60, pid=test_app.standin.CHILD_PID)
+
+        async def go():
+            app = fapp.JumpApp(self.w.snapshot)
+            async with app.run_test(size=(80, 16)) as pilot:
+                await self.finder(app, pilot, 2)
+                names = [e["name"] for e in app.screen.shown]
+                self.assertNotIn("wt-helper-1", names)
+                row = row_text(app, "Asker")
+                self.assertIn("1 prompt", row.plain)
+                self.assertIn("1 prompt", red_words(row))
+        asyncio.run(go())
+
+    def test_due_today_is_not_overdue_across_the_local_day(self):
+        iso = test_app.standin.iso
+        self.w.status("asker.json", session="Asker", sessionId="a1", updated=iso(-60), upcoming=[
+            {"what": "Dated today", "due": "2026-10-18", "kind": "deadline", "yours": True},
+            {"what": "Evening today", "due": "2026-10-18T23:30:00-06:00", "kind": "deadline", "yours": True},
+            {"what": "Yesterday", "due": "2026-10-17", "kind": "deadline", "yours": True},
+            {"what": "Next week", "due": "2026-10-25", "kind": "deadline", "yours": True}])
+
+        async def go():
+            app = fapp.JumpApp(self.w.snapshot)
+            async with app.run_test(size=(80, 16)) as pilot:
+                await self.finder(app, pilot, 2)
+                row = row_text(app, "Asker")
+                self.assertIn("1 overdue · 2 due today · 1 to-do", row.plain)
+        asyncio.run(go())
+
+    def test_counts_change_after_a_focus_reload(self):
+        async def go():
+            app = fapp.JumpApp(self.w.snapshot)
+            async with app.run_test(size=(80, 16)) as pilot:
+                await self.finder(app, pilot, 2)
+                self.assertNotIn("overdue", row_text(app, "Calm").plain)
+                self.w.status("calm.json", session="Calm", sessionId="c1", updated=test_app.standin.iso(-30),
+                              upcoming=[{"what": "Newly late", "due": "2026-10-01", "kind": "deadline", "yours": True}])
+                app.post_message(events.AppFocus())
+                await settle(pilot, lambda: "1 overdue" in row_text(app, "Calm").plain, "the new counts")
+        asyncio.run(go())
+
+    def test_the_80x16_fit_holds_with_counts_shown(self):
+        many(self.w, 20, dead=(20,))
+        for i in (1, 2, 3, 20):
+            self.w.status("m%d.json" % i, session="Session %02d" % i, sessionId="m%02d" % i,
+                          updated=test_app.standin.iso(-60), questions=["Q?"], persona="Persona Number %02d Quite Long" % i,
+                          upcoming=[{"what": "Late %d" % i, "due": "2026-10-10", "kind": "deadline", "yours": True}])
+
+        async def go():
+            app = fapp.JumpApp(self.w.snapshot)
+            async with app.run_test(size=(80, 16)) as pilot:
+                await settle(pilot, lambda: app.loaded and len(app.screen.shown) == 22, "the sessions")
+                while app.screen.highlighted_entry()["name"] != "Session 20":
+                    await pilot.press("down")
+                await pilot.press("enter")
+                note = app.screen.query_one("#note")
+                await settle(pilot, lambda: "not running" in str(note.render()), "the message")
+                await pilot.pause()
+                rows = screen_text(app)
+                self.assertEqual(len(rows), 16)
+                shown = "\n".join(rows)
+                self.assertTrue(any("Jump to session" in r for r in rows), shown)
+                self.assertTrue(any("?1" in r and "⏰1" in r for r in rows), shown)
+                self.assertFalse(any("Persona" in r and "overdue" in r for r in rows), shown)
+                self.assertEqual(note.region.y, 14, shown)
+        asyncio.run(go())

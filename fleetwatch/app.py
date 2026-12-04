@@ -313,6 +313,7 @@ def find_entries(snap):
     if snap is None:
         return []
     out = []
+    counts = views.session_counts(snap.view, snap.now)
     for x in snap.view["rows"]:
         name = x["name"]
         tty, reason, _ = snap.target(name, sid=x["r"].get("sessionId"))
@@ -327,7 +328,8 @@ def find_entries(snap):
         else:
             status = "idle"
         out.append({"name": name, "persona": x["persona"], "group": snap.grouping.of(name),
-                    "status": status, "updated": x["updated"], "sid": x["r"].get("sessionId")})
+                    "status": status, "updated": x["updated"], "sid": x["r"].get("sessionId"),
+                    "counts": views.count_forms(counts[data.ident(x["r"])])})
     return out
 
 
@@ -892,18 +894,34 @@ class FindScreen(ModalScreen):
         self.query_one("#query", Input).focus()
         self.refill("")
 
-    def set_entries(self, entries):
-        """New sessions for the open box: keep what has been typed, and the highlighted session while it
-        is still listed."""
-        kept = self.highlighted_entry()
-        self.entries, self.waiting = entries, False
-        self.refill(self.query_one("#query", Input).value)
+    def room(self):
+        """Columns a result row can use: the list's own width once laid out, else what the box will give it."""
+        width = self.query_one("#results", OptionList).size.width
+        if width:
+            return width - 2
+        if self.has_class("-window"):
+            return self.app.size.width - 6
+        return min(72, int(self.app.size.width * 0.96)) - 6
+
+    def on_resize(self, event):
+        if self.room() != getattr(self, "drawn", None):
+            self.keep_highlight(self.highlighted_entry(), self.query_one("#query", Input).value)
+
+    def keep_highlight(self, kept, query):
+        self.refill(query)
         if kept is not None:
             key = (kept.get("sid"), kept["name"])
             for i, e in enumerate(self.shown):
                 if (e.get("sid"), e["name"]) == key:
                     self.query_one("#results", OptionList).highlighted = i
                     break
+
+    def set_entries(self, entries):
+        """New sessions for the open box: keep what has been typed, and the highlighted session while it
+        is still listed."""
+        kept = self.highlighted_entry()
+        self.entries, self.waiting = entries, False
+        self.keep_highlight(kept, self.query_one("#query", Input).value)
 
     def note(self, text):
         """A message under the results (the jump window has no status line behind it)."""
@@ -920,11 +938,21 @@ class FindScreen(ModalScreen):
         self.shown = find.rank(query, self.entries)
         lst = self.query_one("#results", OptionList)
         lst.clear_options()
+        room = self.room()
+        self.drawn = room
         for e in self.shown:
             t = Text(no_wrap=True, overflow="ellipsis")
             t.append(e["name"], style="bold")
             if e["persona"]:
                 t.append(" (%s)" % e["persona"])
+            forms = e.get("counts") or ()
+            if forms:
+                tail = len(e["group"]) + len(e["status"]) + 4
+                for form in forms:
+                    if len(t.plain) + 2 + len(form.plain) + tail <= room:
+                        break
+                t.append("  ")
+                t.append_text(form)
             t.append("  " + e["group"], style="dim")
             t.append("  " + e["status"], style="italic")
             lst.add_option(Option(t))
