@@ -51,10 +51,13 @@ class Tree(unittest.TestCase):
         self.env = mock.patch.dict(os.environ, {"FLEETWATCH_CONFIG_DIR": self.cfg, "XDG_STATE_HOME": self.state,
                                                 "HOME": os.path.join(self.root, "home")})
         self.env.start()
+        # A cleanup, not tearDown: cleanups run after tearDown, last in first out, so a subclass that patches
+        # os.environ from here on and undoes it in a cleanup restores its snapshot before this one restores
+        # the real environment. Stopped in tearDown, that snapshot would put the temp HOME back for good.
+        self.addCleanup(self.env.stop)
         self.folder = self.mkdir("work")
 
     def tearDown(self):
-        self.env.stop()
         self.tmp.cleanup()
 
     def mkdir(self, name):
