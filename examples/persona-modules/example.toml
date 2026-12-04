@@ -1,6 +1,7 @@
 # A persona config registering the example modules. Save it as <config dir>/persona/NAME.toml
 # (the config dir is ~/.config/fleetwatch unless FLEETWATCH_CONFIG_DIR says otherwise).
-# Every path is absolute and written out in full; replace /Users/alex/... and example-org/widget.
+# Paths start with ~/ (your home) or are absolute; replace example-org/widget, and adjust the ~/ paths
+# if you keep the modules elsewhere.
 timeout_s = 60
 path = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]   # must contain gh; GH_TOKEN passes via env_pass
 
