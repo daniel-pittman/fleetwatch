@@ -356,6 +356,40 @@ class Reopened(unittest.TestCase):
         asyncio.run(go())
 
 
+class SlowStart(unittest.TestCase):
+    """`claude agents --json` can take seconds; leaving while it runs must not wait for it."""
+
+    def setUp(self):
+        self.w = World()
+        self.addCleanup(self.w.close)
+        sleeper = "%s -c 'import time; time.sleep(10)'" % sys.executable
+        self.paths = dict(self.w.paths, command=sleeper)
+        patch = mock.patch.object(fapp.iterm, "jump_context", return_value={"ttys": {}, "iterm": set(), "err": None})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def leave_while_loading(self, key):
+        started = []
+
+        async def go():
+            app = fapp.JumpApp(lambda: fapp.gather_jump(self.paths, 24 * 3600, 21))
+            async with app.run_test(size=(80, 16)) as pilot:
+                await settle(pilot, lambda: isinstance(app.screen, fapp.FindScreen), "the finder")
+                await pilot.pause(0.3)
+                self.assertFalse(app.loaded)
+                started.append(time.monotonic())
+                await pilot.press(key)
+        asyncio.run(go())           # App.run ends the same way: asyncio.run joins the loop's executor threads
+        took = time.monotonic() - started[0]
+        self.assertLess(took, 1.0, "%s waited %.1fs for the loader" % (key, took))
+
+    def test_escape_does_not_wait_for_the_loader(self):
+        self.leave_while_loading("escape")
+
+    def test_ctrl_c_does_not_wait_for_the_loader(self):
+        self.leave_while_loading("ctrl+c")
+
+
 class Profile(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

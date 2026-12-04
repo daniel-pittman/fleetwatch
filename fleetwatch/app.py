@@ -3,6 +3,7 @@ import asyncio
 import os
 import sys
 import textwrap
+import threading
 import time
 from datetime import datetime
 
@@ -2331,6 +2332,22 @@ class JumpApp(App):
         self.push_screen(FindScreen([], waiting=True, classes="-window"), lambda _: self.exit())
         self.reload()
 
+    def background(self, work):
+        """Run work on a daemon thread, not a Textual thread worker: those run in the event loop's default
+        executor, which asyncio.run (under App.run) joins on the way out, so Esc or Ctrl-C would wait for
+        a slow `claude agents --json`. A daemon thread does not hold up the exit, and deliver() drops
+        what it hands back afterwards."""
+        threading.Thread(target=work, daemon=True).start()
+
+    def deliver(self, callback, *args):
+        """From a background thread: run callback on the app, unless the app is leaving or gone."""
+        if self._exit:
+            return
+        try:
+            self.call_from_thread(callback, *args)
+        except RuntimeError:
+            pass
+
     def on_app_focus(self, event):
         """The terminal reports focus coming back (xterm focus reporting, which Textual turns on)."""
         self.reload()
@@ -2340,15 +2357,15 @@ class JumpApp(App):
         if self.reading:
             return
         self.reading = True
-        self.run_worker(self._load, thread=True, group="load")
+        self.background(self._load)
 
     def _load(self):
         try:
             snap = self.loader()
         except Exception as exc:
-            self.call_from_thread(self._failed, exc)
+            self.deliver(self._failed, exc)
             return
-        self.call_from_thread(self._loaded, snap)
+        self.deliver(self._loaded, snap)
 
     def _failed(self, exc):
         self.reading = False
@@ -2370,13 +2387,13 @@ class JumpApp(App):
             return
         if self.snapshot.jump.get("iterm") is None:
             # The tab lookup failed when the sessions were read; iTerm2 may answer now.
-            self.run_worker(lambda: self._look_up_tabs(name, sid), thread=True, group="jump")
+            self.background(lambda: self._look_up_tabs(name, sid))
             return
         self._jump_to(name, sid)
 
     def _look_up_tabs(self, name, sid):
         ctx = iterm.jump_context()
-        self.call_from_thread(self._tabs_found, ctx, name, sid)
+        self.deliver(self._tabs_found, ctx, name, sid)
 
     def _tabs_found(self, ctx, name, sid):
         self.snapshot.jump = ctx
@@ -2389,15 +2406,15 @@ class JumpApp(App):
         if tty is None:
             self.say(reason)
             return
-        self.run_worker(lambda: self._do_jump(tty), thread=True, group="jump")
+        self.background(lambda: self._do_jump(tty))
 
     def _do_jump(self, tty):
         self.jump_calls.append(tty)
         ok, reason = iterm.jump_to_tty(tty)
         if ok:
-            self.call_from_thread(self.exit)
+            self.deliver(self.exit)
         else:
-            self.call_from_thread(self.say, unreachable(reason))
+            self.deliver(self.say, unreachable(reason))
 
     async def action_quit_now(self):
         self.exit()
