@@ -892,15 +892,28 @@ class FindScreen(ModalScreen):
         self.refill("")
 
     def set_entries(self, entries):
-        """The sessions arrived after the box opened; keep what has been typed."""
+        """New sessions for the open box: keep what has been typed, and the highlighted session while it
+        is still listed."""
+        kept = self.highlighted_entry()
         self.entries, self.waiting = entries, False
         self.refill(self.query_one("#query", Input).value)
+        if kept is not None:
+            key = (kept.get("sid"), kept["name"])
+            for i, e in enumerate(self.shown):
+                if (e.get("sid"), e["name"]) == key:
+                    self.query_one("#results", OptionList).highlighted = i
+                    break
 
     def note(self, text):
         """A message under the results (the jump window has no status line behind it)."""
         box = self.query_one("#note", Static)
         box.update(Text(text, style="dim"))
         box.display = True
+
+    def clear_note(self):
+        box = self.query_one("#note", Static)
+        box.update("")
+        box.display = self.has_class("-window")
 
     def refill(self, query):
         self.shown = find.rank(query, self.entries)
@@ -2294,7 +2307,12 @@ def gather_jump(paths, window_s, horizon):
 class JumpApp(App):
     """`fleetwatch jump`: the live-session finder alone. Enter jumps to the session's iTerm2 tab and exits;
     Esc or Ctrl-C exits without jumping. The finder is on screen before the sessions load, so typing
-    can begin at once."""
+    can begin at once.
+
+    The iTerm2 hotkey window hides when it loses focus, or on its own hotkey, and the process keeps
+    running behind it. So each time the terminal reports focus coming back, the sessions and the iTerm2
+    tab map are read again; without that a reopened window would offer the sessions and the failed tab
+    lookup of the first time it opened."""
 
     BINDINGS = [Binding("ctrl+c", "quit_now", show=False, priority=True)]
 
@@ -2306,23 +2324,40 @@ class JumpApp(App):
         self.snapshot = None
         self.jump_calls = []
         self.loaded = False
+        self.reading = False
 
     def on_mount(self):
         self.event_loop = asyncio.get_running_loop()
         self.push_screen(FindScreen([], waiting=True, classes="-window"), lambda _: self.exit())
+        self.reload()
+
+    def on_app_focus(self, event):
+        """The terminal reports focus coming back (xterm focus reporting, which Textual turns on)."""
+        self.reload()
+
+    def reload(self):
+        """Read the sessions and the iTerm2 tab map; a read already under way stands for this one."""
+        if self.reading:
+            return
+        self.reading = True
         self.run_worker(self._load, thread=True, group="load")
 
     def _load(self):
         try:
             snap = self.loader()
         except Exception as exc:
-            self.call_from_thread(self.say, "could not read sessions: %s" % (data.clean(exc)[:80] or type(exc).__name__))
+            self.call_from_thread(self._failed, exc)
             return
         self.call_from_thread(self._loaded, snap)
 
+    def _failed(self, exc):
+        self.reading = False
+        self.say("could not read sessions: %s" % (data.clean(exc)[:80] or type(exc).__name__))
+
     def _loaded(self, snap):
-        self.snapshot, self.loaded = snap, True
+        self.snapshot, self.loaded, self.reading = snap, True, False
         if isinstance(self.screen, FindScreen):
+            self.screen.clear_note()
             self.screen.set_entries(find_entries(snap))
 
     def say(self, text):
@@ -2333,6 +2368,23 @@ class JumpApp(App):
         if self.snapshot is None:
             self.say("still loading")
             return
+        if self.snapshot.jump.get("iterm") is None:
+            # The tab lookup failed when the sessions were read; iTerm2 may answer now.
+            self.run_worker(lambda: self._look_up_tabs(name, sid), thread=True, group="jump")
+            return
+        self._jump_to(name, sid)
+
+    def _look_up_tabs(self, name, sid):
+        ctx = iterm.jump_context()
+        self.call_from_thread(self._tabs_found, ctx, name, sid)
+
+    def _tabs_found(self, ctx, name, sid):
+        self.snapshot.jump = ctx
+        if isinstance(self.screen, FindScreen):
+            self.screen.set_entries(find_entries(self.snapshot))
+        self._jump_to(name, sid)
+
+    def _jump_to(self, name, sid):
         tty, reason, shown = self.snapshot.target(name, sid=sid)
         if tty is None:
             self.say(reason)

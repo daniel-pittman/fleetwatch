@@ -264,6 +264,98 @@ class SmallWindow(unittest.TestCase):
         asyncio.run(go())
 
 
+class Reopened(unittest.TestCase):
+    """The iTerm2 hotkey window hides on focus loss without ending `fleetwatch jump`; when it is shown
+    again the sessions and the iTerm2 tab map are read again."""
+
+    def setUp(self):
+        self.w = World(bare=True)
+        self.addCleanup(self.w.close)
+        many(self.w, 5)
+        self.calls = []
+
+        def fake(script, args=()):
+            self.calls.append(list(args))
+            return True, "ok"
+        patch = mock.patch.object(iterm, "osascript", fake)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def names(self, app):
+        return [e["name"] for e in app.screen.shown]
+
+    def test_focus_in_reloads_and_keeps_the_query_and_the_selection(self):
+        loads = []
+
+        def loader():
+            loads.append(1)
+            return self.w.snapshot()
+
+        async def go():
+            app = fapp.JumpApp(loader)
+            async with app.run_test(size=(80, 16)) as pilot:
+                await settle(pilot, lambda: app.loaded and len(app.screen.shown) == 5, "the sessions")
+                for ch in "session":
+                    await pilot.press(ch)
+                await pilot.press("down", "down")
+                self.assertEqual(app.screen.highlighted_entry()["name"], "Session 03")
+                self.w.reg("Session 00", "m00", pid=test_app.standin.PARENT_PID, age=10)
+                self.w.drop(sid="m05")
+                before = len(loads)
+                app.post_message(fapp.events.AppBlur())
+                app.post_message(fapp.events.AppFocus())
+                await settle(pilot, lambda: "Session 00" in self.names(app), "the reload")
+                self.assertGreater(len(loads), before)
+                self.assertNotIn("Session 05", self.names(app))
+                self.assertEqual(app.screen.query_one("#query", Input).value, "session")
+                self.assertEqual(app.screen.highlighted_entry()["name"], "Session 03")
+        asyncio.run(go())
+
+    def test_focus_in_replaces_a_failed_tab_lookup(self):
+        self.w.iterm = None
+
+        async def go():
+            app = fapp.JumpApp(self.w.snapshot)
+            async with app.run_test(size=(80, 16)) as pilot:
+                await settle(pilot, lambda: app.loaded and len(app.screen.shown) == 5, "the sessions")
+                self.assertEqual({e["status"] for e in app.screen.shown}, {"not in iTerm"})
+                self.w.iterm = {TTY}
+                app.post_message(fapp.events.AppFocus())
+                await settle(pilot, lambda: {e["status"] for e in app.screen.shown} == {"idle"}, "the reload")
+        asyncio.run(go())
+
+    def test_enter_retries_a_failed_tab_lookup(self):
+        self.w.iterm = None
+        found = {"ttys": {test_app.standin.PARENT_PID: TTY}, "iterm": {TTY}, "err": None}
+
+        async def go():
+            app = fapp.JumpApp(self.w.snapshot)
+            async with app.run_test(size=(80, 16)) as pilot:
+                await settle(pilot, lambda: app.loaded and len(app.screen.shown) == 5, "the sessions")
+                with mock.patch.object(fapp.iterm, "jump_context", return_value=found) as lookup:
+                    await pilot.press("enter")
+                    await settle(pilot, lambda: app._exit, "the jump")
+                lookup.assert_called_once()
+                self.assertEqual(app.jump_calls, [TTY])
+        asyncio.run(go())
+
+    def test_enter_after_a_second_failed_lookup_says_why(self):
+        self.w.iterm = None
+        failed = {"ttys": {}, "iterm": None, "err": "iTerm2 is not running"}
+
+        async def go():
+            app = fapp.JumpApp(self.w.snapshot)
+            async with app.run_test(size=(80, 16)) as pilot:
+                await settle(pilot, lambda: app.loaded and len(app.screen.shown) == 5, "the sessions")
+                note = app.screen.query_one("#note")
+                with mock.patch.object(fapp.iterm, "jump_context", return_value=failed):
+                    await pilot.press("enter")
+                    await settle(pilot, lambda: "iTerm2 is not running" in str(note.render()), "the message")
+                self.assertFalse(app._exit)
+                self.assertEqual(app.jump_calls, [])
+        asyncio.run(go())
+
+
 class Profile(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
