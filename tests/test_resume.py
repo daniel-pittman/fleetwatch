@@ -1,5 +1,6 @@
 """fleetwatch resume and fleetwatch park: the transcript index, the gate, the command line and the Resume tab."""
 import asyncio
+import io
 import json
 import os
 
@@ -467,6 +468,94 @@ class HostileDataTests(Tree):
         with self.assertRaises(resume.Blocked) as ctx:
             resume.prepare(e, self.paths)
         self.assertEqual(ctx.exception.kind, "missing")
+
+
+class RetryTests(Tree):
+    """`--here` waits out a transcript written in the last minute; every other path is left alone."""
+
+    def run_go(self, name, here=True, sleeper=None, exec_code=0):
+        entry = next(e for e in self.entries() if e["name"] == name)
+        buf = io.StringIO()
+        sleeps = []
+
+        def fake_sleep(seconds):
+            sleeps.append(seconds)
+            if sleeper:
+                sleeper(seconds)
+
+        with mock.patch.object(resume, "_sleep", fake_sleep), \
+                mock.patch.object(resume, "exec_here", return_value=exec_code) as ex:
+            code = resume.go(entry, self.paths, here, out=buf)
+        return code, buf.getvalue(), sleeps, ex
+
+    def test_a_recent_transcript_is_waited_out_once_with_here_and_then_resumed(self):
+        _, path = self.transcript("Quick Restart", mtime=time.time() - 30)
+
+        def age(seconds):
+            old = time.time() - seconds - 30
+            os.utime(path, (old, old))
+
+        code, out, sleeps, ex = self.run_go("Quick Restart", sleeper=age)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(sleeps), 1)
+        self.assertAlmostEqual(sleeps[0], resume.IN_USE_S + 2 - 30, delta=2)
+        self.assertIn("retry", out)
+        self.assertNotIn("Try again in a minute", out)
+        ex.assert_called_once()
+
+    def test_a_transcript_that_keeps_changing_gives_up_with_todays_message(self):
+        _, path = self.transcript("Busy One", mtime=time.time() - 30)
+
+        def rewrite(seconds):
+            now = time.time() - 5
+            os.utime(path, (now, now))
+
+        code, out, sleeps, ex = self.run_go("Busy One", sleeper=rewrite)
+        self.assertEqual(code, 1)
+        self.assertEqual(len(sleeps), resume.MAX_RETRIES)
+        self.assertLessEqual(sum(sleeps), resume.MAX_WAIT_S)
+        self.assertIn("Try again in a minute", out)
+        ex.assert_not_called()
+
+    def test_without_here_a_recent_transcript_is_refused_at_once(self):
+        self.transcript("Quick Restart", mtime=time.time() - 30)
+        code, out, sleeps, ex = self.run_go("Quick Restart", here=False)
+        self.assertEqual(code, 1)
+        self.assertEqual(sleeps, [])
+        self.assertIn("Try again in a minute", out)
+
+    def test_another_refusal_kind_is_not_retried_with_here(self):
+        self.transcript("Lost Folder", cwd=os.path.join(self.root, "gone"))
+        code, out, sleeps, ex = self.run_go("Lost Folder")
+        self.assertEqual(code, 1)
+        self.assertEqual(sleeps, [])
+        self.assertIn("no longer exists", out)
+
+    def test_a_live_session_found_on_the_retry_is_refused(self):
+        s, path = self.transcript("Quick Restart", mtime=time.time() - 30)
+
+        def start(seconds):
+            old = time.time() - 120
+            os.utime(path, (old, old))
+            self.reg("Quick Restart", s)
+
+        with mock.patch.object(resume, "_offer_jump", return_value=3):
+            code, out, sleeps, ex = self.run_go("Quick Restart", sleeper=start)
+        self.assertEqual(code, 3)
+        self.assertIn("still running", out)
+        ex.assert_not_called()
+
+    def test_ctrl_c_during_the_wait_exits_cleanly(self):
+        self.transcript("Quick Restart", mtime=time.time() - 30)
+
+        def interrupt(seconds):
+            raise KeyboardInterrupt
+
+        code, out, sleeps, ex = self.run_go("Quick Restart", sleeper=interrupt)
+        self.assertEqual(code, 1)
+        self.assertNotIn("Traceback", out)
+        self.assertEqual(len([line for line in out.splitlines() if line.strip()]), 2)
+        ex.assert_not_called()
 
 
 class ShellTests(Tree):
