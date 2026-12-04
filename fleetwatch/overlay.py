@@ -118,6 +118,21 @@ def _drop_ours(path, guid=GUID):
     return True
 
 
+def _put_ours(path, prof):
+    """Write prof into path in place of the entry with its GUID; every other profile in the file stays."""
+    profs, placed = [], False
+    for p in _read(path) or []:
+        if isinstance(p, dict) and p.get("Guid") == prof["Guid"]:
+            if not placed:
+                profs.append(prof)
+            placed = True
+        else:
+            profs.append(p)
+    if not placed:
+        profs.append(prof)
+    config.atomic_write(path, json.dumps({"Profiles": profs}, indent=2) + "\n")
+
+
 def install(out=print):
     if not is_macos():
         out(NOT_MAC)
@@ -132,7 +147,7 @@ def install(out=print):
             out("%s exists and is not the fleetwatch profile; leaving it alone." % path)
             return 1
     cmd = command()
-    config.atomic_write(target, json.dumps({"Profiles": [profile(cmd)]}, indent=2) + "\n")
+    _put_ours(target, profile(cmd))
     if _drop_ours(os.path.join(folder, PREDECESSOR)):
         out("Removed the older %s profile (same GUID)." % PREDECESSOR)
     out("Installed the fleetwatch hotkey profile: %s" % target)
@@ -140,7 +155,7 @@ def install(out=print):
     out("Press Control-Shift-F from anywhere; iTerm2 loads the profile within a second or two.")
     if with_jump:
         jump_cmd = command(argv=self_argv() + ["jump"])
-        config.atomic_write(jump_target, json.dumps({"Profiles": [jump_profile(jump_cmd)]}, indent=2) + "\n")
+        _put_ours(jump_target, jump_profile(jump_cmd))
         out("Installed the fleetwatch jump profile: %s" % jump_target)
         out("Command: %s" % jump_cmd)
         out("Press Control-Shift-D to type part of a session's name and jump to its tab.")

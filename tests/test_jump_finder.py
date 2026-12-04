@@ -525,6 +525,20 @@ class Profile(unittest.TestCase):
         self.assertIn("turned off", jump_line[0])
         self.assertNotIn("run: fleetwatch iterm install", jump_line[0])
 
+    def test_reinstall_keeps_other_profiles_in_both_files(self):
+        self.write("fleetwatch.json", [{"Name": "mine", "Guid": "AAAA"},
+                                       {"Name": "old board", "Guid": overlay.GUID, "Command": "stale"}])
+        self.write("fleetwatch-jump.json", [{"Name": "old jump", "Guid": overlay.JUMP_GUID, "Command": "stale"},
+                                            {"Name": "theirs", "Guid": "BBBB"}])
+        self.assertEqual(self.run_cmd(overlay.install), 0)
+        board = self.all_of("fleetwatch.json")
+        jumps = self.all_of("fleetwatch-jump.json")
+        self.assertEqual([p["Guid"] for p in board], ["AAAA", overlay.GUID])
+        self.assertEqual([p["Guid"] for p in jumps], [overlay.JUMP_GUID, "BBBB"])
+        self.assertEqual((board[1]["Name"], jumps[0]["Name"]), ("fleetwatch", "fleetwatch jump"))
+        self.assertNotEqual(board[1]["Command"], "stale")
+        self.assertNotEqual(jumps[0]["Command"], "stale")
+
 
 if __name__ == "__main__":
     unittest.main()
