@@ -5,13 +5,17 @@ import shlex
 import shutil
 import sys
 
-from . import config
+from . import config, settings
 
 GUID = "6F1EE7A0-5B1D-4C8E-9A52-0F1E7D3C4B01"
 FILE = "fleetwatch.json"
 # The file an earlier release wrote; it carries the same GUID, so a reinstall must not leave both.
 PREDECESSOR = "fleet.json"
 NAME = "fleetwatch"
+# The second profile: a compact window on Control-Shift-D that runs `fleetwatch jump`.
+JUMP_GUID = "6F1EE7A0-5B1D-4C8E-9A52-0F1E7D3C4B02"
+JUMP_FILE = "fleetwatch-jump.json"
+JUMP_NAME = "fleetwatch jump"
 ITERM_APPS = ("/Applications/iTerm.app", "~/Applications/iTerm.app")
 NOT_MAC = "The fleetwatch overlay needs iTerm2 on macOS; nothing to do on this system."
 
@@ -62,6 +66,30 @@ def profile(cmd):
     }
 
 
+def jump_profile(cmd):
+    """The jump window. Window Type 0 is a normal window, sized by Columns and Rows (type 2 spans the
+    screen's width). Key code 2 is the D key, 393216 is Control plus Shift, and Control-D arrives as
+    character 4. The empty trigger list matters here for the same reason as on the board's profile."""
+    return {
+        "Name": JUMP_NAME, "Guid": JUMP_GUID, "Tags": ["fleetwatch"], "Rewritable": True,
+        "Dynamic Profile Parent Name": "Default", "Custom Command": "Yes", "Command": cmd,
+        "Window Type": 0, "Screen": -2, "Space": -1, "Columns": 80, "Rows": 16,
+        "Has Hotkey": True, "HotKey Key Code": 2, "HotKey Modifier Flags": 393216,
+        "HotKey Characters": "\u0004", "HotKey Characters Ignoring Modifiers": "D",
+        "HotKey Window AutoHides": True, "HotKey Window Animates": False,
+        "HotKey Window Dock Click Action": 1,
+        "Triggers": [],
+    }
+
+
+def jump_window_enabled(raw=None):
+    """The `[iterm] jump_window` setting: true unless settings.toml says false."""
+    raw = settings.load() if raw is None else raw
+    table = raw.get("iterm")
+    value = table.get("jump_window") if isinstance(table, dict) else None
+    return value if isinstance(value, bool) else True
+
+
 def _read(path):
     """The Profiles list of a profile file, or None when it is missing or not a profile file."""
     try:
@@ -73,16 +101,16 @@ def _read(path):
     return profs if isinstance(profs, list) else None
 
 
-def _ours(profs):
-    return any(isinstance(p, dict) and p.get("Guid") == GUID for p in profs or [])
+def _ours(profs, guid=GUID):
+    return any(isinstance(p, dict) and p.get("Guid") == guid for p in profs or [])
 
 
-def _drop_ours(path):
+def _drop_ours(path, guid=GUID):
     """Remove our profile from path: the file when nothing else is in it. True when something was removed."""
     profs = _read(path)
-    if not _ours(profs):
+    if not _ours(profs, guid):
         return False
-    rest = [p for p in profs if not (isinstance(p, dict) and p.get("Guid") == GUID)]
+    rest = [p for p in profs if not (isinstance(p, dict) and p.get("Guid") == guid)]
     if rest:
         config.atomic_write(path, json.dumps({"Profiles": rest}, indent=2) + "\n")
     else:
@@ -96,10 +124,13 @@ def install(out=print):
         return 0
     folder = profiles_dir()
     target = os.path.join(folder, FILE)
-    existing = _read(target)
-    if os.path.exists(target) and not _ours(existing):
-        out("%s exists and is not the fleetwatch profile; leaving it alone." % target)
-        return 1
+    jump_target = os.path.join(folder, JUMP_FILE)
+    with_jump = jump_window_enabled()
+    wanted = [(target, GUID)] + ([(jump_target, JUMP_GUID)] if with_jump else [])
+    for path, guid in wanted:
+        if os.path.exists(path) and not _ours(_read(path), guid):
+            out("%s exists and is not the fleetwatch profile; leaving it alone." % path)
+            return 1
     cmd = command()
     config.atomic_write(target, json.dumps({"Profiles": [profile(cmd)]}, indent=2) + "\n")
     if _drop_ours(os.path.join(folder, PREDECESSOR)):
@@ -107,6 +138,14 @@ def install(out=print):
     out("Installed the fleetwatch hotkey profile: %s" % target)
     out("Command: %s" % cmd)
     out("Press Control-Shift-F from anywhere; iTerm2 loads the profile within a second or two.")
+    if with_jump:
+        jump_cmd = command(argv=self_argv() + ["jump"])
+        config.atomic_write(jump_target, json.dumps({"Profiles": [jump_profile(jump_cmd)]}, indent=2) + "\n")
+        out("Installed the fleetwatch jump profile: %s" % jump_target)
+        out("Command: %s" % jump_cmd)
+        out("Press Control-Shift-D to type part of a session's name and jump to its tab.")
+    else:
+        out("Skipped the jump profile ([iterm] jump_window = false in settings.toml).")
     return 0
 
 
@@ -116,7 +155,9 @@ def uninstall(out=print):
         return 0
     folder = profiles_dir()
     gone = [f for f in (FILE, PREDECESSOR) if _drop_ours(os.path.join(folder, f))]
-    out("Removed %s." % ", ".join(gone) if gone else "The fleetwatch hotkey profile is not installed.")
+    if _drop_ours(os.path.join(folder, JUMP_FILE), JUMP_GUID):
+        gone.append(JUMP_FILE)
+    out("Removed %s." % ", ".join(gone) if gone else "The fleetwatch hotkey profiles are not installed.")
     return 0
 
 
@@ -124,15 +165,15 @@ def status(out=print):
     if not is_macos():
         out(NOT_MAC)
         return 0
-    target = os.path.join(profiles_dir(), FILE)
-    profs = _read(target)
-    ours = [p for p in profs or [] if isinstance(p, dict) and p.get("Guid") == GUID]
     out("iTerm2: %s" % ("installed" if iterm_installed() else "not found"))
-    if ours:
-        out("Hotkey profile: installed (%s)" % target)
-        out("Command: %s" % ours[0].get("Command", ""))
-    else:
-        out("Hotkey profile: not installed (run: fleetwatch iterm install)")
+    for label, file, guid in (("Hotkey profile", FILE, GUID), ("Jump profile", JUMP_FILE, JUMP_GUID)):
+        target = os.path.join(profiles_dir(), file)
+        ours = [p for p in _read(target) or [] if isinstance(p, dict) and p.get("Guid") == guid]
+        if ours:
+            out("%s: installed (%s)" % (label, target))
+            out("Command: %s" % ours[0].get("Command", ""))
+        else:
+            out("%s: not installed (run: fleetwatch iterm install)" % label)
     return 0
 
 

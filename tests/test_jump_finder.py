@@ -1,0 +1,284 @@
+"""`fleetwatch jump` with no name: the live-session finder alone, and the second iTerm2 hotkey profile."""
+import asyncio
+import contextlib
+import io
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+import test_app  # noqa: E402  (sets FLEETWATCH_CONFIG_DIR before fleetwatch reads it)
+from test_app import TTY, World  # noqa: E402
+from fleetwatch import app as fapp, iterm, jump, overlay  # noqa: E402
+from textual.widgets import Input  # noqa: E402
+from waiting import settle  # noqa: E402
+
+ROOT = os.path.join(os.path.dirname(__file__), "..")
+
+
+class CommandLine(unittest.TestCase):
+    def run_main(self, argv, tty=True):
+        err = io.StringIO()
+        with mock.patch("fleetwatch.app.run_jump", return_value=0) as run, \
+                mock.patch.object(sys.stdin, "isatty", return_value=tty), \
+                mock.patch.object(sys.stdout, "isatty", return_value=tty):
+            rc = jump.main(argv, io.StringIO(), err)
+        return rc, run, err.getvalue()
+
+    def test_no_arguments_open_the_finder(self):
+        rc, run, _ = self.run_main([])
+        self.assertEqual(rc, 0)
+        run.assert_called_once()
+
+    def test_a_name_does_not_open_the_finder(self):
+        with mock.patch("fleetwatch.app.run_jump") as run, \
+                mock.patch("fleetwatch.jump.data.build_records", return_value=[]):
+            rc = jump.main(["Nobody"], io.StringIO(), io.StringIO())
+        self.assertEqual(rc, 1)
+        run.assert_not_called()
+
+    def test_a_name_and_a_session_id_together_are_refused(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            jump.main(["X", "--session-id", "abcdef12"], io.StringIO(), io.StringIO())
+
+    def test_without_a_terminal_the_finder_refuses(self):
+        rc, run, err = self.run_main([], tty=False)
+        self.assertEqual(rc, 2)
+        run.assert_not_called()
+        self.assertIn("needs a terminal", err)
+
+
+class FinderApp(unittest.TestCase):
+    def setUp(self):
+        self.w = World()
+        self.calls = []
+        self.result = (True, "ok")
+
+        def fake(script, args=()):
+            self.calls.append((script, list(args)))
+            return self.result
+        patch = mock.patch.object(iterm, "osascript", fake)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.addCleanup(self.w.close)
+
+    async def opened(self, app, pilot):
+        await settle(pilot, lambda: app.loaded, "the sessions to load")
+        await settle(pilot, lambda: isinstance(app.screen, fapp.FindScreen) and app.screen.shown, "the finder rows")
+
+    def test_opens_on_the_finder_before_anything_is_chosen(self):
+        async def go():
+            app = fapp.JumpApp(self.w.snapshot)
+            async with app.run_test(size=(100, 30)) as pilot:
+                await settle(pilot, lambda: isinstance(app.screen, fapp.FindScreen), "the finder")
+                await self.opened(app, pilot)
+                self.assertEqual(app.screen.focused, app.screen.query_one("#query", Input))
+                self.assertEqual(app.screen.shown[0]["name"], "Worker")      # the Ctrl-K ordering
+                self.assertEqual(self.calls[:0], [])
+        asyncio.run(go())
+
+    def test_enter_jumps_then_exits(self):
+        async def go():
+            app = fapp.JumpApp(self.w.snapshot)
+            async with app.run_test(size=(100, 30)) as pilot:
+                await self.opened(app, pilot)
+                for ch in "robin":
+                    await pilot.press(ch)
+                await settle(pilot, lambda: [e["name"] for e in app.screen.shown] == ["Stuck Session"], "the filter")
+                await pilot.press("enter")
+                await settle(pilot, lambda: not app.is_running or app._exit, "the exit")
+                self.assertEqual(self.calls[0][1], [TTY])
+                self.assertEqual(app.jump_calls, [TTY])
+                self.assertTrue(app._exit)
+        asyncio.run(go())
+
+    def test_escape_exits_without_a_jump(self):
+        async def go():
+            app = fapp.JumpApp(self.w.snapshot)
+            async with app.run_test(size=(100, 30)) as pilot:
+                await self.opened(app, pilot)
+                await pilot.press("escape")
+                await settle(pilot, lambda: app._exit, "the exit")
+                self.assertEqual(self.calls, [])
+        asyncio.run(go())
+
+    def test_ctrl_c_exits_without_a_jump(self):
+        async def go():
+            app = fapp.JumpApp(self.w.snapshot)
+            async with app.run_test(size=(100, 30)) as pilot:
+                await self.opened(app, pilot)
+                await pilot.press("ctrl+c")
+                await settle(pilot, lambda: app._exit, "the exit")
+                self.assertEqual(self.calls, [])
+        asyncio.run(go())
+
+    def test_a_session_outside_iterm_shows_the_boards_message_and_stays_open(self):
+        async def go():
+            app = fapp.JumpApp(self.w.snapshot)
+            async with app.run_test(size=(100, 30)) as pilot:
+                await self.opened(app, pilot)
+                for ch in "piper":
+                    await pilot.press(ch)
+                await settle(pilot, lambda: [e["status"] for e in app.screen.shown][:1] == ["not in iTerm"], "the filter")
+                await pilot.press("enter")
+                note = app.screen.query_one("#note")
+                await settle(pilot, lambda: note.display, "the message")
+                self.assertIn("not running", str(note.render()))
+                self.assertEqual(self.calls, [])
+                self.assertFalse(app._exit)
+                self.assertIsInstance(app.screen, fapp.FindScreen)
+        asyncio.run(go())
+
+    def test_an_iterm_failure_shows_the_message_and_stays_open(self):
+        self.result = (False, "no iTerm2 session on that terminal")
+
+        async def go():
+            app = fapp.JumpApp(self.w.snapshot)
+            async with app.run_test(size=(100, 30)) as pilot:
+                await self.opened(app, pilot)
+                for ch in "robin":
+                    await pilot.press(ch)
+                await settle(pilot, lambda: [e["name"] for e in app.screen.shown] == ["Stuck Session"], "the filter")
+                await pilot.press("enter")
+                note = app.screen.query_one("#note")
+                await settle(pilot, lambda: note.display, "the message")
+                self.assertIn("could not reach iTerm2: no iTerm2 session on that terminal", str(note.render()))
+                self.assertFalse(app._exit)
+        asyncio.run(go())
+
+    def test_typing_before_the_sessions_load_is_kept(self):
+        gate = []
+
+        def slow():
+            while not gate:
+                time.sleep(0.01)
+            return self.w.snapshot()
+
+        async def go():
+            app = fapp.JumpApp(slow)
+            async with app.run_test(size=(100, 30)) as pilot:
+                await settle(pilot, lambda: isinstance(app.screen, fapp.FindScreen), "the finder")
+                for ch in "stuck":
+                    await pilot.press(ch)
+                await pilot.pause()
+                self.assertFalse(app.loaded)
+                self.assertFalse(app.screen.loading)         # Textual's own flag draws a spinner over the box
+                self.assertIn("loading", str(app.screen.query_one("#results").get_option_at_index(0).prompt))
+                gate.append(1)
+                await settle(pilot, lambda: app.loaded and app.screen.shown, "the sessions to load")
+                self.assertEqual(app.screen.query_one("#query", Input).value, "stuck")
+                self.assertEqual([e["name"] for e in app.screen.shown], ["Stuck Session"])
+        asyncio.run(go())
+
+    def test_the_loader_reads_only_what_the_finder_needs(self):
+        paths = self.w.paths
+        with mock.patch("fleetwatch.app.index_health.load") as indexes, \
+                mock.patch("fleetwatch.app.watches.board_rows") as watches, \
+                mock.patch("fleetwatch.app.persona.board_health") as personas, \
+                mock.patch("fleetwatch.app.prune.make_plan") as plan, \
+                mock.patch("fleetwatch.app.resume.held_map") as held, \
+                mock.patch("fleetwatch.app.iterm.jump_context",
+                           return_value={"ttys": {}, "iterm": set(), "err": None}):
+            snap = fapp.gather_jump(paths, 24 * 3600, 21)
+        for fake in (indexes, watches, personas, plan, held):
+            fake.assert_not_called()
+        self.assertTrue(fapp.find_entries(snap))
+
+
+class Profile(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = os.path.join(self.tmp.name, "DynamicProfiles")
+        self.cfg = os.path.join(self.tmp.name, "config")
+        os.makedirs(self.cfg)
+        env = mock.patch.dict(os.environ, {"FLEETWATCH_ITERM_PROFILES_DIR": self.dir,
+                                           "FLEETWATCH_CONFIG_DIR": self.cfg, "SHELL": "/bin/zsh"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.lines = []
+
+    def run_cmd(self, fn):
+        with mock.patch.object(overlay, "is_macos", return_value=True):
+            return fn(self.lines.append)
+
+    def load(self, name):
+        with open(os.path.join(self.dir, name)) as fh:
+            return json.load(fh)["Profiles"][0]
+
+    def test_profile_fields(self):
+        prof = overlay.jump_profile("x")
+        self.assertEqual(prof["Guid"], "6F1EE7A0-5B1D-4C8E-9A52-0F1E7D3C4B02")
+        self.assertNotEqual(prof["Guid"], overlay.GUID)
+        self.assertEqual((prof["HotKey Key Code"], prof["HotKey Modifier Flags"]), (2, 393216))
+        self.assertEqual((prof["HotKey Characters"], prof["HotKey Characters Ignoring Modifiers"]), ("\u0004", "D"))
+        self.assertEqual((prof["Window Type"], prof["Columns"], prof["Rows"]), (0, 80, 16))
+        self.assertEqual((prof["Screen"], prof["Space"]), (-2, -1))
+        self.assertEqual(prof["Triggers"], [])
+        board = overlay.profile("x")
+        self.assertEqual(prof["HotKey Modifier Flags"], board["HotKey Modifier Flags"])
+        self.assertLess(prof["Columns"], board["Columns"])
+
+    def test_install_writes_both_and_the_jump_command_runs_jump(self):
+        self.assertEqual(self.run_cmd(overlay.install), 0)
+        import shlex
+        shell, flag, inner = shlex.split(self.load("fleetwatch-jump.json")["Command"])
+        self.assertEqual((shell, flag), ("/bin/zsh", "-ilc"))
+        self.assertEqual(shlex.split(inner)[-1], "jump")
+        self.assertEqual(self.load("fleetwatch.json")["Guid"], overlay.GUID)
+        board_inner = shlex.split(shlex.split(self.load("fleetwatch.json")["Command"])[2])
+        self.assertNotEqual(board_inner[-1], "jump")
+
+    def test_status_reports_both_and_uninstall_removes_both(self):
+        self.run_cmd(overlay.status)
+        self.assertEqual(sum("not installed" in x for x in self.lines), 2)
+        self.run_cmd(overlay.install)
+        self.lines.clear()
+        self.run_cmd(overlay.status)
+        self.assertTrue(any(x.startswith("Hotkey profile: installed") for x in self.lines))
+        self.assertTrue(any(x.startswith("Jump profile: installed") for x in self.lines))
+        self.run_cmd(overlay.uninstall)
+        self.assertEqual(os.listdir(self.dir), [])
+
+    def test_opt_out_skips_the_jump_profile(self):
+        with open(os.path.join(self.cfg, "settings.toml"), "w") as fh:
+            fh.write("[iterm]\njump_window = false\n")
+        self.run_cmd(overlay.install)
+        self.assertEqual(os.listdir(self.dir), ["fleetwatch.json"])
+
+    def test_the_default_and_a_bad_value_install_it(self):
+        self.assertTrue(overlay.jump_window_enabled({}))
+        self.assertTrue(overlay.jump_window_enabled({"iterm": {"jump_window": "no"}}))
+        self.assertFalse(overlay.jump_window_enabled({"iterm": {"jump_window": False}}))
+
+    def test_a_foreign_file_at_the_jump_target_is_left_alone_and_nothing_is_written(self):
+        os.makedirs(self.dir)
+        with open(os.path.join(self.dir, "fleetwatch-jump.json"), "w") as fh:
+            json.dump({"Profiles": [{"Name": "other", "Guid": "CCCC"}]}, fh)
+        self.assertEqual(self.run_cmd(overlay.install), 1)
+        self.assertEqual(self.load("fleetwatch-jump.json")["Guid"], "CCCC")
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "fleetwatch.json")))
+
+    def test_uninstall_keeps_other_profiles_in_the_jump_file(self):
+        os.makedirs(self.dir)
+        with open(os.path.join(self.dir, "fleetwatch-jump.json"), "w") as fh:
+            json.dump({"Profiles": [{"Name": "mine", "Guid": "AAAA"},
+                                    {"Name": "j", "Guid": overlay.JUMP_GUID}]}, fh)
+        self.run_cmd(overlay.uninstall)
+        self.assertEqual(self.load("fleetwatch-jump.json")["Guid"], "AAAA")
+
+    def test_repo_copy_matches_the_built_profile_but_for_the_command(self):
+        with open(os.path.join(ROOT, "iterm", "fleetwatch-jump.json")) as fh:
+            sample = json.load(fh)["Profiles"][0]
+        built = overlay.jump_profile("x")
+        sample.pop("Command"), built.pop("Command")
+        self.assertEqual(sample, built)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -307,6 +307,33 @@ class Snapshot:
         return (tty, None, session) if tty is not None else (None, reason, None)
 
 
+def find_entries(snap):
+    """The live top-level sessions as the finder lists them; [] before the first snapshot."""
+    if snap is None:
+        return []
+    out = []
+    for x in snap.view["rows"]:
+        name = x["name"]
+        tty, reason, _ = snap.target(name, sid=x["r"].get("sessionId"))
+        if tty is None:
+            status = "not in iTerm"
+        elif x["qs"]:
+            status = "%d question%s" % (len(x["qs"]), "" if len(x["qs"]) == 1 else "s")
+        elif x["stuck"] is not None or x["helper_stuck"]:
+            status = "needs you"
+        elif x["working"]:
+            status = "working"
+        else:
+            status = "idle"
+        out.append({"name": name, "persona": x["persona"], "group": snap.grouping.of(name),
+                    "status": status, "updated": x["updated"], "sid": x["r"].get("sessionId")})
+    return out
+
+
+def unreachable(reason):
+    return "could not reach iTerm2: %s" % reason
+
+
 def gather(paths, window_s, horizon):
     """Collect everything one refresh needs; runs in a worker thread."""
     sections, stale, now, warnings, records = data.collect_full(window_s, True, paths)
@@ -838,21 +865,36 @@ class FindScreen(ModalScreen):
 
     PLACEHOLDER = "Jump to session: type part of a name or persona"
     NO_MATCH = "no matching session"
+    LOADING = "loading sessions…"
 
-    def __init__(self, entries):
+    def __init__(self, entries, waiting=False):
         super().__init__()
         self.entries = entries
+        self.waiting = waiting
         self.shown = []
 
     def compose(self):
         with Vertical(id="finder"):
             yield Input(placeholder=self.PLACEHOLDER, id="query")
             yield OptionList(id="results")
+            yield Static("", id="note")
 
     def on_mount(self):
         self.query_one("#results", OptionList).can_focus = False
+        self.query_one("#note", Static).display = False
         self.query_one("#query", Input).focus()
         self.refill("")
+
+    def set_entries(self, entries):
+        """The sessions arrived after the box opened; keep what has been typed."""
+        self.entries, self.waiting = entries, False
+        self.refill(self.query_one("#query", Input).value)
+
+    def note(self, text):
+        """A message under the results (the jump window has no status line behind it)."""
+        box = self.query_one("#note", Static)
+        box.update(Text(text, style="dim"))
+        box.display = True
 
     def refill(self, query):
         self.shown = find.rank(query, self.entries)
@@ -869,7 +911,7 @@ class FindScreen(ModalScreen):
         if self.shown:
             lst.highlighted = 0
         else:
-            lst.add_option(Option(Text(self.NO_MATCH, style="dim"), disabled=True))
+            lst.add_option(Option(Text(self.LOADING if self.waiting else self.NO_MATCH, style="dim"), disabled=True))
 
     def on_input_changed(self, event):
         event.stop()
@@ -1696,26 +1738,7 @@ class FleetwatchApp(App):
         self.push_screen(GroupPicker(name, names, current), chosen)
 
     def find_entries(self):
-        snap = self.snapshot
-        if snap is None:
-            return []
-        out = []
-        for x in snap.view["rows"]:
-            name = x["name"]
-            tty, reason, _ = snap.target(name, sid=x["r"].get("sessionId"))
-            if tty is None:
-                status = "not in iTerm"
-            elif x["qs"]:
-                status = "%d question%s" % (len(x["qs"]), "" if len(x["qs"]) == 1 else "s")
-            elif x["stuck"] is not None or x["helper_stuck"]:
-                status = "needs you"
-            elif x["working"]:
-                status = "working"
-            else:
-                status = "idle"
-            out.append({"name": name, "persona": x["persona"], "group": snap.grouping.of(name),
-                        "status": status, "updated": x["updated"], "sid": x["r"].get("sessionId")})
-        return out
+        return find_entries(self.snapshot)
 
     def action_find_sessions(self):
         """Ctrl-K: the live-session finder, from any tab."""
@@ -1996,7 +2019,7 @@ class FleetwatchApp(App):
         if ok and close_find:
             self.call_from_thread(self._close_find)
         self.call_from_thread(self.say, ("jumped to %s" % name) if ok
-                              else "could not reach iTerm2: %s" % reason)
+                              else unreachable(reason))
 
     # ---- resume and park
 
@@ -2251,11 +2274,95 @@ class FleetwatchApp(App):
         self.exit()
 
 
+def gather_jump(paths, window_s, horizon):
+    """What the live-session finder needs and nothing else: the registry's records, the groups and the
+    iTerm2 tab map. No indexes, watches, persona health, held map or prune plan, and nothing is written."""
+    warnings = []
+    now = time.time()
+    records = data.build_records(paths, now, warnings)
+    sections, stale = data.classify(records, now, window_s, True)
+    groups, cfg_warning = config.load_groups()
+    return Snapshot(sections, stale, now, warnings, horizon, iterm.jump_context(), groups, cfg_warning)
+
+
+class JumpApp(App):
+    """`fleetwatch jump`: the live-session finder alone. Enter jumps to the session's iTerm2 tab and exits;
+    Esc or Ctrl-C exits without jumping. The finder is on screen before the sessions load, so typing
+    can begin at once."""
+
+    BINDINGS = [Binding("ctrl+c", "quit_now", show=False, priority=True)]
+
+    def __init__(self, loader, **kw):
+        if os.environ.get("NO_COLOR") == "":
+            del os.environ["NO_COLOR"]           # no-color.org: an empty value means color on; Textual reads it as off
+        super().__init__(ansi_color=True, **kw)
+        self.loader = loader
+        self.snapshot = None
+        self.jump_calls = []
+        self.loaded = False
+
+    def on_mount(self):
+        self.event_loop = asyncio.get_running_loop()
+        self.push_screen(FindScreen([], waiting=True), lambda _: self.exit())
+        self.run_worker(self._load, thread=True, group="load")
+
+    def _load(self):
+        try:
+            snap = self.loader()
+        except Exception as exc:
+            self.call_from_thread(self.say, "could not read sessions: %s" % (data.clean(exc)[:80] or type(exc).__name__))
+            return
+        self.call_from_thread(self._loaded, snap)
+
+    def _loaded(self, snap):
+        self.snapshot, self.loaded = snap, True
+        if isinstance(self.screen, FindScreen):
+            self.screen.set_entries(find_entries(snap))
+
+    def say(self, text):
+        if isinstance(self.screen, FindScreen):
+            self.screen.note(text)
+
+    def find_jump(self, name, sid=None):
+        if self.snapshot is None:
+            self.say("still loading")
+            return
+        tty, reason, shown = self.snapshot.target(name, sid=sid)
+        if tty is None:
+            self.say(reason)
+            return
+        self.run_worker(lambda: self._do_jump(tty), thread=True, group="jump")
+
+    def _do_jump(self, tty):
+        self.jump_calls.append(tty)
+        ok, reason = iterm.jump_to_tty(tty)
+        if ok:
+            self.call_from_thread(self.exit)
+        else:
+            self.call_from_thread(self.say, unreachable(reason))
+
+    async def action_quit_now(self):
+        self.exit()
+
+
 def request_exit(app):
     """App.exit, scheduled on the app's loop from any thread without waiting for it."""
     loop = getattr(app, "event_loop", None)
     if loop is not None:
         loop.call_soon_threadsafe(app.exit)
+
+
+def run_jump(paths, window_s=None, horizon=data.DEFAULT_HORIZON_DAYS):
+    """Run the jump finder; returns when a session was jumped to or the person left."""
+    window_s = window_s or data.parse_window("24h")
+    app = JumpApp(lambda: gather_jump(paths, window_s, horizon))
+    guard = hangup.Guard(lambda: request_exit(app), sys.__stdout__.fileno())
+    guard.install()
+    try:
+        app.run()
+    finally:
+        guard.stop()
+    return 0
 
 
 def run(paths, window_s, horizon, interval):

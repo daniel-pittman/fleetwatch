@@ -1,0 +1,29 @@
+{
+  "Profiles": [
+    {
+      "Name": "fleetwatch jump",
+      "Guid": "6F1EE7A0-5B1D-4C8E-9A52-0F1E7D3C4B02",
+      "Tags": [
+        "fleetwatch"
+      ],
+      "Rewritable": true,
+      "Dynamic Profile Parent Name": "Default",
+      "Custom Command": "Yes",
+      "Command": "/bin/zsh -ilc 'fleetwatch jump'",
+      "Window Type": 0,
+      "Screen": -2,
+      "Space": -1,
+      "Columns": 80,
+      "Rows": 16,
+      "Has Hotkey": true,
+      "HotKey Key Code": 2,
+      "HotKey Modifier Flags": 393216,
+      "HotKey Characters": "\u0004",
+      "HotKey Characters Ignoring Modifiers": "D",
+      "HotKey Window AutoHides": true,
+      "HotKey Window Animates": false,
+      "HotKey Window Dock Click Action": 1,
+      "Triggers": []
+    }
+  ]
+}

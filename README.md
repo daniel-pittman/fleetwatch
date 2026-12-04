@@ -163,6 +163,7 @@ The board loads the memory layers only for the `search` and `index` commands, so
     fleetwatch park [name] --note "what it is waiting on"
     fleetwatch unpark [name]
     fleetwatch prune [--yes] [--include-named] [--restore NAME] [--quiet 3d]
+    fleetwatch jump [NAME | --session-id ID]
     fleetwatch iterm install | status | uninstall
     fleetwatch --demo [--once]
 
@@ -213,6 +214,8 @@ What each tab searches, and what Enter then does (it is exactly Enter on that ro
 A row hidden in a closed group opens when you choose it. Each result shows the row's text and its group.
 
 **Ctrl-K, the live-session finder.** From any tab it lists every top-level live session by name and persona, most recently active first when the box is empty. Each result shows the name, persona, group and a short status (`3 questions`, `needs you`, `working`, `idle`, or `not in iTerm`). Enter jumps to the session's iTerm2 tab; after a successful jump the box closes and the status line says `jumped to <name>`; a session that is not in iTerm2 shows the usual message and the box stays open. Up/down or Ctrl-N/Ctrl-P move in either box.
+
+**`fleetwatch jump`, the finder on its own.** With no name, `fleetwatch jump` opens only this box, without the board: type part of a name, persona or folder, press Enter, and iTerm2 shows that session's tab and the command exits. Esc or Ctrl-C exits without jumping. A session iTerm2 cannot reach shows the same `could not reach iTerm2` or `is not in an iTerm2 tab` message in the box, and the box stays open. It reads only the live-session records and the iTerm2 tab map (no indexes, bulletin, watches or to-dos), and the box is on screen before they load, so typing can begin at once. `fleetwatch jump NAME` still jumps by name with no window. `fleetwatch iterm install` binds the finder to Control-Shift-D (see Hotkey window).
 
 ### Sorting
 
@@ -319,9 +322,11 @@ In `--demo`, `t` only says `demo: t would send to <name>`. `FLEETWATCH_FG_CMD` o
 
 writes an iTerm2 Dynamic Profile named `fleetwatch` to `~/Library/Application Support/iTerm2/DynamicProfiles/fleetwatch.json`. The profile is a Hotkey Window on Control-Shift-F, full width at the top of the screen, floating over all Spaces and staying pinned when focus moves. It runs your login shell (`$SHELL`) interactively with the absolute path of the `fleetwatch` that ran the install, so it reads the PATH from your shell's rc files. The profile keeps a fixed GUID, so installing again replaces it, and an older `fleet.json` profile with the same GUID is removed; any other file in that folder is left alone. A different `fleetwatch.json` that is not this profile is never overwritten. `FLEETWATCH_ITERM_PROFILES_DIR` points the install at another folder. On a system that is not macOS the command says the overlay needs iTerm2 on macOS and exits 0. The profile sets an empty trigger list, so triggers inherited from the Default profile, such as the ones iTerm2's Claude Code integration adds to show its agent toolbar, don't fire over the board. `iterm/fleetwatch.json` is the same profile as a reference copy, for installing by hand.
 
+The same command installs a second profile, `fleetwatch jump`, in `fleetwatch-jump.json` beside the first. It is a compact window (80 columns by 16 rows, not full width) on Control-Shift-D, floating over all Spaces, with the same empty trigger list, and it runs `fleetwatch jump` the way the board's profile runs `fleetwatch`. Its GUID is fixed too, `iterm/fleetwatch-jump.json` is its reference copy, and `iterm status` and `iterm uninstall` cover both profiles. To keep Control-Shift-D free, set `jump_window = false` under `[iterm]` in `settings.toml` (see Settings); the install then writes only the board's profile. The default is to install it.
+
 iTerm2 loads the profile within a second or two. Press Control-Shift-F from anywhere; press it again to hide the window (iTerm2's own behaviour). Control-Shift-F hides the window; `q` quits fleetwatch. Quitting closes the window, and the next press opens a fresh one.
 
-If Control-Shift-F does nothing, set the hotkey once in the UI: Settings, Profiles, fleetwatch, Keys, check "A hotkey opens a dedicated window with this profile", click "Configure Hotkey Window", record Control-Shift-F, and under Window set Space to "All Spaces" and "Floating window" on.
+If Control-Shift-F does nothing, set the hotkey once in the UI: Settings, Profiles, fleetwatch, Keys, check "A hotkey opens a dedicated window with this profile", click "Configure Hotkey Window", record Control-Shift-F, and under Window set Space to "All Spaces" and "Floating window" on. The same steps apply to the `fleetwatch jump` profile with Control-Shift-D if that key does nothing.
 
 ### The radar mark
 
@@ -1003,6 +1008,13 @@ The timeline names each item's session in a short column. If your session names 
 ```toml
 [board]
 name_suffixes = ["Team", "Lane"]  # "Billing Team" shows as "Billing"; default none
+```
+
+The iTerm2 hotkey install writes a second, jump-window profile unless you turn it off:
+
+```toml
+[iterm]
+jump_window = false           # default true: `fleetwatch iterm install` also installs the Control-Shift-D jump window
 ```
 
 An index failure streak alerts, on the board's Needs you tab, in `fleetwatch doctor` and through `fleetwatch notify`, once the index's scheduled refresh has failed `index_failure_runs` runs in a row or for `index_failure_hours` hours, whichever comes first:

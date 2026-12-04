@@ -1,4 +1,5 @@
-"""`fleetwatch jump NAME` (or `--session-id ID`): raise a running session's iTerm2 tab.
+"""`fleetwatch jump NAME` (or `--session-id ID`): raise a running session's iTerm2 tab. With neither,
+it opens the live-session finder alone (app.JumpApp), the board's Ctrl-K box without the board.
 
 The board's Enter key does the same through the same iTerm2 helpers; this is the command-line
 form, and the target of a notification click. The name and ID are only compared against the
@@ -42,14 +43,26 @@ def tty_of(rec, ctx):
     return tty, None
 
 
+def finder(err):
+    """The type-ahead finder, for a terminal. Loads only the live-session records."""
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print("fleetwatch jump with no name needs a terminal; give a name or --session-id", file=err)
+        return 2
+    from . import app
+    return app.run_jump(data.default_paths())
+
+
 def main(argv, out=None, err=None):
     out, err = out or sys.stdout, err or sys.stderr
     p = argparse.ArgumentParser(prog="fleetwatch jump", description="Raise a running session's iTerm2 tab.")
-    p.add_argument("name", nargs="?", help="the session's name (a leading - needs `--` before it)")
+    p.add_argument("name", nargs="?", help="the session's name (a leading - needs `--` before it); "
+                   "with no name and no --session-id, a finder opens")
     p.add_argument("--session-id", metavar="ID", help="the session ID, for a name that repeats")
     args = p.parse_args(argv)
-    if bool(args.name) == bool(args.session_id):
-        p.error("give a session name or --session-id, not both and not neither")
+    if args.name and args.session_id:
+        p.error("give a session name or --session-id, not both")
+    if not args.name and not args.session_id:
+        return finder(err)
     if args.session_id and not SID_RE.fullmatch(args.session_id):
         print("not a session ID: %s" % data.clean(args.session_id), file=err)
         return 2
