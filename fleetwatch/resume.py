@@ -5,6 +5,7 @@ that survives only in the archive. Everything in this module runs off the UI thr
 scan reads whole files.
 """
 import argparse
+import fcntl
 import json
 import math
 import os
@@ -15,7 +16,7 @@ import signal
 import sys
 import time
 
-from . import config, data, find, iterm, park, prune
+from . import config, data, find, iterm, park, prune, settings
 
 SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 SESSION_FILE = re.compile(SESSION_ID.pattern + r"\.jsonl")
@@ -30,6 +31,7 @@ IN_USE_S = 60
 RETRY_MARGIN_S = 2
 MAX_RETRIES = 2
 MAX_WAIT_S = 180
+LOCK_FOLDER = "resume-locks"   # under fleetwatch's state folder: one lock file per session ID
 MAX_EPOCH = 4e10          # year 3000; parked.json is hand-editable and date_label must not overflow
 LOOP_NOTE = "%s ran on a scheduled loop. A cron does not survive a session ending, so start its loop " \
             "again once it is back."
@@ -425,7 +427,8 @@ def choose(entries, out, now=None, ask=input):
 # ---------------------------------------------------------------- bringing one back
 
 class Blocked(Exception):
-    """Why a session cannot be resumed now. kind: live, background, unknown, recent, unsafe, gone or missing."""
+    """Why a session cannot be resumed now. kind: live, background, resuming, unknown, recent, unsafe, gone
+    or missing."""
 
     def __init__(self, kind, message, record=None):
         super().__init__(message)
@@ -495,14 +498,63 @@ def restore_from_archive(entry, paths):
     return dict(entry, path=dest, archived=False)
 
 
-def prepare(entry, paths):
-    """The gate every resume passes, right before starting claude. Returns the entry to start.
+def lock_path(sid):
+    return os.path.join(settings.state_dir(), LOCK_FOLDER, sid + ".lock")
 
-    Liveness is read fresh here, not from the list on screen: two processes on one transcript corrupt
-    it, and a session can have started since the list was drawn. exec_here, open_new_window and the
-    shell_line fallbacks must only ever see an entry this returned, because this is what keeps a
-    folder's control characters away from a terminal.
+
+def reserve(entry, paths):
+    """Take the session's resume lock. Returns the fd that holds it, or None when there is no lock to take.
+    Raises Blocked when another process holds it.
+
+    The gate alone cannot keep two resumes of one session apart: a new claude takes seconds to appear in
+    the registry, so two resumes started together both find nothing running. The lock is an flock, which
+    belongs to the open file description, so a claude that inherits the fd (exec_here) keeps the session
+    reserved while it runs, and the kernel drops the lock when the last holder exits.
     """
+    sid = entry["sid"]
+    if not isinstance(sid, str) or not SESSION_ID.fullmatch(sid):
+        return None                     # the gate refuses it as missing; it never becomes part of a path
+    path = lock_path(sid)
+    try:
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    except OSError as exc:
+        # Fails open: a read-only or broken state folder would otherwise stop every resume, and the race
+        # the lock closes needs two resumes of one session within seconds of each other.
+        print("warning: resuming without a lock, as %s cannot be used: %s" % (
+            data.clean(os.path.dirname(path)), data.clean(exc)[:120]), file=sys.stderr)
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        raise _busy(entry, paths) from None
+    except OSError as exc:
+        os.close(fd)
+        # Fails open for the same reason: a filesystem without flock support.
+        print("warning: resuming without a lock: %s" % data.clean(exc)[:120], file=sys.stderr)
+        return None
+    return fd
+
+
+def release(fd):
+    if fd is not None:
+        os.close(fd)
+
+
+def _busy(entry, paths):
+    """The refusal when another process holds the session's lock. A claude that fleetwatch started holds
+    it for as long as it runs, so a session the registry shows running gets that refusal and its jump."""
+    try:
+        _refuse_if_held(entry, paths)
+    except Blocked as b:
+        if b.kind in ("live", "background"):
+            return b
+    return Blocked("resuming", "%s is being resumed in another window." % entry["name"])
+
+
+def _refuse_if_held(entry, paths):
+    """Raise Blocked when the session is running, or when fleetwatch cannot tell. Read fresh every time."""
     name = entry["name"]
     failed = []
     records = data.build_records(paths, time.time(), [], failed=failed)
@@ -520,6 +572,19 @@ def prepare(entry, paths):
         raise Blocked("background", "%s is a background session. Use `claude attach %s`. If it is a "
                                     "leftover record with nothing running, moving ~/.claude/jobs/%s "
                                     "aside clears it." % (name, short, short), record)
+
+
+def prepare(entry, paths):
+    """The gate every resume passes, right before starting claude. Returns the entry to start.
+
+    Liveness is read fresh here, not from the list on screen: two processes on one transcript corrupt
+    it, and a session can have started since the list was drawn. exec_here, open_new_window and the
+    shell_line fallbacks must only ever see an entry this returned, because this is what keeps a
+    folder's control characters away from a terminal. The gate does not reserve the session; go()
+    holds the session's lock around it (reserve).
+    """
+    name = entry["name"]
+    _refuse_if_held(entry, paths)
     if not entry["path"] or not SESSION_ID.fullmatch(entry["sid"]):
         raise Blocked("missing", "%s has no transcript in the projects folder or the archive." % name)
     try:
@@ -581,8 +646,9 @@ def in_hotkey_window():
     return os.environ.get("ITERM_PROFILE") == "fleetwatch"
 
 
-def exec_here(entry, out=None):
-    """Become the session: chdir, then exec, so nothing is left wrapping it. Returns only on failure."""
+def exec_here(entry, out=None, hold=None):
+    """Become the session: chdir, then exec, so nothing is left wrapping it. Returns only on failure.
+    hold is the session's lock fd from reserve, which claude inherits and holds for as long as it runs."""
     out = out or sys.stdout
     argv = claude_argv(entry["sid"])
     if shutil.which(argv[0]) is None:
@@ -601,6 +667,8 @@ def exec_here(entry, out=None):
     # Python starts with these ignored, and an ignored signal stays ignored across exec.
     for name in ("SIGPIPE", "SIGXFSZ"):
         signal.signal(getattr(signal, name), signal.SIG_DFL)
+    if hold is not None:
+        os.set_inheritable(hold, True)
     try:
         os.execvp(argv[0], argv)
     except OSError as exc:
@@ -669,8 +737,14 @@ def prepare_waiting(entry, paths, here, out):
 def go(entry, paths, here, out=None):
     """Run one resume from the command line. Returns the exit code."""
     out = out or sys.stdout
+    hold = None
     try:
+        # Taken before the gate and kept through its retries, so a second resume is refused at once
+        # instead of waiting out the same transcript and passing the gate beside this one.
+        hold = reserve(entry, paths)
         entry = prepare_waiting(entry, paths, here, out)
+        if here:
+            return exec_here(entry, out, hold)
     except KeyboardInterrupt:
         print("\nInterrupted; claude was not started.", file=out)
         return 1
@@ -678,9 +752,10 @@ def go(entry, paths, here, out=None):
         print(b, file=out)
         if b.kind == "live":
             return _offer_jump(b, out)
-        return 3 if b.kind == "background" else 1
-    if here:
-        return exec_here(entry, out)
+        return 3 if b.kind in ("background", "resuming") else 1
+    finally:
+        release(hold)
+    # The lock is free again before the window opens: the fleetwatch in it takes it, then repeats the gate.
     ok, info = open_new_window(entry)
     if not ok:
         print("could not reach iTerm2: %s\nRun this yourself:\n  %s" % (info, shell_line(entry)), file=out)

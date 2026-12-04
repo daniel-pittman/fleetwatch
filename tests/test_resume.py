@@ -46,7 +46,10 @@ class Tree(unittest.TestCase):
         self.paths["archive"] = os.path.join(self.root, "archive")
         os.makedirs(self.paths["archive"])
         self.cfg = os.path.join(self.root, "cfg")
-        self.env = mock.patch.dict(os.environ, {"FLEETWATCH_CONFIG_DIR": self.cfg})
+        # A resume takes a lock in the state folder, and the fleetwatch subprocesses inherit this environment.
+        self.state = os.path.join(self.root, "state")
+        self.env = mock.patch.dict(os.environ, {"FLEETWATCH_CONFIG_DIR": self.cfg, "XDG_STATE_HOME": self.state,
+                                                "HOME": os.path.join(self.root, "home")})
         self.env.start()
         self.folder = self.mkdir("work")
 
@@ -1414,3 +1417,196 @@ class LeftOffTests(Tree):
         self.assertNotIn("\x07", line)
         self.assertNotIn("\n", line)
         self.assertIn("was: a]0;xb c", line)
+
+
+# ---------------------------------------------------------------- one resume per session at a time
+
+HOLD_SCRIPT = r"""
+import json, os, sys, time
+from unittest import mock
+from fleetwatch import resume
+paths, sid, ready, release = json.loads(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+entry = next(e for e in resume.load(paths).entries() if e["sid"] == sid)
+
+def held(entry, out=None, hold=None):
+    open(ready, "w").close()
+    while not os.path.exists(release):
+        time.sleep(0.05)
+    return 0
+
+with mock.patch.object(resume, "exec_here", held):
+    sys.exit(resume.go(entry, paths, True))
+"""
+
+PROBE_SCRIPT = r"""
+import fcntl, os, sys
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit(1)
+sys.exit(0)
+"""
+
+
+def wait_for(path, timeout=20):
+    end = time.time() + timeout
+    while time.time() < end:
+        if os.path.exists(path):
+            return True
+        time.sleep(0.05)
+    return False
+
+
+class LockTests(StandIns):
+    """At most one resume of a session gets past the gate: a per-session flock, held by the claude it starts."""
+
+    def lock_file(self, session):
+        return os.path.join(self.state, "fleetwatch", "resume-locks", session + ".lock")
+
+    def free_from_another_process(self, session):
+        """True when a separate process could take the session's lock right now."""
+        path = self.lock_file(session)
+        if not os.path.exists(path):
+            return True
+        r = subprocess.run([sys.executable, "-c", PROBE_SCRIPT, path], timeout=30)
+        return r.returncode == 0
+
+    def hold(self, session):
+        """Take the session's lock in this process, as a second fleetwatch would. Returns the fd."""
+        import fcntl
+        path = self.lock_file(session)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.addCleanup(os.close, fd)
+        return fd
+
+    def run_go(self, session, here=True, sleeper=None):
+        entry = next(e for e in self.entries() if e["sid"] == session)
+        buf, err, sleeps = io.StringIO(), io.StringIO(), []
+
+        def fake_sleep(seconds):
+            sleeps.append(seconds)
+            if sleeper:
+                sleeper(seconds)
+
+        with mock.patch.object(resume, "_sleep", fake_sleep), \
+                mock.patch.object(resume, "exec_here", return_value=0) as ex, \
+                mock.patch.object(resume, "_offer_jump", return_value=3), \
+                mock.patch.object(sys, "stderr", err):
+            code = resume.go(entry, self.paths, here, out=buf)
+        return code, buf.getvalue(), err.getvalue(), sleeps, ex
+
+    def test_a_second_go_in_another_process_is_refused_while_the_first_holds_the_lock(self):
+        s, _ = self.transcript("Twice Restored")
+        ready, release = os.path.join(self.root, "ready"), os.path.join(self.root, "release")
+        first = subprocess.Popen([sys.executable, "-c", HOLD_SCRIPT, json.dumps(self.paths), s, ready, release],
+                                 cwd=ROOT, env=dict(os.environ, PYTHONPATH=ROOT))
+        self.addCleanup(lambda: first.poll() is None and first.kill())
+        self.assertTrue(wait_for(ready), "the first resume never reached its launch")
+        code, out, _, _, ex = self.run_go(s)
+        self.assertEqual(code, 3)
+        self.assertIn("Twice Restored is being resumed in another window.", out)
+        ex.assert_not_called()
+        open(release, "w").close()
+        self.assertEqual(first.wait(timeout=30), 0)
+        code, out, _, _, ex = self.run_go(s)
+        self.assertEqual(code, 0, out)
+        ex.assert_called_once()
+
+    def test_a_busy_lock_on_a_running_session_keeps_the_running_message(self):
+        s, _ = self.transcript("Already Up")
+        self.reg("Already Up", s)
+        self.hold(s)
+        code, out, _, _, ex = self.run_go(s)
+        self.assertEqual(code, 3)
+        self.assertIn("still running", out)
+        ex.assert_not_called()
+
+    def test_the_lock_is_released_when_the_gate_refuses(self):
+        s, _ = self.transcript("Lost Folder", cwd=os.path.join(self.root, "gone"))
+        code, out, _, _, ex = self.run_go(s)
+        self.assertEqual(code, 1)
+        self.assertIn("no longer exists", out)
+        self.assertTrue(os.path.exists(self.lock_file(s)), "the gate ran without taking the lock")
+        self.assertTrue(self.free_from_another_process(s))
+        self.hold(s)
+
+    def test_the_lock_is_released_when_the_wait_is_interrupted(self):
+        s, _ = self.transcript("Quick Restart", mtime=time.time() - 30)
+
+        def interrupt(seconds):
+            self.assertFalse(self.free_from_another_process(s))
+            raise KeyboardInterrupt
+
+        code, _, _, sleeps, _ = self.run_go(s, sleeper=interrupt)
+        self.assertEqual(code, 1)
+        self.assertEqual(len(sleeps), 1)
+        self.assertTrue(self.free_from_another_process(s))
+
+    def test_a_refused_busy_run_never_sleeps_in_the_retry(self):
+        s, _ = self.transcript("Quick Restart", mtime=time.time() - 30)
+        self.hold(s)
+        code, out, _, sleeps, ex = self.run_go(s)
+        self.assertEqual(code, 3)
+        self.assertEqual(sleeps, [])
+        self.assertIn("being resumed in another window", out)
+        self.assertNotIn("retry", out)
+        ex.assert_not_called()
+
+    def test_a_new_window_is_opened_with_the_lock_free_for_the_fleetwatch_inside_it(self):
+        s, _ = self.transcript("New Window")
+        seen = []
+
+        def opened(entry):
+            seen.append(self.free_from_another_process(s))
+            return True, "9"
+
+        with mock.patch.object(resume, "open_new_window", opened):
+            code, out, _, _, _ = self.run_go(s, here=False)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(seen, [True])
+        self.assertTrue(os.path.exists(self.lock_file(s)), "the gate ran without taking the lock")
+
+    def test_the_lock_folder_and_file_are_private(self):
+        s, _ = self.transcript("Private")
+        self.run_go(s)
+        folder = os.path.dirname(self.lock_file(s))
+        self.assertEqual(stat.S_IMODE(os.stat(folder).st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(os.stat(self.lock_file(s)).st_mode), 0o600)
+
+    def test_an_unusable_lock_folder_warns_once_and_resumes(self):
+        s, _ = self.transcript("Read Only State")
+        with open(os.path.join(self.root, "not-a-folder"), "w") as fh:
+            fh.write("x")
+        with mock.patch.dict(os.environ, {"XDG_STATE_HOME": os.path.join(self.root, "not-a-folder")}):
+            code, out, err, _, ex = self.run_go(s)
+        self.assertEqual(code, 0, out + err)
+        ex.assert_called_once()
+        self.assertEqual(len(err.strip().splitlines()), 1, err)
+        self.assertIn("warning", err)
+        self.assertIn("without a lock", err)
+
+    def test_the_execd_claude_holds_the_lock_until_it_exits(self):
+        s, _ = self.transcript("Long Runner")
+        started = os.path.join(self.root, "claude-started")
+        with open(self.fake, "w") as fh:
+            fh.write('#!/bin/sh\ntouch "%s"\nsleep 4\n' % started)
+        p = self.paths
+        env = dict(os.environ, FLEETWATCH_AGENTS_CMD=p["command"], FLEETWATCH_PS_CMD="true",
+                   FLEETWATCH_SESSIONS_DIR=p["sessions"], FLEETWATCH_JOBS_DIR=p["jobs"],
+                   FLEETWATCH_STATUS_DIR=p["status"], FLEETWATCH_PROJECTS_DIR=p["projects"],
+                   FLEETWATCH_ARCHIVE_DIR=p["archive"], FLEETWATCH_CONFIG_DIR=self.cfg, FLEETWATCH_CLAUDE_CMD=self.fake,
+                   FLEETWATCH_OSASCRIPT=self.osa, FLEETWATCH_TTY_CMD="true", PYTHONIOENCODING="utf-8")
+        proc = subprocess.Popen([sys.executable, "-m", "fleetwatch", "resume", s, "--here"], cwd=ROOT, env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        self.assertTrue(wait_for(started), "the stand-in claude never started")
+        self.assertFalse(self.free_from_another_process(s), "the exec'd claude does not hold the lock")
+        r = self.fleetwatch("resume", s, "--here")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("being resumed in another window", r.stdout)
+        out, _ = proc.communicate(timeout=30)
+        self.assertEqual(proc.returncode, 0, out)
+        self.assertTrue(self.free_from_another_process(s), "the lock outlived the claude that held it")
