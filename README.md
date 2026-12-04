@@ -678,6 +678,19 @@ fleetwatch persona commit daily            # 0 committed, 2 failure
 
 If a firing stops before `commit`, the next `check` reports the same changes. `commit daily prs` accepts only the named module. `fleetwatch persona show` lists personas; `show daily` audits paths and trust without running modules.
 
+**First check.** A first check reports every current item. When a module's source keeps its own read pointer (a chat channel read since a saved mark, for example), either start the mark at the newest message before the first check, or treat that first check as a baseline: handle everything it prints as already seen, then commit. Otherwise the agent treats old history as new.
+
+**In the agent's recurring prompt.** A sample paragraph to adapt:
+
+```text
+Run `fleetwatch persona check daily`. Handle every line it prints. A FAIL line is never quiet:
+report it, and do not commit that module. After everything printed is handled, run
+`fleetwatch persona commit daily`, or `fleetwatch persona commit daily prs` for the modules
+fully handled. If this firing stops before the commit, the next check repeats the same changes.
+```
+
+Allow the exact commands in the session's command permissions, as the trust paragraph below describes.
+
 Every module's trust is checked before any module runs, so a check never half-runs: one module whose path is missing or fails a trust rule stops the whole check with `FAIL trust <id> (<reason>)` and exit 2, and no other module reports until it is fixed. Run `fleetwatch persona show NAME` after any change to a module's path or permissions. A module that runs and fails (`FAIL <id> (exit 1: ...)`) does not stop the others; a failure that clears on the next check, such as a tool that timed out under load, is a one-off.
 
 ```text
