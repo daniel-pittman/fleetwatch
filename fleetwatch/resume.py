@@ -809,6 +809,10 @@ def go(entry, paths, here, out=None):
         print("\nInterrupted; claude was not started.", file=out)
         return 1
     except Blocked as b:
+        # Freed before anything that can wait on a person, such as the jump prompt: if the session's
+        # claude exits meanwhile, a resume in another window must not be refused for this one.
+        release(hold)
+        hold = None
         print(b, file=out)
         if b.kind == "live":
             return _offer_jump(b, out)

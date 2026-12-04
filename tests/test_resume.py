@@ -1732,3 +1732,37 @@ class StaleLockTests(LockWorld):
                                        out=io.StringIO()), 0)
         self.assertEqual(seen, ["%d\n" % os.getpid()])
 
+
+class JumpReleasesLockTests(LockWorld):
+    def test_the_lock_is_free_while_the_jump_prompt_waits(self):
+        s, _ = self.transcript("Up Elsewhere")
+        self.reg("Up Elsewhere", s)
+        seen = []
+
+        def prompt(blocked, out, ask=input):
+            seen.append(self.free_from_another_process(s))
+            return 3
+
+        entry = next(e for e in self.entries() if e["sid"] == s)
+        # The gate is what finds it running here, so the lock was taken first.
+        with mock.patch.object(resume, "_offer_jump", prompt):
+            code = resume.go(entry, self.paths, True, out=io.StringIO())
+        self.assertEqual(code, 3)
+        self.assertTrue(os.path.exists(self.lock_file(s)), "the gate ran without taking the lock")
+        self.assertEqual(seen, [True])
+
+    def test_the_lock_is_free_when_a_background_refusal_prints(self):
+        s, _ = self.transcript("In Back")
+        self.agents([{"id": s[:8], "name": "In Back", "sessionId": s, "kind": "background", "state": "blocked",
+                      "cwd": self.folder}])
+        seen = []
+
+        class Out(io.StringIO):
+            def write(inner, text):
+                if "background session" in text:
+                    seen.append(self.free_from_another_process(s))
+                return super().write(text)
+
+        entry = next(e for e in self.entries() if e["sid"] == s)
+        self.assertEqual(resume.go(entry, self.paths, True, out=Out()), 3)
+        self.assertEqual(seen, [True])
