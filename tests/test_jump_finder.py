@@ -127,7 +127,7 @@ class FinderApp(unittest.TestCase):
                 await settle(pilot, lambda: [e["status"] for e in app.screen.shown][:1] == ["not in iTerm"], "the filter")
                 await pilot.press("enter")
                 note = app.screen.query_one("#note")
-                await settle(pilot, lambda: note.display, "the message")
+                await settle(pilot, lambda: "not running" in str(note.render()), "the message")
                 self.assertIn("not running", str(note.render()))
                 self.assertEqual(self.calls, [])
                 self.assertFalse(app._exit)
@@ -146,7 +146,7 @@ class FinderApp(unittest.TestCase):
                 await settle(pilot, lambda: [e["name"] for e in app.screen.shown] == ["Stuck Session"], "the filter")
                 await pilot.press("enter")
                 note = app.screen.query_one("#note")
-                await settle(pilot, lambda: note.display, "the message")
+                await settle(pilot, lambda: "could not reach" in str(note.render()), "the message")
                 self.assertIn("could not reach iTerm2: no iTerm2 session on that terminal", str(note.render()))
                 self.assertFalse(app._exit)
         asyncio.run(go())
@@ -188,6 +188,80 @@ class FinderApp(unittest.TestCase):
         for fake in (indexes, watches, personas, plan, held):
             fake.assert_not_called()
         self.assertTrue(fapp.find_entries(snap))
+
+
+def many(world, count=20, dead=()):
+    """count live sessions, Session 01 most recent; the 1-based positions in `dead` are not running."""
+    for i in range(1, count + 1):
+        world.reg("Session %02d" % i, "m%02d" % i, pid=test_app.standin.DEAD_PID if i in dead
+                  else test_app.standin.PARENT_PID, age=60 * i)
+
+
+def screen_text(app):
+    """The terminal's text as drawn, one string per row."""
+    from rich.console import Console
+    console = Console(width=app.size.width, record=True, file=io.StringIO(), legacy_windows=False)
+    console.print(app.screen._compositor.render_update(full=True))
+    return console.export_text().splitlines()
+
+
+class SmallWindow(unittest.TestCase):
+    """The jump window is 80x16; with many sessions the input, the message and the highlighted row
+    must all stay on screen."""
+
+    def setUp(self):
+        self.w = World(bare=True)
+        self.addCleanup(self.w.close)
+        many(self.w, 20, dead=(10, 20))
+        patch = mock.patch.object(iterm, "osascript", lambda script, args=(): (True, "ok"))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def check_row(self, position):
+        name = "Session %02d" % position
+
+        async def go():
+            app = fapp.JumpApp(self.w.snapshot)
+            async with app.run_test(size=(80, 16)) as pilot:
+                await settle(pilot, lambda: app.loaded and isinstance(app.screen, fapp.FindScreen)
+                             and len(app.screen.shown) == 20, "the sessions")
+                for _ in range(position - 1):
+                    await pilot.press("down")
+                self.assertEqual(app.screen.highlighted_entry()["name"], name)
+                await pilot.press("enter")
+                note = app.screen.query_one("#note")
+                await settle(pilot, lambda: "not running" in str(note.render()), "the message")
+                await pilot.pause()
+                rows = screen_text(app)
+                self.assertEqual(len(rows), 16)
+                shown = "\n".join(rows)
+                self.assertTrue(any("%s is not running" % name in r for r in rows), shown)
+                self.assertTrue(any(name in r and "not in iTerm" in r for r in rows), shown)
+                self.assertTrue(any("Jump to session" in r for r in rows), shown)
+        asyncio.run(go())
+
+    def test_the_tenth_row_and_the_message_fit_at_80x16(self):
+        self.check_row(10)
+
+    def test_the_last_row_scrolls_into_view_with_the_message(self):
+        self.check_row(20)
+
+    def test_the_boards_finder_keeps_its_size(self):
+        snap = self.w.snapshot()
+
+        class Board(fapp.App):
+            def on_mount(self):
+                self.push_screen(fapp.FindScreen(fapp.find_entries(snap)))
+
+        async def go():
+            app = Board()
+            async with app.run_test(size=(100, 30)) as pilot:
+                await settle(pilot, lambda: isinstance(app.screen, fapp.FindScreen) and app.screen.shown, "the finder")
+                await pilot.pause()
+                box = app.screen.query_one("#finder").region
+                self.assertEqual((box.y, box.width), (2, 72))
+                self.assertEqual(app.screen.query_one("#results").region.height, 14)
+        asyncio.run(go())
 
 
 class Profile(unittest.TestCase):

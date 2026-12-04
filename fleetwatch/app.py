@@ -856,7 +856,13 @@ class FindScreen(ModalScreen):
     FindScreen #finder { width: 72; max-width: 96%; height: auto; max-height: 80%; margin-top: 2;
                          border: round $primary; padding: 0 1; background: $surface; }
     FindScreen OptionList { height: auto; max-height: 14; border: none; padding: 0; }
+    FindScreen.-window #finder { width: 100%; max-width: 100%; height: 1fr; max-height: 100%; margin-top: 0; }
+    FindScreen.-window OptionList { height: 1fr; max-height: 100%; }
+    FindScreen.-window #note { height: 1; }
     """
+    # The -window class is the jump window (as small as 80x16): the box fills the terminal, the message
+    # row is always reserved, and the list takes the rest, so the list scrolls instead of being clipped
+    # by the box, and a message appearing never shrinks the list under its highlighted row.
     BINDINGS = [
         Binding("escape", "cancel", show=False, priority=True),
         Binding("down,ctrl+n", "step(1)", show=False, priority=True),
@@ -867,8 +873,8 @@ class FindScreen(ModalScreen):
     NO_MATCH = "no matching session"
     LOADING = "loading sessions…"
 
-    def __init__(self, entries, waiting=False):
-        super().__init__()
+    def __init__(self, entries, waiting=False, classes=None):
+        super().__init__(classes=classes)
         self.entries = entries
         self.waiting = waiting
         self.shown = []
@@ -881,7 +887,7 @@ class FindScreen(ModalScreen):
 
     def on_mount(self):
         self.query_one("#results", OptionList).can_focus = False
-        self.query_one("#note", Static).display = False
+        self.query_one("#note", Static).display = self.has_class("-window")
         self.query_one("#query", Input).focus()
         self.refill("")
 
@@ -2303,7 +2309,7 @@ class JumpApp(App):
 
     def on_mount(self):
         self.event_loop = asyncio.get_running_loop()
-        self.push_screen(FindScreen([], waiting=True), lambda _: self.exit())
+        self.push_screen(FindScreen([], waiting=True, classes="-window"), lambda _: self.exit())
         self.run_worker(self._load, thread=True, group="load")
 
     def _load(self):
