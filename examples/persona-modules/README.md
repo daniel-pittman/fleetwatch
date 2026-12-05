@@ -22,9 +22,10 @@ Details that differ from `gh pr list`:
   of type `Bot`, `(outside)` when the author lacks write access, and nothing for the team. Write access comes
   from `repos/OWNER/REPO/collaborators/<login>/permission`, cached per run, never guessed from
   `author_association`: `permission` or `role_name` in `admin`, `maintain` or `write` is the team; HTTP 404
-  means outside. If a permission lookup returns HTTP 403, the module lists every PR with plain author names
-  and adds one `labels` item saying that author labels need push access. Its stable key keeps the notice quiet
-  on later checks after commit. Other errors fail the read. Author labels stay out of the PR item keys.
+  means outside. If a permission lookup returns HTTP 403, the module keeps `(bot)` labels, prints human
+  author names without permission labels, and adds one `labels` item saying that author labels need push access.
+  Its stable key keeps the notice quiet on later checks after commit. Other errors fail the read.
+  Author labels stay out of the PR item keys.
 - REST has no review decision. `gh_prs.py` derives it: each reviewer's latest approval, change request or dismissal
   decides, any change request wins, else any approval, else `REVIEW_REQUIRED`. A trailing `[bot]` is stripped from
   reviewer logins, and a review with no user is `ghost`. A review state other than those three (`COMMENTED`,
@@ -32,7 +33,8 @@ Details that differ from `gh pr list`:
   field; a missing or non-integer count is a failed read, and so is more than 300 open pull requests.
 - `gh_closed_prs.py` pages `pulls?state=closed&sort=updated&direction=desc` until `updated_at` passes the window
   start, keeping PRs whose `closed_at` falls inside the window, and fetches `pulls/<n>` for merged PRs to get
-  `merged_by`. Past the 30-day cap, a `window` item names the span skipped. The 500-item limit includes any
+  `merged_by`. If pages overlap, it starts over and fails the read if all three attempts overlap.
+  Past the 30-day cap, a `window` item names the span skipped. The 500-item limit includes any
   `window` and `labels` items.
 - `gh_ci_runs.py` fails when it reads fewer runs than the listing's `total_count` or when the `--hours` window
   holds more than 500 runs. It reads the last `--hours` when `FLEETWATCH_SINCE` is missing, invalid, or out of

@@ -13,6 +13,7 @@ from textual import events
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
+from textual.css.query import NoMatches
 from textual.geometry import Size
 from textual.screen import ModalScreen
 from textual.scroll_view import ScrollView
@@ -1516,6 +1517,12 @@ class FleetwatchApp(ReviewGate, App):
         self.query_one("#radar", Static).update(text)
 
     def update_footer(self, width=None):
+        if self._exit or not self.is_running:
+            return
+        try:
+            footer = self.query_one("#footer", Static)
+        except NoMatches:
+            return
         node = self.lists[self.active].current() if getattr(self, "lists", None) else None
         width = (width or self.size.width or 80) - 2
         if self.active == views.INDEXES_TAB:
@@ -1537,7 +1544,7 @@ class FleetwatchApp(ReviewGate, App):
             if note:
                 text.append(note, style="dim")
         self.footer_plain = text.plain
-        self.query_one("#footer", Static).update(text)
+        footer.update(text)
 
     def held_note(self, short=False):
         """'  ·  2 snoozed · 1 done (u shows them)', or '  ·  2z·1✓ u' when the line is narrow;
@@ -1609,6 +1616,8 @@ class FleetwatchApp(ReviewGate, App):
 
     def apply(self, snap):
         self.loading = False
+        if self._exit or not self.is_running:
+            return
         self.snapshot = snap
         self.refreshes += 1
         snap.derive(self.holds)

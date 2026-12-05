@@ -294,14 +294,16 @@ def _watch_ident(w):
 def carry(stopped, doc):
     """Append the stopped document's open upcoming items, questions and watches to doc, in place.
 
-    Items keep their ids; one whose id (or, with no id, whose text) doc already holds is skipped, as
-    is a done item, a watch doc already declares, and any watch past watches.MAX_WATCHES. Returns
+    Items keep their ids. Without an id, the text must match, and upcoming items also match on kind
+    and due date. Done items and duplicate watches are skipped, as are watches past watches.MAX_WATCHES. Returns
     {field: [carried entries]} for the fields that gained any."""
     carried = {}
 
     def present(entries, entry, text_key):
         if isinstance(entry, dict) and entry.get("id"):
             return any(isinstance(x, dict) and x.get("id") == entry["id"] for x in entries)
+        if text_key == "what":
+            return any(isinstance(x, dict) and _same_upcoming(x, entry) for x in entries)
         text = entry.get(text_key) if isinstance(entry, dict) else entry
         return any((x.get(text_key) if isinstance(x, dict) else x) == text for x in entries)
 
@@ -429,13 +431,16 @@ def _effective_due(value):
     return due.astimezone(timezone.utc)
 
 
-def _same_idless_text(item, replacement):
-    return not item.get("id") and not replacement.get("id") and item_label(item) == item_label(replacement)
+def _same_text(old, item):
+    return item_label(old).casefold() == item_label(item).casefold()
+
+
+def _same_kind_and_due(old, item):
+    return old.get("due") == item.get("due") and data.upcoming_kind(old) == data.upcoming_kind(item)
 
 
 def _same_upcoming(old, item):
-    return (old.get("due") == item.get("due") and item_label(old) == item_label(item) and
-            data.upcoming_kind(old) == data.upcoming_kind(item) and
+    return (_same_kind_and_due(old, item) and item_label(old) == item_label(item) and
             bool(old.get("done")) == bool(item.get("done")) and
             (not old.get("id") or not item.get("id") or old["id"] == item["id"]))
 
@@ -458,10 +463,12 @@ def _pair_upcoming(before, after):
 
     pair_matches(lambda old, item: old.get("id") and old["id"] == item.get("id"))
     remaining = {i: x for i, x in remaining.items() if x.get("id") not in old_ids}
-    # Reserve exact carries before a same-text item with a different date or kind can take them.
+    # Reserve unchanged entries before matching edits or completion markers by text.
     pair_matches(_same_upcoming)
-    pair_matches(lambda old, item: not item.get("id") and item_label(old) == item_label(item))
-    pair_matches(lambda old, item: item_label(old).casefold() == item_label(item).casefold())
+    pair_matches(lambda old, item: _same_text(old, item) and _same_kind_and_due(old, item)
+                 and bool(old.get("done")) == bool(item.get("done")))
+    pair_matches(lambda old, item: _same_text(old, item) and _same_kind_and_due(old, item))
+    pair_matches(_same_text)
     return pairs
 
 
@@ -503,11 +510,18 @@ def _check_due_dates(before, after, pairs, submitted_count):
     return warnings
 
 
+def _reminder_items(entries):
+    if not isinstance(entries, list):
+        return []
+    return [{"what": _text(x, "remind entry"), "kind": "todo"} for x in entries if isinstance(x, str)]
+
+
 def _check_reminders(submitted, prior):
     """Allow only as many copies of each reminder as the stored file already holds."""
-    stored = Counter(_text(x, "remind entry") for x in prior if isinstance(x, str)) if isinstance(prior, list) else {}
+    stored = Counter(item["what"] for item in prior)
     warnings = []
-    for text in submitted:
+    for item in submitted:
+        text = item["what"]
         label = shown(text, None)
         if not stored.get(text):
             raise StatusError("bad remind item %r: %s; use upcoming with a due date" % (label, DUE_REQUIRED))
@@ -516,14 +530,29 @@ def _check_reminders(submitted, prior):
     return warnings
 
 
-def guard_changes(old, doc, drops, changes, submitted_count):
-    """Check submitted due dates and protect stored upcoming items from silent loss or weakening."""
-    before = old.get("upcoming", []) if isinstance(old, dict) else []
+def guard_changes(old, doc, drops, changes, submitted_count, submitted_reminders):
+    """Check submitted due dates and protect stored items and reminders from silent loss or weakening."""
+    old = old if isinstance(old, dict) else {}
+    before = old.get("upcoming", [])
+    before = before if isinstance(before, list) else []
     after = doc.get("upcoming", [])
-    if not isinstance(before, list):
-        return [], _check_due_dates([], after, {}, submitted_count)
     pairs = _pair_upcoming(before, after)
+    upcoming_count = len(before)
+    prior_reminders = _reminder_items(old.get("remind"))
+    reminders = _reminder_items(doc.get("remind"))
+    if prior_reminders:
+        # A dated item can replace a reminder, but only if it is new to upcoming.
+        used = set(pairs.values())
+        available = [i for i, item in enumerate(after) if i not in used and isinstance(item, dict)
+                     and (item.get("due") is not None or item.get("done"))]
+        available.extend(range(len(after), len(after) + len(reminders)))
+        after = after + reminders
+        matches = _pair_upcoming(prior_reminders, [after[i] for i in available])
+        pairs.update((len(before) + i, available[j]) for i, j in matches.items())
+        before = before + prior_reminders
     warnings = _check_due_dates(before, after, pairs, submitted_count)
+    if submitted_reminders:
+        warnings.extend(_check_reminders(reminders, prior_reminders))
     removed = []
     named_drops = _named_items(before, drops, "drop")
     named_changes = _named_items(before, changes, "change")
@@ -536,10 +565,12 @@ def guard_changes(old, doc, drops, changes, submitted_count):
         done = bool(replacement and replacement.get("done"))
         if replacement is None or done:
             removed.append(item)
+        if done:
+            continue
         try:
             due = _effective_due(item.get("due"))
         except (ValueError, OverflowError):
-            if named_drop and (replacement is None or done):
+            if named_drop and replacement is None:
                 continue
             selector = item.get("id") or repr(item_label(item))
             raise StatusError("invalid due for stored item %r. Use fleetwatch status todo done %s to remove it"
@@ -549,18 +580,18 @@ def guard_changes(old, doc, drops, changes, submitted_count):
         except (ValueError, OverflowError):
             raise StatusError("invalid due for item %r" % item_label(replacement), 2)
         weakened = False
-        if replacement and not done:
+        if replacement:
             same_id = item.get("id") and replacement.get("id") == item["id"]
             changed_text = same_id and item_label(item) != item_label(replacement)
-            changed_kind = ((same_id or _same_idless_text(item, replacement))
-                            and data.upcoming_kind(item) != data.upcoming_kind(replacement))
+            changed_kind = data.upcoming_kind(item) != data.upcoming_kind(replacement)
             later_due = due is not None and (replacement_due is None or replacement_due > due)
             weakened = changed_text or changed_kind or later_due
-        if not done and ((replacement is None and not named_drop) or (weakened and not named_change)):
+        if (replacement is None and not named_drop) or (weakened and not named_change):
             action = "change" if weakened else "drop"
-            raise StatusError("refusing to %s protected item %r; use --%s %r or fleetwatch status todo %s"
-                              % (action, item_label(item), action, item.get("id") or item_label(item),
-                                 "done" if action == "drop" else "remove"), 2)
+            alternative = (" or fleetwatch status todo %s" % ("done" if action == "drop" else "remove")
+                           if old_index < upcoming_count else "")
+            raise StatusError("refusing to %s protected item %r; use --%s %r%s"
+                              % (action, item_label(item), action, item.get("id") or item_label(item), alternative), 2)
     return removed, warnings
 
 
@@ -575,7 +606,7 @@ def carry_ids(old, doc):
         for old_index, index in _pair_upcoming(prior, upcoming).items():
             stored, entry = prior[old_index], upcoming[index]
             ident = stored.get("id")
-            if ident and ident not in used and not entry.get("id") and item_label(stored) == item_label(entry):
+            if ident and ident not in used and not entry.get("id") and _same_text(stored, entry):
                 entry["id"] = ident
                 used.add(ident)
 
@@ -666,14 +697,14 @@ def build_parser():
         description="Write this session's status file from JSON on stdin (persona, cadence_min, "
                     "working_on, questions, upcoming, remind, watches, scope). "
                     "A takeover carries the old file forward. A write that omits upcoming is refused "
-                    "while a protected item is stored unless you explicitly drop it. "
+                    "while a protected item is stored unless you explicitly drop it. Stored reminders are protected too. "
                     "For single changes use fleetwatch status.")
     p.add_argument("--print-path", action="store_true", help="print the file it would write and exit")
     p.add_argument("--dry-run", action="store_true", help="print the JSON it would write and exit")
     p.add_argument("--force", action="store_true",
                    help="write even when this session looks like a helper (worktree lane or headless run)")
     p.add_argument("--drop", action="append", default=[], metavar="ID-OR-TEXT",
-                   help="allow removal of this protected upcoming item")
+                   help="allow removal of this protected upcoming item or reminder")
     p.add_argument("--change", action="append", default=[], metavar="ID-OR-TEXT",
                    help="allow changing the text, kind, or due date of this protected upcoming item")
     p.add_argument("--sessions-dir")
@@ -729,9 +760,8 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
                 doc[field] = list(doc.get(field, [])) + [x for x in entries if not _holds(doc.get(field, []), x)]
             carry_ids(old, doc)
             removed_q = removed_questions(old, doc)
-            removed, warnings = guard_changes(old, doc, args.drop, args.change, len(payload.get("upcoming", [])))
-            if "remind" in payload:
-                warnings.extend(_check_reminders(doc["remind"], old.get("remind") if isinstance(old, dict) else None))
+            removed, warnings = guard_changes(old, doc, args.drop, args.change,
+                                              len(payload.get("upcoming", [])), "remind" in payload)
             doc["upcoming"] = [x for x in doc.get("upcoming", []) if not x.get("done")] if "upcoming" in doc else doc.get("upcoming", [])
             if "upcoming" not in payload and not taken and not carried.get("upcoming"):
                 doc.pop("upcoming", None)

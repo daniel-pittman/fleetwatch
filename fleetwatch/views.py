@@ -455,6 +455,10 @@ def todo_nodes(view, now, sort="date", grouping=None, mode=None):
     return out
 
 
+def _prompt_count(row):
+    return int(row["stuck"] is not None) + len(row["helper_stuck"])
+
+
 def breakdown(needs=(), todos=(), sessions=(), now=None):
     """Per-kind item counts for a group header: {prompt, question, overdue, today, todo}.
 
@@ -464,7 +468,7 @@ def breakdown(needs=(), todos=(), sessions=(), now=None):
     counts = dict.fromkeys(BREAKDOWN_KINDS, 0)
     seen_tasks = set()
     for x in needs:
-        counts["prompt"] += (1 if x["stuck"] is not None else 0) + len(x["helper_stuck"])
+        counts["prompt"] += _prompt_count(x)
         counts["question"] += len(x["qs"])
         for t in x["tasks"]:
             tid = t["id"]
@@ -478,7 +482,7 @@ def breakdown(needs=(), todos=(), sessions=(), now=None):
             else:
                 counts["todo"] += 1
     for x in sessions:
-        counts["prompt"] += (1 if x["stuck"] is not None else 0) + len(x["helper_stuck"])
+        counts["prompt"] += _prompt_count(x)
         counts["question"] += len(x["qs"])
     if todos:
         today = datetime.fromtimestamp(now, LOCAL_TZ).date() if now is not None else datetime.now(LOCAL_TZ).date()
@@ -983,10 +987,10 @@ def build_tabs(view, stale, now, sorts=(None,) * 3, grouping=None, seen=(), read
 
 
 def needs_parts(view, short=False):
-    """[(text, style)] for what is waiting on you: questions, stuck sessions, overdue, today, undated."""
+    """[(text, style)] for what is waiting on you: questions, stuck prompts, overdue, today, undated."""
     fy = view["for_you"]
     n_q = sum(len(x["qs"]) for x in fy)
-    n_stuck = sum(1 for x in fy if x["stuck"] is not None or x["helper_stuck"])
+    n_stuck = sum(_prompt_count(x) for x in fy)
     tc = view["task_counts"]
     n_over = tc["overdue"]
     words = ("question", "stuck", "overdue", "due today", "need a date")
