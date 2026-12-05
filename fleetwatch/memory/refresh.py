@@ -1776,9 +1776,14 @@ def _help_running_run(reg, opts, caller=None):
             print(_busy_line(marker, left, helped=bool(left) and not free,
                              covered=bool(left) and free))
             sys.exit(0)
+        plan = routing.read_plan(ROOT / ".routing-plan.json", started)
+        if plan is None:
+            print("a refresh run is already in progress; its routing plan is unavailable; nothing started")
+            sys.exit(0)
+        opts.routing_plan = plan
         print("a refresh run is already in progress (%s); this run refreshes the indexes it has "
               "not reached, from the end of its queue" % _run_desc(marker, left), flush=True)
-        _run_all(reg, list(reversed(todo)), opts, caller=caller, helping=True)
+        _run_all(reg, list(reversed(todo)), opts, caller=caller, helping=marker)
 
 
 def protected_groups_now():
@@ -1791,10 +1796,10 @@ def protected_groups_now():
     return frozenset(SETTINGS.protected_groups) | frozenset(fresh)
 
 
-def _run_all(reg, names, opts, caller=None, helping=False):
+def _run_all(reg, names, opts, caller=None, helping=None):
     """Refresh `names` in order. A whole-registry run (no opts.index) writes the run marker and
-    passes over an index another run refreshed since it started; a helping run (`helping`) takes
-    only the indexes the running run's marker still lists as not reached."""
+    passes over an index another run refreshed since it started. A helper reuses the main run's
+    plan and takes only indexes the same run's marker still lists as not reached."""
     from fleetwatch import indexes
     t0, done = time.time(), []
     mark = not opts.index and not helping
@@ -1802,22 +1807,28 @@ def _run_all(reg, names, opts, caller=None, helping=False):
     print("=== run started %s (%d indexes)" % (now_iso(), len(names)), flush=True)
     if mark:
         write_run_marker(t0, None, done, left=names)
-    try:
-        routing_s = _resolve_and_log_routing(reg, opts, names)
-    except BaseException as e:
-        if mark:
-            write_run_marker(t0, time.time(), done, error=str(e) or type(e).__name__)
-        raise
+    routing_s = 0.0
+    if not helping:
+        try:
+            routing_s = _resolve_and_log_routing(reg, opts, names)
+            if mark and isinstance(opts.routing_plan, routing.RoutingPlan):
+                routing.save_plan(ROOT / ".routing-plan.json", t0, opts.routing_plan)
+        except BaseException as e:
+            if mark:
+                write_run_marker(t0, time.time(), done, error=str(e) or type(e).__name__)
+            raise
     if mark:
         write_run_marker(t0, None, done, routing_s=routing_s, left=names)
     failed, skipped = [], []
     for i, name in enumerate(names):
         if mark:
             write_run_marker(t0, None, done, routing_s=routing_s, current=name, left=names[i + 1:])
-        if helping and name not in _marker_left(read_run_marker()):
-            print("[%s] the running refresh run has reached it; skipped" % name, flush=True)
-            skipped.append(name)
-            continue
+        if helping:
+            running = read_run_marker()
+            if name not in _marker_left(running) or running.get("started") != helping["started"]:
+                print("[%s] the running refresh run has reached it; skipped" % name, flush=True)
+                skipped.append(name)
+                continue
         if mark and not (getattr(opts, "full", False) or getattr(opts, "build", False)) \
                 and refreshed_since(name, t0):
             print("[%s] refreshed by another run since this run started; skipped" % name, flush=True)

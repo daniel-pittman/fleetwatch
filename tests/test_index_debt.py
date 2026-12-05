@@ -365,13 +365,13 @@ class WholeRegistryRuns(unittest.TestCase):
         self.last_run(name, 0)
         return True
 
-    def main(self, argv=(), run_one=None, caller=None):
+    def main(self, argv=(), run_one=None, caller=None, routing_side_effect=None):
         from fleetwatch import indexes
         out = io.StringIO()
         with mock.patch.object(refresh, "load_registry", return_value=self.reg), \
                 mock.patch.object(refresh, "run_one", run_one or self.run_one), \
                 mock.patch.object(refresh, "record_streak"), \
-                mock.patch.object(refresh, "resolve_routing") as routing, \
+                mock.patch.object(refresh, "resolve_routing", side_effect=routing_side_effect) as routing, \
                 mock.patch.object(indexes, "classify_caller",
                                   return_value=caller or indexes.Caller("owner")), \
                 contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as cm:
@@ -379,10 +379,13 @@ class WholeRegistryRuns(unittest.TestCase):
         self.routing_calls = routing.call_count
         return cm.exception.code, out.getvalue()
 
-    def marker(self, left, current="alder", started=None):
+    def marker(self, left, current="alder", started=None, plan=None):
+        started = started or time.time() - 3600
+        refresh.routing.save_plan(self.root / ".routing-plan.json", started,
+                                  plan if plan is not None else refresh.routing.RoutingPlan())
         (self.root / "logs").mkdir(parents=True, exist_ok=True)
         (self.root / "logs" / "refresh_run.json").write_text(json.dumps(dict(
-            started=started or time.time() - 3600, ended=None, finished=[], routing_s=1.0,
+            started=started, ended=None, finished=[], routing_s=1.0,
             current=current, left=left)))
 
     def test_a_whole_registry_run_takes_the_stalest_index_first(self):
@@ -409,7 +412,8 @@ class WholeRegistryRuns(unittest.TestCase):
 
         def run_one(reg, name, opts):
             if name == "dogwood":       # meanwhile the long run moves on to birch
-                self.marker(["cedar", "dogwood"], current="birch")
+                self.marker(["cedar", "dogwood"], current="birch",
+                            started=refresh.read_run_marker()["started"])
             return self.run_one(reg, name, opts)
         with refresh.run_lock():
             code, out = self.main(run_one=run_one)
@@ -417,6 +421,45 @@ class WholeRegistryRuns(unittest.TestCase):
         self.assertIn("this run refreshes the indexes it has not reached", out)
         self.assertIn("2 ok, 1 skipped, 0 failed", out)
         self.assertFalse(json.loads((self.root / "logs" / "refresh_run.json").read_text())["ended"])
+
+    def test_a_helper_never_writes_routing_files_while_the_main_run_holds_the_lock(self):
+        plan = refresh.routing.RoutingPlan()
+        run = refresh.routing.AgentRun("codex", "qzvex", self.root / "session.jsonl", start_time=1)
+        plan.add(refresh.routing.Placement(run, "birch", refresh.routing.REASON_FOLDER))
+        self.marker(["birch"], plan=plan)
+        placements = self.root / "placements.json"
+        cache = refresh.routing_cache_path()
+        for path in (placements, cache):
+            path.write_text("main run")
+
+        def resolve(_reg):
+            for path in (placements, cache):
+                path.write_text("helper run")
+
+        def run_one(reg, name, opts):
+            self.assertEqual(opts.routing_plan.runs_for(name), {"codex": [run]})
+            return self.run_one(reg, name, opts)
+
+        with refresh.run_lock() as held:
+            self.assertTrue(held)
+            code, _ = self.main(run_one=run_one, routing_side_effect=resolve)
+        self.assertEqual((code, self.called), (0, ["birch"]))
+        self.assertEqual(self.routing_calls, 0)
+        for path in (placements, cache):
+            self.assertEqual(path.read_text(), "main run")
+
+    def test_main_publishes_routing_before_refreshing_the_first_index(self):
+        plan = refresh.routing.RoutingPlan(all_present={"codex": {"qzvex"}})
+
+        def run_one(reg, name, opts):
+            started = refresh.read_run_marker()["started"]
+            snapshot = refresh.routing.read_plan(self.root / ".routing-plan.json", started)
+            self.assertEqual(snapshot.all_present, plan.all_present)
+            return self.run_one(reg, name, opts)
+
+        code, _ = self.main(run_one=run_one, routing_side_effect=lambda _reg: plan)
+        self.assertEqual(code, 0)
+        self.assertEqual(self.routing_calls, 1)
 
     def test_a_later_scheduled_run_does_not_refresh_again_what_an_earlier_helper_did(self):
         self.marker(["birch", "cedar", "dogwood"])

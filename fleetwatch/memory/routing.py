@@ -64,6 +64,17 @@ class RoutingPlan:
     duration_s: float = 0.0
     index_durations: dict = field(default_factory=dict)  # index_name -> routing duration in seconds
 
+    def add(self, placement):
+        self.placements.append(placement)
+        if placement.index is None:
+            self.unplaced.append(placement)
+            return
+        self.by_index.setdefault(placement.index, []).append(placement)
+        counts = self.counts.setdefault(placement.index, {
+            REASON_LAUNCH: 0, REASON_FOLDER: 0, REASON_CATCH_ALL: 0,
+        })
+        counts[placement.reason] = counts.get(placement.reason, 0) + 1
+
     def counts_for(self, index_name):
         c = self.counts.get(index_name) or {}
         return {
@@ -624,15 +635,7 @@ def resolve_all(reg, settings, sources, ledger=None, ledger_path=None, git_cmd=N
         if placement.index:
             updated[key] = {"index": placement.index, "reason": placement.reason}
             index_durations[placement.index] = index_durations.get(placement.index, 0.0) + r_dur
-        plan.placements.append(placement)
-        if placement.index is None:
-            plan.unplaced.append(placement)
-        else:
-            plan.by_index.setdefault(placement.index, []).append(placement)
-            c = plan.counts.setdefault(placement.index, {
-                REASON_LAUNCH: 0, REASON_FOLDER: 0, REASON_CATCH_ALL: 0,
-            })
-            c[placement.reason] = c.get(placement.reason, 0) + 1
+        plan.add(placement)
     if placements_file and updated != stored:
         _save_placements(placements_file, updated)
     plan.index_durations = index_durations
@@ -642,6 +645,34 @@ def resolve_all(reg, settings, sources, ledger=None, ledger_path=None, git_cmd=N
 
 def _save_placements(path, placements):
     _save_private_json(path, placements)
+
+
+def save_plan(path, started, plan):
+    """Publish the inputs a scheduled helper needs to parse already placed runs."""
+    placements = [
+        dict(index=p.index, reason=p.reason, provider=p.run.provider, session_id=p.run.session_id,
+             path=str(p.run.path), start_time=p.run.start_time)
+        for p in plan.placements if p.index is not None
+    ]
+    _save_private_json(path, dict(started=started, placements=placements,
+                                 all_present={k: sorted(v) for k, v in plan.all_present.items()},
+                                 unreadable={k: sorted(v) for k, v in plan.unreadable.items()}))
+
+
+def read_plan(path, started):
+    """Read the main run's completed routing snapshot without discovering or placing runs."""
+    try:
+        doc = json.loads(path.read_text())
+        if doc["started"] != started:
+            return None
+        plan = RoutingPlan(all_present={k: set(v) for k, v in doc["all_present"].items()},
+                           unreadable={k: set(v) for k, v in doc["unreadable"].items()})
+        for p in doc["placements"]:
+            run = AgentRun(p["provider"], p["session_id"], Path(p["path"]), start_time=p["start_time"])
+            plan.add(Placement(run, p["index"], p["reason"]))
+        return plan
+    except (OSError, ValueError, AttributeError, TypeError, KeyError):
+        return None
 
 
 def _save_private_json(path, value):
