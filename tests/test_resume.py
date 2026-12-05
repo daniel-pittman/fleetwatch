@@ -1794,6 +1794,30 @@ while True:
 """
 
 
+# One of two resumes started together over the same lock: each waits at a gate, so both reach the lock at
+# once. A start is recorded, then held until the test releases it.
+RACE_SCRIPT = r"""
+import json, os, sys, time
+from unittest import mock
+from fleetwatch import resume
+paths, sid, gate, starts, release, ready = json.loads(sys.argv[1]), *sys.argv[2:7]
+entry = next(e for e in resume.load(paths).entries() if e["sid"] == sid)
+
+def started(entry, out=None, hold=None):
+    with open(starts, "a") as fh:
+        fh.write("%d\n" % os.getpid())
+    while not os.path.exists(release):
+        time.sleep(0.05)
+    return 0
+
+open(ready, "w").close()
+while not os.path.exists(gate):
+    time.sleep(0.001)
+with mock.patch.object(resume, "exec_here", started):
+    sys.exit(resume.go(entry, paths, True))
+"""
+
+
 class StaleLockTests(LockWorld):
     """A held lock refuses only while its holder may still be resuming this session."""
 
@@ -1807,7 +1831,7 @@ class StaleLockTests(LockWorld):
 
     def orphan(self, session):
         """A holder that exited and left the lock to a child that inherited its fd. Returns the holder's pid."""
-        ready = os.path.join(self.root, "orphan-ready")
+        ready = os.path.join(self.root, "orphan-ready-" + session)
         proc = subprocess.Popen([sys.executable, "-c", HOLDER_SCRIPT, self.lock_file(session), ready, "orphan"])
         self.assertEqual(proc.wait(timeout=30), 0)
         with open(ready) as fh:
@@ -1815,7 +1839,7 @@ class StaleLockTests(LockWorld):
         self.addCleanup(os.kill, child, signal.SIGKILL)
         return proc.pid
 
-    def test_a_holder_now_registered_on_another_session_is_passed_over_with_a_warning(self):
+    def test_a_holder_now_registered_on_another_session_is_taken_over_with_a_warning(self):
         s, _ = self.transcript("Switched Away")
         other, _ = self.transcript("Somewhere Else", slug="-b")
         proc = self.holder(s)
@@ -1829,7 +1853,7 @@ class StaleLockTests(LockWorld):
         self.assertIn(self.lock_file(s), err)
         self.assertIn(str(proc.pid), err)
 
-    def test_a_lock_left_to_the_child_of_an_exited_holder_is_passed_over_with_a_warning(self):
+    def test_a_lock_left_to_the_child_of_an_exited_holder_is_taken_over_with_a_warning(self):
         s, _ = self.transcript("Orphaned Lock")
         pid = self.orphan(s)
         self.assertFalse(self.free_from_another_process(s), "the child does not hold the lock")
@@ -1839,6 +1863,71 @@ class StaleLockTests(LockWorld):
         self.assertEqual(len(err.strip().splitlines()), 1, err)
         self.assertIn(self.lock_file(s), err)
         self.assertIn(str(pid), err)
+
+    def test_a_stale_lock_is_taken_over_and_held_through_the_launch(self):
+        s, _ = self.transcript("Taken Over")
+        pid = self.orphan(s)
+        before = os.stat(self.lock_file(s)).st_ino
+        seen = []
+
+        def launch(entry, out=None, hold=None):
+            st = os.stat(self.lock_file(s))
+            with open(self.lock_file(s)) as fh:
+                seen.append((st.st_ino != before, os.fstat(hold).st_ino == st.st_ino, fh.read(),
+                             self.free_from_another_process(s)))
+            return 0
+
+        err = io.StringIO()
+        with mock.patch.object(resume, "exec_here", launch), mock.patch.object(sys, "stderr", err):
+            code = resume.go(next(e for e in self.entries() if e["sid"] == s), self.paths, True, out=io.StringIO())
+        self.assertEqual(code, 0, err.getvalue())
+        self.assertEqual(seen, [(True, True, "%d\n" % os.getpid(), False)])
+        self.assertEqual(len(err.getvalue().strip().splitlines()), 1, err.getvalue())
+        self.assertIn("took over", err.getvalue())
+        self.assertIn(self.lock_file(s), err.getvalue())
+        self.assertIn(str(pid), err.getvalue())
+
+    def test_two_resumes_over_one_stale_lock_start_once(self):
+        for run in range(10):
+            s, _ = self.transcript("Race %d" % run, slug="-race%d" % run)
+            self.orphan(s)
+            gate, starts, release = (os.path.join(self.root, "%s-%d" % (n, run)) for n in ("gate", "starts", "release"))
+            readies = [os.path.join(self.root, "ready-%d-%d" % (run, i)) for i in (0, 1)]
+            procs = [subprocess.Popen([sys.executable, "-c", RACE_SCRIPT, json.dumps(self.paths), s, gate, starts,
+                                       release, ready], cwd=ROOT, env=dict(os.environ, PYTHONPATH=ROOT),
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for ready in readies]
+            for p in procs:
+                self.addCleanup(stop, p)
+            self.assertTrue(all(wait_for(r) for r in readies), "a racer never got ready")
+            open(gate, "w").close()
+            # The one refused exits; the one that started holds until released.
+            end = time.time() + 30
+            while time.time() < end and all(p.poll() is None for p in procs):
+                time.sleep(0.02)
+            time.sleep(0.3)
+            with open(starts) as fh:
+                started = fh.read().split()
+            open(release, "w").close()
+            codes = sorted(p.wait(timeout=30) for p in procs)
+            self.assertEqual((run, len(started), codes), (run, 1, [0, 3]))
+
+    def test_a_lock_file_replaced_between_open_and_flock_is_not_kept(self):
+        s, _ = self.transcript("Replaced Under Us")
+        real, calls = resume.fcntl.flock, []
+
+        def flock(fd, op):
+            real(fd, op)
+            if not calls:
+                # A resume that took this file over as stale unlinked it and holds a new one at the path.
+                calls.append(fd)
+                os.unlink(self.lock_file(s))
+                self.holder(s)
+
+        with mock.patch.object(resume.fcntl, "flock", flock):
+            code, out, err, _, ex = self.run_go(s)
+        self.assertEqual(code, 3, out + err)
+        self.assertIn("being resumed in another window", out)
+        ex.assert_not_called()
 
     def test_a_live_unregistered_holder_is_still_refused_and_the_message_names_the_lock(self):
         s, _ = self.transcript("Still Starting")
