@@ -43,7 +43,9 @@ fleetwatch has three layers. Each one reads less than the one above it needs to 
   options its registry lists (`fleetwatch/settings_edit.py`); paths, trust and protected groups and
   other guard settings are never among them. It edits the one key on the file's text, so comments
   and order stay, and writes only when the edited text parses to the same settings with that key
-  alone changed: a temporary file in the same folder, synced, then renamed over the old one.
+  alone changed: a temporary file in the same folder, synced, then renamed over the old one. `R`
+  removes every key the registry lists in one such write; a star marks an option whose value is
+  set and differs from its default.
 - **The index registry** (`<config>/indexes/registry.yaml`, plus one file per index in
   `registry.d/`) names every index, its trust group, its owner session and its transcript
   folders. `fleetwatch index add` creates an entry for the calling session.

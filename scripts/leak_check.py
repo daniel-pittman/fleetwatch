@@ -13,8 +13,9 @@ comment. Keep this file outside the repository.
 
 `allow owner/repo: term` exempts that term from the private list for the named
 repository. Use `--repo owner/repo` to name the target of a `--text` scan. Tracked
-files, messages, and history use the checkout's origin remote. Without a known
-target, all private terms apply.
+files, messages, and history use the push destination when `--push-url` is given,
+or the checkout's origin remote otherwise. Without a known target, all private
+terms apply.
 
 When FLEETWATCH_LEAK_TERMS is not set, ~/.config/fleetwatch-leak-terms.txt is used if it
 exists. FLEETWATCH_LEAK_EXTRA_TERMS optionally adds files in the same format, separated
@@ -29,6 +30,7 @@ Usage:
     leak_check.py --text FILE         scan one body (an issue, a pull request, a comment) before
                                       posting it; FILE "-" reads stdin
     --repo OWNER/REPO                 target repository for --text, for private term exemptions
+    --push-url URL                    push destination for tracked files, messages and history
     --root PATH                       the repository to scan; default: the current folder's
 
 Exit status: 0 clean, 1 a hit, 2 a usage error.
@@ -383,9 +385,11 @@ def git_toplevel(folder):
 def origin_repo(root):
     """Return the origin remote's owner/repo if its URL identifies one."""
     probe = subprocess.run(["git", "-C", root, "remote", "get-url", "origin"], capture_output=True, text=True)
-    if probe.returncode != 0:
-        return None
-    remote = probe.stdout.strip()
+    return remote_repo(probe.stdout.strip()) if probe.returncode == 0 else None
+
+
+def remote_repo(remote):
+    """Return the owner/repo from a network Git URL, or None for an unknown destination."""
     if "://" in remote:
         try:
             url = urlsplit(remote)
@@ -411,7 +415,10 @@ def parse_args(argv):
     mode.add_argument("--authors", metavar="RANGE",
                       help="scan only the author and committer addresses in a revision range")
     mode.add_argument("--text", metavar="FILE", help="scan one body before posting it; - reads stdin")
-    p.add_argument("--repo", metavar="OWNER/REPO", help="target repository for --text, for private term exemptions")
+    target = p.add_mutually_exclusive_group()
+    target.add_argument("--repo", metavar="OWNER/REPO",
+                        help="target repository for --text, for private term exemptions")
+    target.add_argument("--push-url", metavar="URL", help="push destination for tracked files, messages and history")
     p.add_argument("--root", metavar="PATH", help="the repository to scan (default: the current folder's)")
     args = p.parse_args(argv)
     if args.repo is not None:
@@ -419,6 +426,8 @@ def parse_args(argv):
             p.error("--repo requires --text")
         if not REPO_ID.fullmatch(args.repo):
             p.error("--repo must be in owner/repo form")
+    if args.push_url is not None and (args.text is not None or args.authors is not None):
+        p.error("--push-url applies only to tracked files, messages and history")
     return args
 
 
@@ -432,7 +441,7 @@ def main(argv):
             print("leak_check.py: %s is not inside a git repository; name one with --root" % folder, file=sys.stderr)
             return 2
         if args.authors is None:
-            repo = origin_repo(root)
+            repo = origin_repo(root) if args.push_url is None else remote_repo(args.push_url)
     path = terms_path()
     terms = load_terms(path, repo=repo)
     if not path and not os.environ.get(ENV_EXTRA_TERMS):

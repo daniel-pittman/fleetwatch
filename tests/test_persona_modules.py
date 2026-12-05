@@ -2,6 +2,7 @@
 import errno
 import io
 import fcntl
+import grp
 import importlib.util
 import json
 import os
@@ -204,6 +205,73 @@ class PersonaTests(unittest.TestCase):
                     code, output, _ = self.call("check", "daily")
                 self.assertEqual(2, code)
                 self.assertIn("wrong owner", output)
+
+    def test_state_checks_membership_of_a_group_writable_home(self):
+        home = Path(os.environ["HOME"])
+        home.mkdir()
+        home.chmod(0o775)
+        gid = home.stat().st_gid
+        owner = SimpleNamespace(pw_name="qzvex", pw_uid=os.geteuid(), pw_gid=gid, pw_dir=str(home))
+        peer = SimpleNamespace(pw_name="zqvut", pw_uid=os.geteuid() + 1, pw_gid=gid)
+        check = home / ".local/state/fleetwatch/persona/daily/last-check.json"
+        for name, members, accounts, expected in (
+            ("staff", [], [owner, peer], 2),
+            ("staff", [peer.pw_name], [owner], 2),
+            (owner.pw_name, [], [owner], 10),
+        ):
+            group = grp.struct_group((name, "", gid, members))
+            with self.subTest(members=members, accounts=accounts), patch.dict(os.environ), \
+                    patch.object(persona.pwd, "getpwuid", return_value=owner), \
+                    patch.object(persona.pwd, "getpwall", return_value=accounts), \
+                    patch("grp.getgrgid", return_value=group), patch.object(os, "getgid", return_value=gid):
+                del os.environ["XDG_STATE_HOME"]
+                code, output, _ = self.call("check", "daily")
+                self.assertEqual(code, expected, output)
+                if expected == 2:
+                    self.assertIn("group or world writable", output)
+                    self.assertFalse(check.exists())
+                else:
+                    self.assertTrue(check.is_file())
+
+    def test_state_refuses_a_world_writable_ancestor_without_sticky_bit(self):
+        self.state.mkdir()
+        self.state.chmod(0o777)
+        code, output, _ = self.call("check", "daily")
+        self.assertEqual(code, 2, output)
+        self.assertIn("group or world writable", output)
+        self.assertFalse(self.check_record.exists())
+        self.state.chmod(0o1777)
+        code, output, _ = self.call("check", "daily")
+        self.assertEqual(code, 10, output)
+
+    def test_state_refuses_an_ancestor_writable_by_another_group(self):
+        self.state.mkdir()
+        self.state.chmod(0o775)
+        lstat = os.lstat
+
+        def other_group(path, *args, **kwargs):
+            st = lstat(path, *args, **kwargs)
+            if Path(path) == self.state:
+                return SimpleNamespace(st_mode=st.st_mode, st_uid=st.st_uid, st_gid=os.getgid() + 1)
+            return st
+
+        with patch.object(persona.os, "lstat", side_effect=other_group):
+            code, output, _ = self.call("check", "daily")
+        self.assertEqual(code, 2, output)
+        self.assertIn("group or world writable", output)
+        self.assertFalse(self.check_record.exists())
+
+    def test_state_accepts_a_symlinked_ancestor_and_checks_its_target(self):
+        target = self.root / "shared" / "state"
+        target.mkdir(parents=True)
+        self.state.symlink_to(target, target_is_directory=True)
+        code, output, _ = self.call("check", "daily")
+        self.assertEqual(code, 10, output)
+        self.assertTrue(self.check_record.is_file())
+        target.parent.chmod(0o777)
+        code, output, _ = self.call("check", "daily")
+        self.assertEqual(code, 2, output)
+        self.assertIn("group or world writable", output)
 
     def test_board_refuses_state_record_and_baseline_through_an_unsafe_folder(self):
         self.assertEqual(10, self.call("check", "daily")[0])

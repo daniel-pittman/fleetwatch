@@ -457,7 +457,7 @@ class RootOption(ScriptRun):
                 self.assertIn("<redacted>: private term", hit.stdout)
                 self.assertNotIn(INVENTED_TERM, hit.stdout + hit.stderr)
 
-    def test_git_modes_use_only_the_checkouts_origin_for_allowances(self):
+    def test_git_modes_fall_back_to_origin_without_a_push_target(self):
         repo = "example-org/widget"
         terms = self.write_file("terms.txt", f"{INVENTED_TERM}\nallow {repo}: {INVENTED_TERM}\n")
         env = dict(self.env, FLEETWATCH_LEAK_TERMS=terms)
@@ -488,6 +488,38 @@ class RootOption(ScriptRun):
                     self.assertEqual(proc.returncode, status, proc.stdout + proc.stderr)
                     self.assertEqual(bool(proc.stdout), bool(status), proc.stdout)
                     self.assertNotIn(INVENTED_TERM, proc.stdout + proc.stderr)
+
+    def test_pre_push_uses_the_destination_url_for_allowances(self):
+        repo = "example-org/widget"
+        terms = self.write_file("terms.txt", f"{INVENTED_TERM}\nallow {repo}: {INVENTED_TERM}\n")
+        env = dict(self.env, FLEETWATCH_LEAK_TERMS=terms,
+                   PATH=os.pathsep.join((os.path.dirname(sys.executable), self.env["PATH"])))
+        self.write_file(os.path.join("other", "a.txt"), f"a {INVENTED_TERM} here\n")
+        self.git("add", "a.txt")
+        self.git("commit", "-qm", f"mention {INVENTED_TERM}")
+        local, remote = subprocess.check_output(["git", "rev-parse", "HEAD", "HEAD^"],
+                                                cwd=self.repo, env=env, text=True).split()
+        refs = f"refs/heads/trunk {local} refs/heads/trunk {remote}\n"
+        scripts = os.path.join(self.repo, "scripts")
+        os.mkdir(scripts)
+        hook = os.path.join(scripts, "pre-push")
+        shutil.copyfile(os.path.join(ROOT, "scripts", "pre-push"), hook)
+        shutil.copyfile(SCRIPT, os.path.join(scripts, "leak_check.py"))
+        self.git("remote", "add", "origin", "https://example.com/example-org/other.git")
+
+        def pre_push(url):
+            return subprocess.run(["sh", hook, "origin", url], cwd=self.repo, env=env, input=refs,
+                                  capture_output=True, text=True, timeout=30)
+
+        allowed = pre_push(f"git@example.com:{repo}.git")
+        self.assertEqual(allowed.returncode, 0, allowed.stdout + allowed.stderr)
+        self.git("remote", "set-url", "origin", f"https://example.com/{repo}.git")
+        for url in ("https://example.com/example-org/other.git", "file:///example-org/widget"):
+            with self.subTest(url=url):
+                refused = pre_push(url)
+                self.assertEqual(refused.returncode, 1, refused.stdout + refused.stderr)
+                self.assertIn("private term", refused.stdout)
+                self.assertNotIn(INVENTED_TERM, refused.stdout + refused.stderr)
 
     def test_outside_a_repository_it_says_so(self):
         proc = self.run_script(cwd=self.home)

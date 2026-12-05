@@ -58,11 +58,7 @@ class Context:
         return time.time() if self.now is None else self.now
 
 
-def _home(path):
-    """A path as the docs and messages show it, with the home folder as ~."""
-    home = os.path.expanduser("~")
-    text = str(path)
-    return "~" + text[len(home):] if home and (text == home or text.startswith(home + os.sep)) else text
+_home = settings.tilde
 
 
 def _mtime(path):

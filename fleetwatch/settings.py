@@ -11,8 +11,17 @@ it, because a guess could scrub less than you asked for or rename every stored e
     timezone = "Europe/Lisbon"        # day folders and displayed times
     owner_name = "Sam"                # sender label in transcripts: "Sam (user)"
 
-    [board]
-    name_suffixes = ["Team"]          # board: a trailing word cut from session names; default none
+    [board]                           # every key here is also editable on the board's Settings tab (6)
+    name_suffixes = ["Team"]          # a trailing word cut from session names (display only); a list
+                                      # of single words, none containing a space; default none
+    start_tab = "needs"               # the tab the board opens on: needs, todos, sessions, resume,
+                                      # indexes or settings; default needs; read at start
+    interval = 5                      # seconds between board refreshes, 1 to 3600; default 5; the
+                                      # --interval flag overrides it; read on every refresh
+    horizon_days = 14                 # the board's look-ahead: Your to-dos hides dated to-dos due more
+                                      # than this many days out (rows and counts), 1 to 3650, or "all";
+                                      # default "all". Overdue, due-today and undated items always
+                                      # show. `--once` and `--json` keep their own --horizon window
 
     [iterm]
     jump_window = false               # skip the second hotkey profile (Control-Shift-D, `fleetwatch
@@ -61,6 +70,9 @@ it, because a guess could scrub less than you asked for or rename every stored e
 
     [docs]
     column_denylist = ["..."]         # replaces the composed default (core plus packs)
+    missing_hold_hours = 72           # a docs folder that is missing as a whole (an unmounted
+                                      # drive) keeps its documents this long after the first
+                                      # refresh that found it missing; 0 removes them at once
 
     [tagger]
     default_guidance_file = "x.txt"   # replaces the built-in summary guidance (or
@@ -81,6 +93,7 @@ import os
 import re
 import sys
 import tomllib
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from datetime import datetime, timezone, tzinfo
@@ -98,6 +111,118 @@ def config_dir():
 
 def settings_path():
     return os.path.join(config_dir(), "settings.toml")
+
+
+# ------------------------------------------------------------------ board preferences
+#
+# The [board] keys the board reads on each refresh. Each has a validator that returns the reason a value
+# may not be used (None when it may); the board ignores an invalid value and uses the default, and the
+# Settings tab refuses to save one. The tab's order of names is views.TAB_TITLES' order.
+
+BOARD_TABS = ("needs", "todos", "sessions", "resume", "indexes", "settings")
+DEFAULT_START_TAB = "needs"
+DEFAULT_BOARD_INTERVAL_S = 5
+MIN_BOARD_INTERVAL_S, MAX_BOARD_INTERVAL_S = 1, 3600
+ALL_DAYS = "all"
+MIN_LOOK_AHEAD_DAYS, MAX_LOOK_AHEAD_DAYS = 1, 3650
+
+
+def _whole_number(value, low, high, unit):
+    if isinstance(value, bool) or not isinstance(value, int):
+        return "is not a whole number"
+    if not low <= value <= high:
+        return "must be %d to %d %s" % (low, high, unit)
+    return None
+
+
+def check_start_tab(value):
+    """None when value names a tab (any letter case), else the reason it does not."""
+    if not isinstance(value, str) or value.strip().casefold() not in BOARD_TABS:
+        return "must be one of %s" % ", ".join(BOARD_TABS)
+    return None
+
+
+def check_interval(value):
+    return _whole_number(value, MIN_BOARD_INTERVAL_S, MAX_BOARD_INTERVAL_S, "seconds")
+
+
+def check_look_ahead(value):
+    """None when value is "all" (any letter case) or a whole number of days in range, else the reason."""
+    if isinstance(value, str) and value.strip().casefold() == ALL_DAYS:
+        return None
+    if isinstance(value, int) and not isinstance(value, bool) and \
+            MIN_LOOK_AHEAD_DAYS <= value <= MAX_LOOK_AHEAD_DAYS:
+        return None
+    return "must be a whole number of days, %d to %d, or %s" % (MIN_LOOK_AHEAD_DAYS, MAX_LOOK_AHEAD_DAYS, ALL_DAYS)
+
+
+def check_suffix_word(word):
+    """None when word may be a name suffix, else the reason: one nonempty word, no space or control
+    character inside it."""
+    if not isinstance(word, str) or not word.strip():
+        return "a word cannot be empty"
+    if any(c.isspace() or unicodedata.category(c) == "Cc" for c in word.strip()):
+        return "%r holds a space or control character; one word per line" % word.strip()
+    return None
+
+
+def check_name_suffixes(words):
+    """None when every entry may be a suffix word, else the first reason."""
+    if not isinstance(words, list):
+        return "is not a list"
+    if not all_text(words):
+        return "list entries must be text"
+    return next((reason for reason in map(check_suffix_word, words) if reason), None)
+
+
+def all_text(words):
+    return all(isinstance(word, str) for word in words)
+
+
+def _board(raw):
+    raw = load() if raw is None else raw
+    board = raw.get("board")
+    return board if isinstance(board, dict) else {}
+
+
+def name_suffixes(raw=None):
+    """The words `[board] name_suffixes` cuts from session names: the entries that may be words, else
+    none. An entry that is not a word (a number, a blank) is dropped and the rest still apply; the
+    Settings tab's validator reports the list as invalid so the bad entry is visible there."""
+    words = _board(raw).get("name_suffixes")
+    if not isinstance(words, list):
+        return []
+    return [w.strip() for w in words if check_suffix_word(w) is None]
+
+
+def start_tab(raw=None):
+    """The index of the tab the board opens on: `[board] start_tab`, else Needs you (0)."""
+    value = _board(raw).get("start_tab")
+    if check_start_tab(value) is not None:
+        value = DEFAULT_START_TAB
+    return BOARD_TABS.index(value.strip().casefold())
+
+
+def board_interval(raw=None):
+    """Seconds between refreshes: `[board] interval`, else 5.0."""
+    value = _board(raw).get("interval")
+    return float(DEFAULT_BOARD_INTERVAL_S if check_interval(value) else value)
+
+
+def look_ahead_days(raw=None):
+    """How many days out a dated to-do may be due and still show on the board: `[board] horizon_days`;
+    None, which shows every to-do, when it is unset, "all" or not valid."""
+    value = _board(raw).get("horizon_days")
+    return None if check_look_ahead(value) or isinstance(value, str) else value
+
+
+def tilde(path):
+    """A path as messages show it, with the home folder written ~."""
+    home = os.path.expanduser("~")
+    text = str(path)
+    if home in ("", "/") or not (text == home or text.startswith(home + os.sep)):
+        return text
+    return "~" + text[len(home):]
 
 
 def load(path=None):
@@ -221,6 +346,7 @@ def is_protected(group, protected):
     key = str(group or "").strip().casefold()
     return any(key == str(g).strip().casefold() for g in protected)
 DEFAULT_OWNER_KIND = "owner"
+DEFAULT_MISSING_HOLD_HOURS = 72
 # The other canonical sender kinds; the owner's kind may not take one of these names.
 RESERVED_KINDS = frozenset(("heartbeat", "subagent", "peer-session", "other", "interrupt"))
 KIND_RE = re.compile(r"[a-z][a-z0-9_-]*")
@@ -286,6 +412,7 @@ class IndexerSettings:
                                     # None: same as index_root
     catch_all_index: str = None     # optional index name for unrouted agent runs (protected group)
     routing_sources: tuple = None   # None: provider defaults; else ((provider, (Path, ...)), ...)
+    docs_missing_hold_hours: float = 72.0   # [docs] missing_hold_hours
 
     @property
     def owner_display(self):
@@ -388,6 +515,10 @@ def indexer(raw=None, cfg_dir=None):
     cols = docs.get("column_denylist")
     if cols is not None:
         cols = _strs(docs, "column_denylist", "docs.", ())
+    hold = docs.get("missing_hold_hours", DEFAULT_MISSING_HOLD_HOURS)
+    if isinstance(hold, bool) or not isinstance(hold, (int, float)) or hold != hold \
+            or hold < 0 or hold == float("inf"):
+        raise SettingsError("settings.toml: docs.missing_hold_hours must be a number of hours, 0 or more")
 
     tg = _table(raw, "tagger")
     guidance = _str(tg, "default_guidance", "tagger.")
@@ -429,4 +560,5 @@ def indexer(raw=None, cfg_dir=None):
         projects_dir=projects, build_python=build_py, heartbeat_patterns=beats,
         automated_prefixes=prefixes, protected_groups=protected, group_guess=tuple(guess.items()),
         rule_packs=tuple(packs), column_denylist=cols, default_guidance=guidance,
-        config_root=cfg_root, catch_all_index=catch_all, routing_sources=rsources)
+        config_root=cfg_root, catch_all_index=catch_all, routing_sources=rsources,
+        docs_missing_hold_hours=float(hold))

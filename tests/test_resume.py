@@ -896,7 +896,8 @@ class CommandLine(StandIns):
         s, _ = self.transcript("Self Parker")
         with open(os.path.join(self.paths["sessions"], "%d.json" % os.getpid()), "w") as fh:
             json.dump({"name": "Self Parker", "sessionId": s, "pid": os.getpid()}, fh)
-        with mock.patch.dict(os.environ, {"FLEETWATCH_PS_CMD": "ps -axo pid=,ppid="}):
+        ps = shlex.join([sys.executable, "-c", f"import os; print(os.getppid(), {os.getpid()})"])
+        with mock.patch.dict(os.environ, {"FLEETWATCH_PS_CMD": ps}):
             p = self.paths
             env = dict(os.environ, FLEETWATCH_SESSIONS_DIR=p["sessions"], FLEETWATCH_CONFIG_DIR=self.cfg,
                        FLEETWATCH_PROJECTS_DIR=p["projects"], FLEETWATCH_STATUS_DIR=p["status"])
@@ -1908,8 +1909,39 @@ class StaleLockTests(LockWorld):
         self.assertIn(self.lock_file(s), err.getvalue())
         self.assertIn(str(pid), err.getvalue())
 
+    def test_a_resume_that_claims_the_same_inode_before_takeover_keeps_its_lock(self):
+        s, _ = self.transcript("Claimed Again")
+        other, _ = self.transcript("Switched Sessions", slug="-other")
+        holder = self.holder(s)
+        self.reg("Switched Sessions", other, pid=holder.pid)
+        path = self.lock_file(s)
+        inode = os.stat(path).st_ino
+        ready, release = (os.path.join(self.root, name) for name in ("claimed", "release"))
+        take_over = resume._take_over
+
+        def claim_before_guard(*args):
+            stop(holder)
+            competitor = subprocess.Popen(
+                [sys.executable, "-c", HOLD_SCRIPT, json.dumps(self.paths), s, ready, release],
+                cwd=ROOT, env=dict(os.environ, PYTHONPATH=ROOT),
+            )
+            self.addCleanup(stop, competitor)
+            self.assertTrue(wait_for(ready), "the competing resume did not start")
+            self.assertEqual(os.stat(path).st_ino, inode)
+            with open(path) as fh:
+                self.assertEqual(fh.read(), "%d\n" % competitor.pid)
+            return take_over(*args)
+
+        with mock.patch.object(resume, "_take_over", side_effect=claim_before_guard):
+            code, out, err, _, ex = self.run_go(s)
+        self.assertEqual(code, 3, out + err)
+        self.assertIn("being resumed in another window", out)
+        ex.assert_not_called()
+        self.assertEqual(os.stat(path).st_ino, inode)
+        self.assertFalse(self.free_from_another_process(s))
+
     def test_two_resumes_over_one_stale_lock_start_once(self):
-        for run in range(10):
+        for run in range(20):
             s, _ = self.transcript("Race %d" % run, slug="-race%d" % run)
             self.orphan(s)
             gate, starts, release = (os.path.join(self.root, "%s-%d" % (n, run)) for n in ("gate", "starts", "release"))

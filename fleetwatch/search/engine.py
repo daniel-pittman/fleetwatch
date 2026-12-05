@@ -39,6 +39,7 @@ from .errors import (BuildBusy, ConfigError, EmbedderUnavailable, EmbeddingFaile
 # Bump on incompatible SQLite schema or stored vector format changes, so an index built
 # under an older format is reported as stale instead of failing with a schema or decode error.
 INDEX_VERSION = "3"
+REFRESH_BUILD_ENV = "FLEETWATCH_REFRESH_BUILD"
 
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*$")
 FENCE_RE = re.compile(r"^\s*(```|~~~)")
@@ -835,27 +836,18 @@ def build_lock(db_path, progress=None):
         yield
 
 
-def _pid_alive(pid):
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
 def remove_dead_temp_files(db_path):
     """Delete `<index>.tmp.<pid>` files (and their SQLite sidecars) left by a build that was
-    killed or crashed. Call it under build_lock. A file whose pid is still alive is kept, since
-    that process may have it open. The fixed `<index>.tmp` name of earlier releases is left
-    alone: their builds take no build_lock and may be writing it."""
+    killed or crashed. Call it under build_lock: every build that writes a `.tmp.<pid>` file
+    holds that lock while the file exists, so another process's file found under it belongs to a
+    build that is gone, even when a new process now has its ID. The fixed `<index>.tmp` name of
+    earlier releases is left alone: their builds take no build_lock and may be writing it."""
     prefix = db_path.name + ".tmp."
     for p in db_path.parent.iterdir():
         if not p.name.startswith(prefix):
             continue
         m = TEMP_SUFFIX_RE.fullmatch(p.name[len(prefix):])
-        if m and int(m.group(1)) != os.getpid() and not _pid_alive(int(m.group(1))):
+        if m and int(m.group(1)) != os.getpid():
             p.unlink(missing_ok=True)
 
 
@@ -878,6 +870,7 @@ def build(ix, progress=None):
 def _build_locked(ix, progress):
     cfg = ix.cfg
     t0 = time.time()
+    remove_dead_temp_files(cfg["_index_path"])
     chunks, per_root, skipped = collect_chunks(cfg)
     if not chunks:
         raise EmptyCorpus("No chunks found. Check the roots in search_config.yaml.")
@@ -905,7 +898,6 @@ def _build_locked(ix, progress):
                 "in search_config.yaml, or set similarity.backend: tfidf to build keyword vectors.")
 
     db_path = cfg["_index_path"]
-    remove_dead_temp_files(db_path)
     # One temp file per process, never the fixed `<index>.tmp`: an earlier release's build
     # takes no build_lock and deletes that name before writing it.
     tmp = db_path.with_name("%s.tmp.%d" % (db_path.name, os.getpid()))
@@ -957,6 +949,9 @@ def _build_locked(ix, progress):
         con.execute("INSERT INTO meta VALUES ('deduped', ?)", (str(deduped),))
         con.execute("INSERT INTO meta VALUES ('built', ?)",
                     (time.strftime("%Y-%m-%d %H:%M:%S"),))
+        identity = os.environ.get(REFRESH_BUILD_ENV)
+        if identity:
+            con.execute("INSERT INTO meta VALUES ('refresh_build', ?)", (identity,))
         con.commit()
         con.execute("VACUUM")
         con.close()

@@ -423,14 +423,16 @@ def _named_items(before, selectors, flag):
 
 
 def _named_drops(before, selectors, upcoming_count, pairs):
-    """The stored indexes `--drop` names. A text that matches one upcoming item and legacy
-    reminders of the same text names those this write actually removes, so the suggested
-    `--drop TEXT` works whichever of them the write leaves out."""
-    named = set()
-    for selector in selectors:
-        matches = _selector_matches(before, selector)
+    """The stored indexes `--drop` names. Shared text can authorize removing reminders
+    once any ambiguous upcoming removals are named by their own selectors."""
+    selections = [(selector, _selector_matches(before, selector)) for selector in selectors]
+    explicit = {matches[0] for _, matches in selections if len(matches) == 1}
+    named = explicit.copy()
+    for selector, matches in selections:
+        if len(matches) == 1:
+            continue
         upcoming = [i for i in matches if i < upcoming_count]
-        if len(matches) > 1 and len(upcoming) <= 1 and len(upcoming) < len(matches):
+        if len(upcoming) < len(matches) and (len(upcoming) <= 1 or all(i in pairs or i in explicit for i in upcoming)):
             named.update(i for i in matches if i not in pairs)
         else:
             named |= _named_items(before, [selector], "drop")
