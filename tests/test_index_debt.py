@@ -442,5 +442,97 @@ class MissingDocsFolder(unittest.TestCase):
         self.assertEqual((info["docs_held"], info["docs_removed"]), (0, 2))
 
 
+class ShallowDocsWalk(unittest.TestCase):
+    """The docs pass of a refresh reads no folder below the depth its include globs reach, so a
+    depth-limited entry never enters the vendored trees beneath it."""
+
+    def test_a_depth_limited_entry_never_reads_below_its_globs(self):
+        import tempfile
+        from fleetwatch.memory import doc_corpus
+        from test_never_index import PassScanner, write
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t).resolve()
+            src = root / "src"
+            write(src / "top.md")
+            write(src / "plans" / "plan.md")
+            for i in range(3):
+                write(src / "vendor" / ("pkg%d" % i) / "docs" / "README.md")
+            scanned = []
+            real = os.scandir
+
+            def scandir(path="."):
+                scanned.append(Path(path))
+                return real(path)
+            spec = {"path": str(src), "include": ["*.md", "*/*.md"], "label": "notes"}
+            with mock.patch.object(os, "scandir", scandir):
+                res = doc_corpus.convert_docs([spec], root / "corpus", root / "state" / "m.json",
+                                              PassScanner())
+            self.assertEqual(sorted(res["changed"]), ["notes/plans/plan.md", "notes/top.md"])
+            depths = {len(p.relative_to(src).parts) for p in scanned if p.is_relative_to(src)}
+            self.assertTrue(depths)
+            self.assertLessEqual(max(depths), 1, sorted(str(p) for p in scanned))
+
+
+@docs_fixture
+class DeepOk(unittest.TestCase):
+    """`docs list` counts files below the include globs' depth when asked; a very large count
+    says the depth globs may be deliberate, and an entry with deep_ok stays silent."""
+
+    def vendored(self, n):
+        for i in range(n):
+            d = self.notes / "vendor" / ("pkg%03d" % (i // 50))
+            d.mkdir(parents=True, exist_ok=True)
+            (d / ("f%03d.md" % i)).write_text("# F\n")
+
+    def test_a_very_large_count_says_the_depth_globs_may_be_deliberate(self):
+        from fleetwatch.memory import doc_corpus
+        self.vendored(1200)
+        self.join()
+        self.add_docs("--include", "*.md")
+        code, out, err = self.run_cli("docs", "list")
+        self.assertIn("files in subfolders match '*.md' but no include glob reaches them. Include "
+                      "globs that stop at a depth are often deliberate", out)
+        self.assertIn("--deep-ok", out)
+        with mock.patch.object(doc_corpus, "UNCOVERED_LIMIT", 1100):
+            code, out, err = self.run_cli("docs", "list")
+        self.assertIn("at least 1100 files in subfolders", out)
+
+    def test_deep_ok_silences_the_warning_and_is_listed(self):
+        self.vendored(3)
+        self.join()
+        out = self.add_docs("--include", "*.md")
+        self.assertIn("no include glob reaches", out)
+        before = self.entry_file().read_text()
+        out = self.add_docs("--deep-ok")
+        self.assertIn("widened docs entry notes", out)
+        self.assertIn("deep_ok", out)
+        self.assertNotIn("no include glob reaches", out)
+        self.assertIs(self.entry()["docs"][0]["deep_ok"], True)
+        for line in before.splitlines():
+            self.assertIn(line, self.entry_file().read_text().splitlines())
+        code, out, err = self.run_cli("docs", "list")
+        self.assertIn("    deep_ok: files below the include globs' depth are left out on purpose", out)
+        self.assertNotIn("no include glob reaches", out)
+        code, out, err = self.run_cli("docs", "list", "--json")
+        row = json.loads(out)["entries"][0]
+        self.assertEqual((row["deep_ok"], row["uncovered"]), (True, None))
+        self.assertIn("already has deep_ok", self.add_docs("--deep-ok"))
+
+    def test_deep_ok_false_written_by_hand_is_turned_on_in_place(self):
+        self.join()
+        self.add_docs("--include", "*.md")
+        text = self.entry_file().read_text().replace("    - '*.md'\n", "    - '*.md'\n      deep_ok: false  # for now\n")
+        self.entry_file().write_text(text)
+        self.assertIs(self.entry()["docs"][0]["deep_ok"], False)
+        self.add_docs("--deep-ok")
+        self.assertIs(self.entry()["docs"][0]["deep_ok"], True)
+        self.assertIn("deep_ok: true  # for now", self.entry_file().read_text())
+
+    def test_a_new_entry_can_start_with_deep_ok(self):
+        self.join()
+        self.add_docs("--include", "*.md", "--deep-ok")
+        self.assertIs(self.entry()["docs"][0]["deep_ok"], True)
+
+
 if __name__ == "__main__":
     unittest.main()

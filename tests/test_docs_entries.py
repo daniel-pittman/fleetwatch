@@ -479,21 +479,23 @@ class DocsEntries(unittest.TestCase):
                 self.add_docs("--include", "**/*.md")
                 self.assertEqual([d["label"] for d in self.entry()["docs"]], ["notes"])
 
-    # -- #91: files in subfolders no glob reaches are named, at docs add and at refresh and status
-    def test_refresh_and_status_name_files_in_subfolders_no_glob_reaches(self):
+    # -- #91: files in subfolders no glob reaches are named at docs add and docs list; a
+    # refresh and `index status` never walk below the globs to count them
+    def test_docs_add_and_list_name_files_in_subfolders_no_glob_reaches_and_refresh_does_not(self):
         self.join()
-        self.add_docs("--include", "*.md")
-        self.run_all()
-        warn = ("warning: docs notes: 1 file in subfolders matches '*.md' but no include glob "
-                "reaches it; add --include '**/*.md'")
-        self.assertIn(warn, self.out)
-        reg = indexes.load_registry()
-        with contextlib.redirect_stdout(io.StringIO()) as out:
-            refresh.cmd_status(dict(reg, indexes={NAME: reg["indexes"][NAME]}), full_reg=reg)
-        self.assertIn(warn, out.getvalue())
-        self.add_docs("--include", "**/*.md")
+        out = self.add_docs("--include", "*.md")
+        warn = ("1 file in subfolders matches '*.md' but no include glob reaches it; add "
+                "--include '**/*.md'")
+        self.assertIn("warning: docs notes: " + warn, out)
         self.run_all()
         self.assertNotIn("warning: docs notes", self.out)
+        reg = indexes.load_registry()
+        with contextlib.redirect_stdout(io.StringIO()) as status:
+            refresh.cmd_status(dict(reg, indexes={NAME: reg["indexes"][NAME]}), full_reg=reg)
+        self.assertNotIn("no include glob reaches", status.getvalue())
+        self.assertIn("    warning: " + warn, self.run_cli("docs", "list")[1])
+        self.add_docs("--include", "**/*.md")
+        self.assertNotIn("no include glob reaches", self.run_cli("docs", "list")[1])
 
     def test_files_left_out_on_purpose_are_not_called_uncovered(self):
         (self.notes / "sub" / "drafts").mkdir()
@@ -593,7 +595,8 @@ class DocsEntries(unittest.TestCase):
         self.assertEqual((row["label"], row["path"], row["include"], row["exclude"]),
                          ("notes", str(self.notes), ["*.md"], ["draft*"]))
         self.assertEqual((row["last_run"]["matched"], row["last_run"]["excluded"]), (1, 1))
-        self.assertEqual(row["last_run"]["uncovered"], {"*.md": 1})
+        self.assertEqual(row["uncovered"], {"*.md": 1})       # counted by docs list, not the refresh
+        self.assertFalse(row["last_run"].get("uncovered"))
 
     def test_docs_list_runs_the_trust_guard(self):
         self.join(group="ferpa")

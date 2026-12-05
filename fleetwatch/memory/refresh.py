@@ -1163,8 +1163,10 @@ def missing_text(path, st):
 
 
 def docs_entry_warnings(entry, info):
-    """Warning lines about an index's docs entries from a run's per-entry counts: a docs folder
-    that is missing, and files in subfolders no include glob reaches (doc_corpus.uncovered)."""
+    """Warning lines about an index's docs entries from a run's per-entry counts: an allowed
+    name that waives nothing, and a docs folder that is missing. Files in subfolders no include
+    glob reaches are counted only by `index docs list` and `index docs add` (doc_corpus.uncovered
+    walks the whole folder, which a refresh never does)."""
     out = []
     stats = info.get("doc_entries") or {}
     for d in entry.get("docs") or []:
@@ -1177,8 +1179,6 @@ def docs_entry_warnings(entry, info):
                        "terminal, so the never-index rule still applies to it" % (label, n))
         if st.get("missing"):
             out.append("docs %s: %s" % (label, missing_text(d["path"], st)))
-        elif st.get("uncovered"):
-            out.append("docs %s: %s" % (label, doc_corpus.uncovered_text(st["uncovered"])))
     return out
 
 

@@ -993,11 +993,21 @@ def entry_key(path):
     return hashlib.sha256(os.path.realpath(os.path.expanduser(str(path))).encode("utf-8")).hexdigest()[:16]
 
 
-def uncovered(spec, chosen, private_path_re=None):
+# uncovered() walks the whole docs folder, so only commands a person runs count it (`index docs
+# list`, `index docs add`), never a refresh; it stops at UNCOVERED_LIMIT files. A count of
+# UNCOVERED_LARGE or more is more likely depth globs kept short on purpose (a folder of vendored
+# checkouts) than a mistake, and the warning says so.
+UNCOVERED_LIMIT = 10000
+UNCOVERED_LARGE = 1000
+
+
+def uncovered(spec, chosen, private_path_re=None, limit=None):
     """{include glob's last part: count} of files in the docs folder's subfolders whose name
     matches the last part of one of the entry's include globs, but that no include glob reaches:
     not in `chosen` (every file discover saw for this entry). Files the never-index rule, an
-    exclude glob or SKIP_DIRS leave out are not counted; they are left out on purpose."""
+    exclude glob or SKIP_DIRS leave out are not counted; they are left out on purpose. The walk
+    stops once the counts reach `limit` (default UNCOVERED_LIMIT; 0: no limit)."""
+    limit = UNCOVERED_LIMIT if limit is None else limit
     base = Path(os.path.expanduser(spec["path"]))
     if not base.is_dir():
         return {}
@@ -1022,19 +1032,32 @@ def uncovered(spec, chosen, private_path_re=None):
                                        allow=allow)):
                 continue
             out[last] = out.get(last, 0) + 1
+            if limit and sum(out.values()) >= limit:
+                return out
     return out
 
 
-def uncovered_text(counts):
-    """A warning line's text for uncovered() counts, or "" when there are none."""
-    if not counts:
+def uncovered_text(counts, deep_ok=False, limit=None):
+    """A warning line's text for uncovered() counts, or "" when there are none or the entry's
+    `deep_ok` acknowledges files below its globs' depth. A count of UNCOVERED_LARGE or more says
+    the depth globs may be deliberate; a count that reached `limit` (default UNCOVERED_LIMIT)
+    reads "at least"."""
+    if not counts or deep_ok:
         return ""
+    limit = UNCOVERED_LIMIT if limit is None else limit
     n = sum(counts.values())
     which = (" or ".join("%r (%d)" % kv for kv in counts.items()) if len(counts) > 1
              else "%r" % next(iter(counts)))
+    widen = " ".join("--include '**/%s'" % g for g in counts)
+    if n >= UNCOVERED_LARGE:
+        return ("%s%d files in subfolders match %s but no include glob reaches them. Include globs "
+                "that stop at a depth are often deliberate, to leave out vendored or checked-out "
+                "trees: if so, acknowledge it with `index docs add NAME --docs PATH --deep-ok` and "
+                "this warning stops; if not, add %s"
+                % ("at least " if limit and n >= limit else "", n, which, widen))
     return ("%d file%s in subfolders match%s %s but no include glob reaches %s; add %s"
             % (n, "" if n == 1 else "s", "es" if n == 1 else "", which,
-               "it" if n == 1 else "them", " ".join("--include '**/%s'" % g for g in counts)))
+               "it" if n == 1 else "them", widen))
 
 
 def discover_entry(spec, opts=None, skipped=None, private_path_re=None, never=None,
@@ -1135,9 +1158,10 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
     private_re = getattr(getattr(scanner, "rules", None), "private_path_re", None)
     never, excluded = [], []
     entries_stats = {}
+    # No uncovered() walk here: a refresh reads only as deep as the include globs reach.
     for spec in specs:
         got, stats = discover_entry(spec, ctx.opts, found_skipped, private_re, never, excluded,
-                                    coverage=only is None)
+                                    coverage=False)
         entries_stats[entry_key(spec["path"])] = stats
         for p, label, rel in got:
             files[manifest_key(p)] = (p, label, rel)
