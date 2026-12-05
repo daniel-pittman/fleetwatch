@@ -205,6 +205,57 @@ class PersonaTests(unittest.TestCase):
                 self.assertEqual(2, code)
                 self.assertIn("wrong owner", output)
 
+    def test_state_accepts_a_home_writable_by_the_primary_group(self):
+        home = Path(os.environ["HOME"])
+        home.mkdir()
+        os.chown(home, -1, os.getgid())
+        home.chmod(0o775)
+        with patch.dict(os.environ):
+            del os.environ["XDG_STATE_HOME"]
+            code, output, _ = self.call("check", "daily")
+        self.assertEqual(code, 10, output)
+        self.assertTrue((home / ".local/state/fleetwatch/persona/daily/last-check.json").is_file())
+
+    def test_state_refuses_a_world_writable_ancestor_without_sticky_bit(self):
+        self.state.mkdir()
+        self.state.chmod(0o777)
+        code, output, _ = self.call("check", "daily")
+        self.assertEqual(code, 2, output)
+        self.assertIn("group or world writable", output)
+        self.assertFalse(self.check_record.exists())
+        self.state.chmod(0o1777)
+        code, output, _ = self.call("check", "daily")
+        self.assertEqual(code, 10, output)
+
+    def test_state_refuses_an_ancestor_writable_by_another_group(self):
+        self.state.mkdir()
+        self.state.chmod(0o775)
+        lstat = os.lstat
+
+        def other_group(path, *args, **kwargs):
+            st = lstat(path, *args, **kwargs)
+            if Path(path) == self.state:
+                return SimpleNamespace(st_mode=st.st_mode, st_uid=st.st_uid, st_gid=os.getgid() + 1)
+            return st
+
+        with patch.object(persona.os, "lstat", side_effect=other_group):
+            code, output, _ = self.call("check", "daily")
+        self.assertEqual(code, 2, output)
+        self.assertIn("group or world writable", output)
+        self.assertFalse(self.check_record.exists())
+
+    def test_state_accepts_a_symlinked_ancestor_and_checks_its_target(self):
+        target = self.root / "shared" / "state"
+        target.mkdir(parents=True)
+        self.state.symlink_to(target, target_is_directory=True)
+        code, output, _ = self.call("check", "daily")
+        self.assertEqual(code, 10, output)
+        self.assertTrue(self.check_record.is_file())
+        target.parent.chmod(0o777)
+        code, output, _ = self.call("check", "daily")
+        self.assertEqual(code, 2, output)
+        self.assertIn("group or world writable", output)
+
     def test_board_refuses_state_record_and_baseline_through_an_unsafe_folder(self):
         self.assertEqual(10, self.call("check", "daily")[0])
         self.assertEqual(0, self.call("commit", "daily")[0])

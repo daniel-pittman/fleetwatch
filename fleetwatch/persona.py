@@ -232,6 +232,15 @@ def _state_dir(name):
     return os.path.abspath(os.path.join(settings.state_dir(), "persona", name))
 
 
+def _state_writable_by_others(st, ancestor):
+    mode = st.st_mode
+    if not ancestor:
+        return bool(mode & (stat.S_IWGRP | stat.S_IWOTH))
+    if mode & stat.S_IWOTH:
+        return not mode & stat.S_ISVTX
+    return bool(mode & stat.S_IWGRP) and st.st_gid != os.getgid()
+
+
 def _check_state_entry(path, st, *, directory=False, ancestor=False):
     if stat.S_ISLNK(st.st_mode):
         cause = "symbolic link"
@@ -241,7 +250,7 @@ def _check_state_entry(path, st, *, directory=False, ancestor=False):
         cause = "not a regular file"
     elif st.st_uid != os.geteuid() and not (ancestor and st.st_uid == 0):
         cause = "wrong owner"
-    elif st.st_mode & 0o022 and not (ancestor and st.st_mode & stat.S_ISVTX and st.st_mode & stat.S_IWOTH):
+    elif _state_writable_by_others(st, ancestor):
         cause = "group or world writable"
     else:
         return
@@ -264,7 +273,11 @@ def _state_directory(path, create=False):
                 os.mkdir(folder, 0o700)
             st = os.lstat(folder)
         managed = folder == root or folder.startswith(root + os.sep)
-        _check_state_entry(folder, st, directory=True, ancestor=not managed)
+        if not managed and stat.S_ISLNK(st.st_mode) and st.st_uid in (os.geteuid(), 0):
+            # Check the resolved ancestors too, since the link can lead outside the original tree.
+            check(os.path.realpath(folder, strict=True))
+        else:
+            _check_state_entry(folder, st, directory=True, ancestor=not managed)
 
     check(os.path.abspath(path))
 
