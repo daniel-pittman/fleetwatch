@@ -263,7 +263,10 @@ class ScriptRun(unittest.TestCase):
                               env=env or self.env, capture_output=True, text=True)
 
     def body(self, text):
-        path = os.path.join(self.tmp, "body.md")
+        return self.write_file("body.md", text)
+
+    def write_file(self, name, text):
+        path = os.path.join(self.tmp, name)
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(text)
         return path
@@ -291,6 +294,32 @@ class TextMode(ScriptRun):
         self.assertEqual(proc.returncode, 1)
         self.assertIn("line 3: private term", proc.stdout)
         self.assertNotIn(INVENTED_TERM, (proc.stdout + proc.stderr).lower())
+
+    def test_a_whole_word_matches_case_insensitively_at_word_boundaries(self):
+        terms = self.write_file("terms.txt", f"word: {INVENTED_TERM}\n")
+        env = dict(self.env, FLEETWATCH_LEAK_TERMS=terms)
+        clean = self.run_script("--text", self.body(f"{INVENTED_TERM}song and _{INVENTED_TERM}\n"), env=env)
+        self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
+        hit = self.run_script("--text", self.body(f"first\n({INVENTED_TERM.upper()})\n"), env=env)
+        self.assertEqual(hit.returncode, 1, hit.stdout + hit.stderr)
+        self.assertEqual(hit.stdout, "line 2: private term\n")
+        self.assertEqual(hit.stderr, "")
+
+    def test_a_plain_term_still_matches_inside_a_word(self):
+        terms = self.write_file("terms.txt", f"{INVENTED_TERM}\n")
+        env = dict(self.env, FLEETWATCH_LEAK_TERMS=terms)
+        hit = self.run_script("--text", self.body(f"{INVENTED_TERM.upper()}song\n"), env=env)
+        self.assertEqual(hit.returncode, 1, hit.stdout + hit.stderr)
+        self.assertEqual(hit.stdout, "line 1: private term\n")
+
+    def test_a_private_term_is_redacted_from_other_findings(self):
+        terms = self.write_file("terms.txt", f"{INVENTED_TERM}\n")
+        env = dict(self.env, FLEETWATCH_LEAK_TERMS=terms)
+        address = INVENTED_TERM + "@" + "mail.example.com"
+        hit = self.run_script("--text", self.body(f"{address}\n"), env=env)
+        self.assertEqual(hit.returncode, 1, hit.stdout + hit.stderr)
+        self.assertEqual(hit.stdout, "line 1: email\nline 1: private term\n")
+        self.assertEqual(hit.stderr, "")
 
     def test_stdin_is_read_with_a_dash(self):
         proc = self.run_script("--text", "-", stdin="ok\n%s\n" % PLANTED_HOME)
@@ -322,9 +351,12 @@ class RootOption(ScriptRun):
         with open(os.path.join(self.repo, "a.txt"), "w") as fh:
             fh.write("see %s\n" % PLANTED_HOME)
         for args in (("init", "-q", "-b", "main"), ("add", "-A"), ("commit", "-q", "-m", "first")):
-            subprocess.run(["git", "-C", self.repo] + list(args), check=True, env=self.env)
+            self.git(*args)
         self.sub = os.path.join(self.repo, "deeper")
         os.makedirs(self.sub)
+
+    def git(self, *args):
+        subprocess.run(["git", "-C", self.repo] + list(args), check=True, env=self.env)
 
     def test_the_default_root_is_the_current_folders_repository(self):
         proc = self.run_script(cwd=self.sub)
@@ -342,6 +374,20 @@ class RootOption(ScriptRun):
         hist = self.run_script("--history", "HEAD", cwd=self.sub)
         self.assertEqual(hist.returncode, 1, hist.stdout + hist.stderr)
         self.assertIn("a.txt:1: home path", hist.stdout)
+
+    def test_a_private_term_in_a_path_is_redacted_from_reports(self):
+        terms = self.write_file("terms.txt", f"{INVENTED_TERM}\n")
+        env = dict(self.env, FLEETWATCH_LEAK_TERMS=terms)
+        rel = f"{INVENTED_TERM}.txt"
+        self.write_file(os.path.join("other", rel), "clean\n")
+        self.git("add", "--", rel)
+        self.git("commit", "-qm", "another file")
+        for mode in ((), ("--history", "HEAD")):
+            with self.subTest(mode=mode):
+                hit = self.run_script(*mode, "--root", self.repo, env=env)
+                self.assertEqual(hit.returncode, 1, hit.stdout + hit.stderr)
+                self.assertIn("<redacted>: private term", hit.stdout)
+                self.assertNotIn(INVENTED_TERM, hit.stdout + hit.stderr)
 
     def test_outside_a_repository_it_says_so(self):
         proc = self.run_script(cwd=self.home)

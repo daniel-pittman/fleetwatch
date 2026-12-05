@@ -6,9 +6,10 @@ private-key and token shapes, coupling to one person's setup (a private folder u
 home .claude/, a program fleetwatch runs without declaring it), and an optional private
 term list.
 
-The private list is a text file named by FLEETWATCH_LEAK_TERMS: one term per line,
-matched case-insensitively as a substring, `#` starts a comment. It lives outside
-the repository so personal terms never enter it.
+The private list is a text file named by FLEETWATCH_LEAK_TERMS. Terms match
+case-insensitively as substrings by default. Prefix an entry with `word:` to require
+non-word characters or the start or end of the line around the term. `#` starts a
+comment. Keep this file outside the repository.
 
 When FLEETWATCH_LEAK_TERMS is not set, ~/.config/fleetwatch-leak-terms.txt is used if it
 exists. CI has neither, so it applies the public rules only.
@@ -124,13 +125,30 @@ def allowed(path, category, excerpt):
 
 
 def load_terms(path=None):
-    """Return the private terms from `path` (default: the FLEETWATCH_LEAK_TERMS file), lowercased."""
+    """Load lowercase substrings and whole-word patterns from the private term file."""
     path = path or os.environ.get(ENV_TERMS)
     if not path:
         return []
     with open(os.path.expanduser(path), encoding="utf-8") as fh:
         lines = [ln.split("#", 1)[0].strip() for ln in fh]
-    return [ln.lower() for ln in lines if ln]
+    terms = []
+    for line in lines:
+        if line.startswith("word:"):
+            word = line.removeprefix("word:").strip()
+            if word:
+                terms.append(re.compile(r"(?<!\w)" + re.escape(word) + r"(?!\w)", re.IGNORECASE))
+        elif line:
+            terms.append(line.lower())
+    return terms
+
+
+def matching_terms(text, terms):
+    """Yield each private substring or whole-word pattern that matches `text`."""
+    low = text.lower()
+    for term in terms:
+        matched = term in low if isinstance(term, str) else term.search(text)
+        if matched:
+            yield term
 
 
 def declared_tools(root):
@@ -177,10 +195,7 @@ def scan_text(text, terms=(), path=None, tools=None):
         for label, rx in SECRET_SHAPES.items():
             if rx.search(line):
                 hits.append((label, n, "<redacted>"))
-        low = line.lower()
-        for term in terms:
-            if term in low:
-                hits.append(("private term", n, "<redacted>"))
+        hits += [("private term", n, "<redacted>") for _ in matching_terms(line, terms)]
     return hits
 
 
@@ -300,16 +315,24 @@ def scan_history(root, rev_range, terms=()):
     return found
 
 
-def report(found, show_excerpts=True):
+def report(found, show_excerpts=True, *, terms=()):
     for path, hits in sorted(found.items()):
+        location = "<redacted>" if any(matching_terms(path, terms)) else path
         for cat, n, excerpt in hits:
-            where = "%s:%s" % (path, n) if n else path
-            print("%s: %s%s" % (where, cat, " (%s)" % excerpt if show_excerpts and excerpt != "<redacted>" else ""))
+            where = "%s:%s" % (location, n) if n else location
+            details = report_details(excerpt, terms) if show_excerpts else ""
+            print("%s: %s%s" % (where, cat, details))
 
 
-def report_text(hits):
+def report_details(excerpt, terms):
+    if excerpt == "<redacted>" or any(matching_terms(excerpt, terms)):
+        return ""
+    return " (%s)" % excerpt
+
+
+def report_text(hits, terms=()):
     for cat, n, excerpt in hits:
-        print("line %d: %s%s" % (n, cat, " (%s)" % excerpt if excerpt != "<redacted>" else ""))
+        print("line %d: %s%s" % (n, cat, report_details(excerpt, terms)))
 
 
 def terms_path():
@@ -351,7 +374,7 @@ def main(argv):
             with open(args.text, encoding="utf-8") as fh:
                 text = fh.read()
         hits = scan_text(text, terms)
-        report_text(hits)
+        report_text(hits, terms)
         return 1 if hits else 0
     root = git_toplevel(args.root or os.getcwd())
     if root is None:
@@ -366,7 +389,7 @@ def main(argv):
         found = scan_authors(root, args.authors, terms)
     else:
         found = scan_tree(root, terms)
-    report(found)
+    report(found, terms=terms)
     return 1 if found else 0
 
 

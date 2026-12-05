@@ -79,7 +79,7 @@ only: made-up people, projects and session names, paths under a placeholder user
 (`/Users/alex/...`), and `example.com` addresses. Never paste a real session name,
 transcript text, home directory, email address, cloud-drive path or token.
 
-`tests/test_no_leaks.py` fails the suite when a tracked file holds a home path, an
+`tests/test_leak_check.py` fails the suite when a tracked file holds a home path, an
 email address outside `example.*` or `noreply`, a cloud-drive path fragment, or a
 key or token shape. To add your own names to the check without putting them in the
 repository, write them one per line in a text file outside the repo and point
@@ -98,6 +98,11 @@ ln -sf ../../scripts/pre-push .git/hooks/pre-push
 `~/.config/fleetwatch-leak-terms.txt` when that file exists, in every mode. The list stays
 on your machine: CI never sees it and applies the public rules only. The script scans the
 repository of the current folder, or the one `--root PATH` names.
+
+Write one entry per line. `#` starts a comment. Plain entries match substrings
+case-insensitively. Prefix an entry with `word:` to require non-word characters or the
+start or end of the line around the term. For example, `word: pebble` matches `Pebble`
+and `(pebble)`, while a plain `pebble` entry also matches `pebbles`.
 
 ## What runs on a pull request
 
