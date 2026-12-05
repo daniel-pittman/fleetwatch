@@ -151,6 +151,27 @@ class SettingsTab(unittest.TestCase):
         self.assertIn("Status check, please.", shown)
         self.assertNotIn("  Status check", shown)
 
+    def test_a_key_in_an_inline_table_shows_the_reason_and_edit_and_reset_refuse(self):
+        inline = 'jump = { review_message = "mine" }\n'
+        self.put(inline)
+        reason = "review_message is set inside an inline table; edit settings.toml by hand"
+
+        async def steps(app, pilot):
+            await settle(pilot, lambda: "mine" in self.tab_text(app), "the value")
+            shown = self.tab_text(app)
+            said = []
+            for key, screen in (("enter", fapp.SettingEditScreen), ("r", fapp.ConfirmScreen)):
+                await pilot.press(key)
+                await pilot.pause()
+                said.append((isinstance(app.screen, screen), app.status_text))
+            return shown, said
+        shown, said = self.run_app(steps)
+        self.assertIn(reason, " ".join(shown.split()))
+        for opened, status in said:
+            self.assertFalse(opened)
+            self.assertIn(reason, status)
+        self.assertEqual(self.text(), inline)
+
     def test_an_unparsable_file_is_shown_and_never_written(self):
         broken = "[jump\nreview_message = 1\n"
         self.put(broken)

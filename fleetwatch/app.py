@@ -1927,7 +1927,7 @@ class FleetwatchApp(ReviewGate, App):
         self.query_one("#sort%d" % views.SETTINGS_TAB, Static).update(note)
         lst = self.lists[views.SETTINGS_TAB] if getattr(self, "lists", None) else None
         if lst is not None:
-            lst.set_nodes(views.settings_nodes(raw))
+            lst.set_nodes(views.settings_nodes(raw, settings_edit.inline_options(path)))
 
     def setting_row(self, verb):
         """(option, parsed file) for the highlighted Settings row, else None after saying why."""
@@ -1940,6 +1940,9 @@ class FleetwatchApp(ReviewGate, App):
         if error:
             self.rebuild_settings()
             self.say("%s; fix it by hand, nothing was saved" % error)
+            return None
+        if (opt.section, opt.key) in settings_edit.inline_options():
+            self.say("%s; nothing was changed" % settings_edit.inline_reason(opt.key))
             return None
         return opt, raw
 

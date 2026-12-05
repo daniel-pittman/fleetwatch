@@ -183,6 +183,22 @@ class Refusing(Workspace):
         reason = self.assert_untouched('jump = { review_message = "a" }\n', lambda: self.save("b"))
         self.assertIn("by hand", reason)
 
+    def test_edit_reset_and_save_all_refuse_a_key_in_an_inline_table_with_the_reason(self):
+        reason = "review_message is set inside an inline table; edit settings.toml by hand"
+        for text in ('jump = { review_message = "a" }\n', 'timezone = "UTC"\njump = { review_message = "a", x = 1 }\n',
+                     "jump = {}\n"):
+            with self.subTest(text=text):
+                self.put(text)
+                for action in (lambda: self.save("b"), lambda: se.reset(OPT, self.path)):
+                    self.assertEqual(self.assert_untouched(text, action), reason)
+                self.assertEqual(se.inline_options(self.path), {("jump", "review_message")})
+
+    def test_a_key_on_its_own_line_is_not_held_inline(self):
+        for text in ('[jump]\nreview_message = "a"\n', 'jump.review_message = "a"\n', "[jump]\n", ""):
+            with self.subTest(text=text):
+                self.put(text)
+                self.assertEqual(se.inline_options(self.path), set())
+
     def test_an_edit_that_would_change_another_key_writes_nothing(self):
         self.put('timezone = "UTC"\n[jump]\n')
         broken = lambda text, *a: text.replace('"UTC"', '"Asia/Tokyo"') + 'review_message = "x"\n'  # noqa: E731

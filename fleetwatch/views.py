@@ -956,9 +956,11 @@ def persona_group(rows, now):
     return Node("needs-persona", head, children=kids, start_open=True, section=True)
 
 
-def settings_nodes(raw):
+def settings_nodes(raw, inline=()):
     """One row per editable option: its label, the value settings.toml gives it (or "default"), and what it
-    does; opened, its key and its default. `raw` is the parsed file, or None when it does not parse."""
+    does; opened, its key and its default. `raw` is the parsed file, or None when it does not parse;
+    `inline` holds the (section, key) of options the file sets inside an inline table, which the editor
+    leaves to a hand edit."""
     out = []
     for opt in settings_edit.OPTIONS:
         value, problem = (None, None) if raw is None else settings_edit.current(opt, raw)
@@ -973,6 +975,8 @@ def settings_nodes(raw):
             head.append(clean(value))
             if problem:
                 head.append("  (not used: %s; the default applies)" % problem, style=RED)
+            if (opt.section, opt.key) in inline:
+                head.append("  (%s)" % settings_edit.inline_reason(opt.key), style=RED)
         head.append("\n" + opt.description, style=DIM)
         body = [(Text("key: ", style=DIM), Text(opt.name)), (Text("default: ", style=DIM), Text(clean(opt.default)))]
         out.append(Node(node_key("setting", opt.section, opt.key), head, body=body, setting=(opt.section, opt.key)))

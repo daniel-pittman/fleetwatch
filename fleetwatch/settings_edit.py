@@ -146,10 +146,43 @@ def _parse(text):
         raise SettingsError("settings.toml does not parse: %s" % exc) from None
 
 
+def inline_reason(key):
+    return "%s is set inside an inline table; edit settings.toml by hand" % key
+
+
+def held_inline(text, section, key):
+    """Whether `section.key` lives inside an inline table (`section = { key = ... }`), which this editor
+    does not change: no line of its own holds the key. The text must parse."""
+    stmts = _statements(text)
+    if any(s.kind == "kv" and s.path == (section, key) for s in stmts):
+        return False
+    return (isinstance(_parse(text).get(section), dict)
+            and any(s.kind == "kv" and s.path == (section,) for s in stmts))
+
+
+def inline_options(path=None):
+    """The (section, key) of every option held inside an inline table in settings.toml; empty when the file
+    is missing or unreadable (read() reports that)."""
+    try:
+        with open(_path(path), "rb") as fh:
+            text = _decode(fh.read())
+        _parse(text)
+        return {(o.section, o.key) for o in OPTIONS if held_inline(text, o.section, o.key)}
+    except (OSError, SettingsError, IndexError, ValueError):
+        return set()
+
+
 def edit_text(text, section, key, value):
     """The text with `section.key` set to value (or removed, for REMOVE), else SettingsError. The text
-    must parse, and the result must parse to the same settings with only that key changed."""
+    must parse, and the result must parse to the same settings with only that key changed. A key held
+    inside an inline table is refused for every edit."""
     old = _parse(text)
+    try:
+        inline = held_inline(text, section, key)
+    except (IndexError, ValueError):
+        inline = False      # a form the structure reader does not know: _splice refuses it below
+    if inline:
+        raise SettingsError(inline_reason(key))
     try:
         new = _splice(text, section, key, value)
     except (IndexError, ValueError) as exc:     # a form the structure reader does not know: never guess
