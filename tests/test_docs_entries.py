@@ -131,6 +131,33 @@ class DocsEntries(unittest.TestCase):
                                                        doc_corpus.REMOVED_GONE: 1})
         self.assertEqual(sum(info["doc_removed_reasons"].values()), info["docs_removed"])
 
+    # -- #93: an interrupted build keeps the previous search database
+    @staticmethod
+    def interrupted(_ix):
+        raise SystemExit(143)       # what SIGTERM becomes in a refresh (_sigterm_as_exit)
+
+    def test_an_interrupted_build_after_new_documents_keeps_the_old_database(self):
+        self.join()
+        self.add_docs("--include", "**/*.md")
+        self.run_all()
+        db = refresh.ROOT / NAME / "index" / ("%s.sqlite" % NAME)
+        (self.notes / "new.md").write_text("# New\n\nA note about the quillfeather survey.\n")
+        self.run_all(build=DocsEntries.interrupted)     # the SystemExit ends the run
+        self.assertTrue(db.exists())
+        self.assertTrue(self.search("lanterns"))
+        self.assertTrue((refresh.ROOT / NAME / "state" / "build-pending").exists())
+        self.run_all()
+        self.assertTrue(self.search("quillfeather"))
+
+    def test_an_interrupted_build_after_a_removal_still_drops_the_old_database(self):
+        self.join()
+        self.add_docs("--include", "**/*.md")
+        self.run_all()
+        db = refresh.ROOT / NAME / "index" / ("%s.sqlite" % NAME)
+        (self.notes / "sub" / "deep.md").unlink()
+        self.run_all(build=DocsEntries.interrupted)     # the SystemExit ends the run
+        self.assertFalse(db.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

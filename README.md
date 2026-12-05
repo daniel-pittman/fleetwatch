@@ -811,6 +811,19 @@ it. The run prints one line per reason ("removed 3 docs: its docs folder is miss
 registry entry again when it reaches that index: a docs entry added while the run is under way is
 indexed by that run, and an index removed from the registry since the run started is skipped.
 
+**How long a refresh takes, and an interrupted one.** Document conversion is incremental, but the
+engine build embeds every chunk of the index each time it runs, so the refresh after a large `docs
+add` can take tens of minutes on a large index or a busy machine (each build is stopped after 30
+minutes). Give a refresh you start by hand no short deadline, or skip it: the scheduled indexer
+picks up the new entry on its next run. A build writes the new database beside the old one
+(`NAME.sqlite.tmp.<pid>`) and renames it into place only when it is complete. When a refresh is
+stopped during the build (a timeout, a sleep, SIGTERM or SIGKILL), the previous database stays
+searchable, `index status` says "build pending", and the next refresh builds again; that build also
+deletes a temporary file whose process is gone. The exception is a run that removed or scrubbed
+something (a document, a session, withheld or rescrubbed text): if its build does not finish, the
+old database is deleted so what was removed is never searchable again, and search reports the index
+missing until the next refresh finishes.
+
 Without `--index`, `search` and `index refresh|file` use the calling session's own index, found from
 process ancestry the way `write-status` finds the session. `index add` registers the calling session
 and collects every project folder that holds its transcripts.

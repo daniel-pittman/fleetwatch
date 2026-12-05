@@ -712,10 +712,12 @@ class Index:
             except BaseException:
                 # The old index still holds what this run removed or scrubbed: a session that
                 # left, withheld or rescrubbed records, dropped exchanges, a never-index or
-                # deleted document. A failed rebuild, such as one whose remaining corpus yields
-                # no chunks, must not leave that searchable, so after any corpus change the old
-                # index goes and the next refresh rebuilds it.
-                if (changed or st.get("removed") or withheld or rescrubbed or stale
+                # deleted document. A failed or interrupted rebuild, such as one whose remaining
+                # corpus yields no chunks, must not leave that searchable, so after a removal the
+                # old index goes and the next refresh rebuilds it (the build-pending marker
+                # stays). A run that only added or updated text keeps the old index: it is older
+                # than the corpus, never wider, and the next refresh rebuilds it.
+                if (st.get("removed") or withheld or rescrubbed or stale or docs["removed"]
                         or any(r.get("dropped") for r in records) or docs.get("dropped")):
                     self.index_file.unlink(missing_ok=True)
                 raise
