@@ -325,6 +325,21 @@ class WholeRegistryRuns(unittest.TestCase):
         self.assertIn("2 ok, 1 skipped, 0 failed", out)
         self.assertFalse(json.loads((self.root / "logs" / "refresh_run.json").read_text())["ended"])
 
+    def test_a_later_scheduled_run_does_not_refresh_again_what_an_earlier_helper_did(self):
+        self.marker(["birch", "cedar", "dogwood"])
+        self.last_run("cedar", 0)       # an earlier helping run refreshed these two
+        self.last_run("dogwood", 0)
+        with refresh.run_lock():
+            code, out = self.main()
+        self.assertEqual((code, self.called), (0, ["birch"]))
+        self.called.clear()
+        self.last_run("birch", 0)
+        with refresh.run_lock():
+            code, out = self.main()
+        self.assertEqual((code, self.called), (0, []))
+        self.assertIn("3 indexes left, each refreshed by another run since it started); nothing "
+                      "started", out)
+
     def test_the_long_run_passes_over_an_index_another_run_refreshed_since_it_started(self):
         real = refresh.refreshed_since
 
@@ -612,7 +627,7 @@ class SmallDocsItems(unittest.TestCase):
 
     def test_index_file_on_an_excluded_file_names_the_glob(self):
         from test_docs_entries import NAME
-        (self.notes / "draft-a.md").write_text("# Draft\n\nThe plover draft.\n")
+        (self.notes / "draft-a.md").write_text("# Draft\n\nThe quillfern draft.\n")
         self.join()
         self.add_docs("--include", "**/*.md", "--exclude", "sub", "--exclude", "draft*")
         code, out, err = self.run_cli("file", str(self.notes / "draft-a.md"), "--index", NAME)

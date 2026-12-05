@@ -1725,13 +1725,15 @@ def _run_desc(marker, left):
     return "started %s, %d index%s left" % (started, len(left), "" if len(left) == 1 else "es")
 
 
-def _busy_line(marker, left, helped):
-    """The line a scheduled run prints when it starts nothing."""
+def _busy_line(marker, left, helped=False, covered=False):
+    """The line a scheduled run prints when it starts nothing: `helped` when another helping run
+    holds help_lock, `covered` when every index left was refreshed since the run started."""
     desc = _run_desc(marker, left)
     if desc is None:
         return "a refresh run is already in progress; nothing started"
-    return ("a refresh run is already in progress (%s%s); nothing started"
-            % (desc, ", and another run is already refreshing them" if helped else ""))
+    why = (", and another run is already refreshing them" if helped
+           else ", each refreshed by another run since it started" if covered else "")
+    return "a refresh run is already in progress (%s%s); nothing started" % (desc, why)
 
 
 def _help_running_run(reg, opts, caller=None):
@@ -1743,12 +1745,20 @@ def _help_running_run(reg, opts, caller=None):
     marker = read_run_marker()
     left = [n for n in _marker_left(marker) if n in reg["indexes"]]
     with help_lock() as free:
-        if not left or not free:
-            print(_busy_line(marker, left, helped=bool(left) and not free))
+        # An index an earlier helping run (or a refresh by hand) refreshed since the running run
+        # started is not refreshed again.
+        try:
+            started = float(marker["started"])
+        except (TypeError, KeyError, ValueError):
+            started = None
+        todo = [n for n in left if started is None or not refreshed_since(n, started)]
+        if not todo or not free:
+            print(_busy_line(marker, left, helped=bool(left) and not free,
+                             covered=bool(left) and free))
             sys.exit(0)
         print("a refresh run is already in progress (%s); this run refreshes the indexes it has "
               "not reached, from the end of its queue" % _run_desc(marker, left), flush=True)
-        _run_all(reg, list(reversed(left)), opts, caller=caller, helping=True)
+        _run_all(reg, list(reversed(todo)), opts, caller=caller, helping=True)
 
 
 def protected_groups_now():

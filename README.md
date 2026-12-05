@@ -885,8 +885,9 @@ index, unless that process is gone (a refresh killed with SIGKILL), in which cas
 at once; a lock with no process recorded is taken once it is 60 minutes old. `index refresh --all`,
 what the schedule runs, refreshes the index whose last refresh is oldest first. When a scheduled run
 finds an earlier `--all` run still going, it refreshes the indexes that run has not reached yet,
-from the end of its queue, and each run passes over an index the other has reached; at most one
-such helping run goes at a time. Otherwise it starts nothing and says when the running run started
+from the end of its queue; each run passes over an index the other has reached, and over one
+refreshed since the long run started (by an earlier helping run, say). At most one helping run goes
+at a time. Otherwise it starts nothing and says when the running run started
 and how many indexes it has left.
 
 Without `--index`, `search` and `index refresh|file` use the calling session's own index, found from
