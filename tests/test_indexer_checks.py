@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
@@ -35,10 +36,24 @@ class IndexerChecks(unittest.TestCase):
     def test_doc_formats(self):
         self.run_check("doc_formats")
 
+    def test_doc_formats_uses_the_standin_by_default(self):
+        with tempfile.TemporaryDirectory() as bindir:
+            installed = Path(bindir, "soffice")
+            installed.write_text("#!/bin/sh\nexit 99\n")
+            installed.chmod(0o755)
+            p = self._run_doc_formats(bindir, FLEETWATCH_TEST_REAL_SOFFICE="",
+                                      FLEETWATCH_DOC_TOOLS_ABSENT="pandoc tesseract",
+                                      FLEETWATCH_REQUIRE_DOC_TOOLS="1")
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            self.assertIn("ok    sheet.ods: sheets and rows", p.stdout)
+            self.assertIn("ok    deck.odp: slide headings, body, notes", p.stdout)
+            self.assertIn("ok    formulas converted with computed values after recalculation", p.stdout)
+
     def test_doc_formats_skips_per_missing_program_unless_required(self):
         script = os.path.join(HERE, "indexer_checks", "doc_formats.py")
         with tempfile.TemporaryDirectory() as empty:
             env = dict(os.environ, PATH=empty, FLEETWATCH_NO_MIGRATE="1",
+                       FLEETWATCH_TEST_REAL_SOFFICE="1",
                        PYTHONPATH=REPO + os.pathsep + os.environ.get("PYTHONPATH", ""))
             env.pop("FLEETWATCH_REQUIRE_DOC_TOOLS", None)
             p = subprocess.run([sys.executable, script], capture_output=True, text=True, env=env, cwd=REPO)
@@ -52,6 +67,7 @@ class IndexerChecks(unittest.TestCase):
     def _run_doc_formats(self, path_dir, **extra):
         script = os.path.join(HERE, "indexer_checks", "doc_formats.py")
         env = dict(os.environ, PATH=path_dir, FLEETWATCH_NO_MIGRATE="1",
+                   FLEETWATCH_TEST_REAL_SOFFICE="1",
                    PYTHONPATH=REPO + os.pathsep + os.environ.get("PYTHONPATH", ""))
         env.pop("FLEETWATCH_REQUIRE_DOC_TOOLS", None)
         env.pop("FLEETWATCH_DOC_TOOLS_ABSENT", None)
