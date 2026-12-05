@@ -9,6 +9,8 @@
     add [--session NAME] --group G [--docs PATH ... --include GLOB ... --exclude GLOB ...]
     docs add NAME --docs PATH [--include GLOB ...] [--exclude GLOB ...] [--label L]
              [--allow-name FOLDER ...]   add a docs folder to your index, or widen one it lists
+    docs list [NAME] [--json]          each docs entry's folder, globs and last counts
+    docs remove NAME (--label L | --path DIR)   remove a docs entry from your index
     add --source codex|antigravity --group G [--path DIR] [--name INDEX]
     migrate NAME --from OLD_ROOT [--force]
     verify NAME [--baseline FILE] [--compare-old OLD_ROOT]
@@ -23,6 +25,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import sys
 import time
 from pathlib import Path
@@ -34,7 +37,13 @@ from .indexes import IndexesError, tilde
 
 USAGE = __doc__
 
-LABEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._ -]*")
+LABEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._ ()-]*")
+LABEL_BAD_RE = re.compile(r"[^A-Za-z0-9._ ()-]+")
+
+
+def clean_label(text):
+    """A label LABEL_RE accepts, made from `text` (a folder name or a refused label)."""
+    return re.sub(r"\.{2,}", ".", LABEL_BAD_RE.sub("-", str(text))).lstrip("._ ()-").rstrip() or "docs"
 
 TAGS_TEMPLATE = """\
 # Taxonomy for the tagger: what a session is about, and which areas and kinds an exchange has.
@@ -401,13 +410,16 @@ def _docs_entries(paths, include, labels, single_label="docs", exclude=None, all
         elif single_label and len(paths) == 1:
             label = single_label
         else:
-            label = re.sub(r"[^A-Za-z0-9._ -]+", "-", Path(folder).name).lstrip("._ -") or "docs"
+            label = clean_label(Path(folder).name)
         if not LABEL_RE.fullmatch(label) or ".." in label:
-            raise IndexesError("docs label %r is not allowed: a label becomes a folder name in the "
-                               "corpus, so use letters, digits, '.', '_', '-' and spaces, starting "
-                               "with a letter or digit, with no '..' or separator%s"
-                               % (label, "" if given else "; the folder's name gave this one, "
-                                  "so pass --label to name it"))
+            why = ("docs label %r is not allowed: a label becomes a folder name in the corpus, so "
+                   "use letters, digits, '.', '_', '-', parentheses and spaces, starting with a "
+                   "letter or digit, with no '..' or separator; %stry --label %s"
+                   % (label, "" if given else "the folder's name gave this one, so ",
+                      shlex.quote(clean_label(label))))
+            # Output filtered for the "N of M files match" line must still show the refusal.
+            print("docs %s: nothing was changed: %s" % (label, why))
+            raise IndexesError(why)
         d = {"label": label, "path": tilde(folder), "include": list(include)}
         if exclude:
             d["exclude"] = list(exclude)
@@ -427,13 +439,14 @@ def _docs_label(d):
 
 
 def _docs_report_lines(entries):
-    """The glob warning and match count lines for docs entries."""
+    """The match count line for each docs entry, and a warning when files in its subfolders
+    match an include glob's file part but no include glob reaches them."""
+    from .memory import doc_corpus
     lines = []
     for d in entries:
-        warn = indexes.include_warning(os.path.expanduser(d["path"]), d.get("include") or ["**/*.md"])
-        if warn:
-            lines.append(warn)
-        matched, total, excluded = indexes.match_counts(d)
+        matched, total, excluded, uncovered = indexes.match_counts(d)
+        if uncovered:
+            lines.append("warning: docs %s: %s" % (_docs_label(d), doc_corpus.uncovered_text(uncovered)))
         lines.append("docs %s: %d of %d files match%s" % (_docs_label(d), matched, total,
                                                           " (%d excluded)" % excluded if excluded else ""))
     return lines
@@ -587,6 +600,29 @@ def _item_text(text, name, pos, key, values, have=None):
     return None if out is None else "".join(out)
 
 
+def _remove_text(text, name, pos):
+    """`text` without docs entry number `pos` of index `name`, by deleting its lines only (the
+    `docs:` key goes too when it was the last entry). Returns None when the docs list is not a
+    block list whose entries each start on their own `- ` line."""
+    entry = _entry_node(text, name)
+    found = next(((k, v) for k, v in entry.value if k.value == "docs"), None)
+    if found is None:
+        return None
+    key, seq = found
+    if (not isinstance(seq, yaml.SequenceNode) or seq.flow_style or pos >= len(seq.value)
+            or not isinstance(seq.value[pos], yaml.MappingNode) or seq.value[pos].flow_style):
+        return None
+    lines = _lines(text)
+    item = seq.value[pos]
+    if not lines[item.start_mark.line][:item.start_mark.column].strip().startswith("-"):
+        return None
+    if len(seq.value) == 1:
+        start, end = key.start_mark.line, _last_line(seq)
+    else:
+        start, end = item.start_mark.line, _last_line(item)
+    return "".join(lines[:start] + lines[end + 1:])
+
+
 def _lock(folder):
     """An exclusive lock on folder/.docs-add.lock, opened without following a link and never
     truncated, so a lock file linked to another file cannot change that file."""
@@ -636,8 +672,9 @@ def _append_docs(name, docs, include_given=True):
     temp file, keeping the file's previous text as a backup. The file must hold only that entry;
     the new entries are inserted as lines, so every comment stays where it was. A folder the
     index already lists gets the new include and exclude globs and allowed names appended to its
-    entry, and a value already there refuses the whole change; so does a new entry whose label
-    matches one already there (labels compared without case). With `include_given` false (no
+    entry; a value already there is reported and left as it is, and when nothing is new the file
+    is not written. A new entry whose label matches one already there (labels compared without
+    case) refuses the whole change. With `include_given` false (no
     --include), a listed folder keeps its include globs. Returns the file, the summary lines,
     and the report lines (all formatted before the write)."""
     import copy
@@ -653,7 +690,7 @@ def _append_docs(name, docs, include_given=True):
                                % (name, entry_file.name))
         real = [os.path.realpath(os.path.expanduser(str(d.get("path")))) for d in have]
         labels = {_docs_label(d).casefold() for d in have}
-        widen, fresh, widened_labels = {}, [], {}
+        widen, fresh, widened_labels, already = {}, [], {}, []
         for d in docs:
             where = os.path.realpath(os.path.expanduser(d["path"]))
             if where in real:
@@ -662,11 +699,14 @@ def _append_docs(name, docs, include_given=True):
                     if key == "include" and not include_given:
                         continue
                     _now, new, dup = _widen_values(have[pos], d, key)
-                    if dup:
-                        raise IndexesError("index %s already has the %s %r for %s; nothing was "
-                                           "changed" % (name, what, dup[0], d["path"]))
+                    already += ["index %s already has the %s %r for %s"
+                                % (name, what, v.get("name") if isinstance(v, dict) else v, d["path"])
+                                for v in dup]
                     if new:
                         widen.setdefault(pos, {}).setdefault(key, []).extend(new)
+                if pos not in widen and not any(d["path"] in line for line in already):
+                    already.append("index %s already lists %s as docs entry %s"
+                                   % (name, d["path"], _docs_label(have[pos])))
                 widened_labels[id(d)] = (_docs_label(have[pos]), pos)
                 continue
             if d["label"].casefold() in labels:
@@ -674,6 +714,9 @@ def _append_docs(name, docs, include_given=True):
                                    "to name this one differently. Nothing was changed"
                                    % (name, d["label"]))
             fresh.append(d)
+        if not widen and not fresh:
+            report = _docs_report_lines([have[p] for _l, p in widened_labels.values()])
+            return entry_file, already + ["nothing was changed"], report
         want = copy.deepcopy(part)
         grown = copy.deepcopy(have)
         new = text
@@ -705,11 +748,13 @@ def _append_docs(name, docs, include_given=True):
         report = _docs_report_lines(specs)
         bak = _backup(entry_file, text)
         config.atomic_write(str(entry_file), new)
-    return entry_file, summary + ["backup of the previous entry: %s" % tilde(bak)], report
+    return entry_file, already + summary + ["backup of the previous entry: %s" % tilde(bak)], report
 
 
 DOCS_USAGE = ("usage: fleetwatch index docs add NAME --docs PATH [--include GLOB ...] "
-              "[--exclude GLOB ...] [--label L] [--allow-name FOLDER ...]")
+              "[--exclude GLOB ...] [--label L] [--allow-name FOLDER ...]\n"
+              "       fleetwatch index docs list [NAME] [--json]\n"
+              "       fleetwatch index docs remove NAME (--label L | --path DIR)")
 
 
 def _changeable(reg, name, action):
@@ -737,6 +782,145 @@ def _changeable(reg, name, action):
     return entry
 
 
+def _find_docs(have, label=None, path=None):
+    """Position of the docs entry with this label (compared without case) or folder (compared
+    by real path) in the docs list `have`; IndexesError when none or several match."""
+    if label is not None:
+        hits = [i for i, d in enumerate(have) if _docs_label(d).casefold() == label.casefold()]
+        what = "labeled %r" % label
+    else:
+        where = os.path.realpath(os.path.expanduser(path))
+        hits = [i for i, d in enumerate(have)
+                if os.path.realpath(os.path.expanduser(str(d.get("path")))) == where]
+        what = "for the folder %s" % tilde(where)
+    if len(hits) != 1:
+        raise IndexesError("%s docs entr%s %s; nothing was changed (see `fleetwatch index docs "
+                           "list`)" % ("no" if not hits else "%d" % len(hits),
+                                       "y" if len(hits) < 2 else "ies", what))
+    return hits[0]
+
+
+def _remove_docs(name, label=None, path=None):
+    """Remove one docs entry of index `name` from its registry.d file, under the docs lock and
+    through a temp file, keeping the previous text as a backup. Returns (file, removed entry,
+    backup path)."""
+    import copy
+    from . import config
+    entry_file = _entry_file(name)
+    with _lock(entry_file.parent):
+        text = entry_file.read_text()
+        part = _lone_entry(text, name, entry_file.name)
+        have = part["indexes"][name].get("docs") or []
+        if not isinstance(have, list) or not all(isinstance(d, dict) for d in have):
+            raise IndexesError("the docs list of %s in %s is not a list of entries; edit it by hand"
+                               % (name, entry_file.name))
+        pos = _find_docs(have, label, path)
+        want = copy.deepcopy(part)
+        rest = [d for i, d in enumerate(have) if i != pos]
+        if rest:
+            want["indexes"][name]["docs"] = rest
+        else:
+            del want["indexes"][name]["docs"]
+        new = _remove_text(text, name, pos)
+        if new is None or yaml.safe_load(new) != want:
+            raise IndexesError("the entry for %s in %s is not in a layout this command can change "
+                               "line by line, so nothing was changed; edit its docs list by hand"
+                               % (name, entry_file.name))
+        bak = _backup(entry_file, text)
+        config.atomic_write(str(entry_file), new)
+    return entry_file, have[pos], bak
+
+
+def cmd_docs_remove(reg, args):
+    """`index docs remove NAME (--label L | --path DIR)`: remove a docs entry from an index the
+    caller owns, with the refusals and ownership rule `docs add` applies."""
+    _require_direct_caller("docs remove")
+    ap = argparse.ArgumentParser(prog="fleetwatch index docs remove")
+    ap.add_argument("name")
+    which = ap.add_mutually_exclusive_group(required=True)
+    which.add_argument("--label", help="the label of the docs entry to remove")
+    which.add_argument("--path", help="the folder of the docs entry to remove")
+    a = ap.parse_args(args)
+    _changeable(reg, a.name, "remove docs from")
+    entry_file, gone, bak = _remove_docs(a.name, a.label, a.path)
+    print("removed docs entry %s (%s) from index %s" % (_docs_label(gone), gone.get("path"), a.name))
+    print("registry entry: %s" % tilde(entry_file))
+    print("backup of the previous entry: %s" % tilde(bak))
+    print("its documents leave the index at the next refresh, counted under \"%s\""
+          % _removed_entry_reason())
+    print("next: fleetwatch index refresh %s" % a.name)
+    return 0
+
+
+def _removed_entry_reason():
+    from .memory import doc_corpus
+    return doc_corpus.REMOVED_ENTRY
+
+
+def _last_run(name):
+    try:
+        return json.loads((indexes.refresh().ROOT / name / "state" / "last_run.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def cmd_docs_list(reg, args):
+    """`index docs list [NAME] [--json]`: each docs entry's label, folder, globs, allowed names
+    and the counts its last refresh recorded. A named index is read under the trust guard; with
+    no NAME, the calling session's own index."""
+    from .memory import doc_corpus
+    ap = argparse.ArgumentParser(prog="fleetwatch index docs list")
+    ap.add_argument("name", nargs="?")
+    ap.add_argument("--json", action="store_true")
+    a = ap.parse_args(args)
+    name = _own_or(a.name, reg)
+    if name not in reg["indexes"]:
+        raise IndexesError("no index %r in the registry (see `fleetwatch index list`)" % name)
+    entry = reg["indexes"][name]
+    run = _last_run(name)
+    stats = run.get("doc_entries") or {}
+    rows = []
+    for d in entry.get("docs") or []:
+        if not isinstance(d, dict):
+            continue
+        st = stats.get(doc_corpus.entry_key(d.get("path", ""))) if d.get("path") else None
+        rows.append({"label": _docs_label(d), "path": d.get("path"),
+                     "include": list(d.get("include") or ["**/*.md"]),
+                     "exclude": list(d.get("exclude") or []),
+                     "allow_names": [dict(x) for x in d.get("allow_names") or [] if isinstance(x, dict)],
+                     "last_run": None if st is None else dict(st, finished=run.get("finished"))})
+    defaults = sorted(doc_corpus.SKIP_DIRS) + ["dot-folders"]
+    if a.json:
+        print(json.dumps({"index": name, "default_excludes": defaults, "entries": rows}, indent=1))
+        return 0
+    if not rows:
+        print("index %s has no docs entries" % name)
+        return 0
+    print("docs entries of index %s (every entry also leaves out %s)" % (name, ", ".join(defaults)))
+    for row in rows:
+        print("%s  %s" % (row["label"], row["path"]))
+        print("    include: %s" % " ".join(shlex.quote(g) for g in row["include"]))
+        if row["exclude"]:
+            print("    exclude: %s" % " ".join(shlex.quote(g) for g in row["exclude"]))
+        for x in row["allow_names"]:
+            print("    allowed name: %s (approved by %s%s)" % (
+                x.get("name"), x.get("approved_by") or "nobody recorded, so it waives nothing",
+                ", %s" % x["approved"] if x.get("approved") else ""))
+        st = row["last_run"]
+        if st is None:
+            print("    last refresh: no counts yet (refresh the index to count its files)")
+            continue
+        print("    last refresh (%s): %d matched%s%s" % (
+            st.get("finished") or "?", st.get("matched", 0),
+            ", %d excluded" % st["excluded"] if st.get("excluded") else "",
+            ", %d skipped by the never-index rule" % st["never_index"] if st.get("never_index") else ""))
+        if st.get("missing"):
+            print("    warning: the folder is missing")
+        elif st.get("uncovered"):
+            print("    warning: %s" % doc_corpus.uncovered_text(st["uncovered"]))
+    return 0
+
+
 def _approver():
     """Who approves an owner-only change, as recorded beside it."""
     caller = indexes.classify_caller()
@@ -746,9 +930,14 @@ def _approver():
 
 
 def cmd_docs(reg, args):
-    """`index docs add NAME --docs PATH`: a docs entry for an index the caller owns. Applies the
-    refusals `index add` applies (direct caller, the trust guard, the never-index folders, a
-    protected group's scanner rules) and the ownership rule `forget` applies."""
+    """`index docs add | list | remove`. `add NAME --docs PATH`: a docs entry for an index the
+    caller owns. Applies the refusals `index add` applies (direct caller, the trust guard, the
+    never-index folders, a protected group's scanner rules) and the ownership rule `forget`
+    applies."""
+    if args and args[0] == "list":
+        return cmd_docs_list(reg, args[1:])
+    if args and args[0] == "remove":
+        return cmd_docs_remove(reg, args[1:])
     if not args or args[0] != "add":
         return _fail(DOCS_USAGE)
     _require_direct_caller("docs add")
@@ -792,9 +981,7 @@ def cmd_docs(reg, args):
     for d in docs:
         if not os.path.isdir(os.path.expanduser(d["path"])):
             raise IndexesError("the docs folder %s does not exist" % d["path"])
-    # Naming a listed folder with nothing else asks for its default glob, as it always has.
-    entry_file, summary, report = _append_docs(
-        name, docs, include_given=bool(a.include or not (a.exclude or a.allow_name)))
+    entry_file, summary, report = _append_docs(name, docs, include_given=bool(a.include))
     for line in summary:
         print(line)
     print("registry entry: %s" % tilde(entry_file))

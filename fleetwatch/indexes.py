@@ -499,33 +499,9 @@ def docs_path_problem(path, include=(), allow=()):
     return None
 
 
-def subfolders(folder):
-    """Folders directly under `folder` that a docs glob can reach (no dot-folders, no
-    SKIP_DIRS)."""
-    from .memory import doc_corpus
-    try:
-        return sorted(p.name for p in Path(folder).iterdir()
-                      if p.is_dir() and not p.name.startswith(".") and p.name not in doc_corpus.SKIP_DIRS)
-    except OSError:
-        return []
-
-
-def include_warning(folder, include):
-    """A warning when no include glob contains `**/` and the folder has subfolders, else None."""
-    if any("**/" in g for g in include):
-        return None
-    subs = subfolders(folder)
-    if not subs:
-        return None
-    return ("warning: no --include glob contains '**/' and %s has %d subfolder%s (%s), so the "
-            "documents inside them are not indexed. Add --include '**/*.md' (or the extension "
-            "you need)." % (tilde(folder), len(subs), "" if len(subs) == 1 else "s",
-                            ", ".join(subs[:3]) + (", ..." if len(subs) > 3 else "")))
-
-
 def match_counts(spec):
     """(documents the docs entry selects, supported files in its folder, files its exclude
-    globs leave out) for one docs spec."""
+    globs leave out, doc_corpus.uncovered() counts) for one docs spec."""
     from .memory import doc_corpus
     base = Path(os.path.expanduser(spec["path"]))
     exts = doc_corpus.supported_exts(doc_corpus.DEFAULT_OPTS)
@@ -539,6 +515,5 @@ def match_counts(spec):
         rx = RuleSet(refresh().SETTINGS.rule_packs).private_path_re
     except Exception:
         rx = None
-    excluded = []
-    matched = sum(1 for _ in doc_corpus.discover(spec, private_path_re=rx, excluded=excluded))
-    return matched, total, len(excluded)
+    _got, st = doc_corpus.discover_entry(spec, private_path_re=rx)
+    return st["matched"], total, st["excluded"], st["uncovered"]

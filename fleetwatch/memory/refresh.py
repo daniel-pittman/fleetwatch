@@ -748,6 +748,7 @@ class Index:
             docs_changed=len(docs["changed"]), docs_removed=len(docs["removed"]),
             docs_unchanged=docs["unchanged"], doc_errors=docs["errors"],
             doc_removed_reasons=docs.get("removed_reasons", {}),
+            doc_entries=docs.get("entries", {}),
             doc_converted_by_type=docs["by_type"],
             doc_skipped=[list(x) for x in docs["skipped"]],
             doc_never_index=docs.get("never_index", 0),
@@ -942,6 +943,23 @@ def print_docs_detail(name, info):
         print("[%s] removed %d doc%s: %s" % (name, n, "" if n == 1 else "s", why))
 
 
+def docs_entry_warnings(entry, info):
+    """Warning lines about an index's docs entries from a run's per-entry counts: a docs folder
+    that is missing, and files in subfolders no include glob reaches (doc_corpus.uncovered)."""
+    out = []
+    stats = info.get("doc_entries") or {}
+    for d in entry.get("docs") or []:
+        if not isinstance(d, dict) or not d.get("path"):
+            continue
+        st = stats.get(doc_corpus.entry_key(d["path"])) or {}
+        label = d.get("label") or Path(os.path.expanduser(str(d["path"]))).name
+        if st.get("missing"):
+            out.append("docs %s: the folder %s is missing" % (label, d["path"]))
+        elif st.get("uncovered"):
+            out.append("docs %s: %s" % (label, doc_corpus.uncovered_text(st["uncovered"])))
+    return out
+
+
 def run_one(reg, name, opts, plan=None):
     if plan is None:
         plan = getattr(opts, "routing_plan", None)
@@ -984,6 +1002,8 @@ def run_one(reg, name, opts, plan=None):
         print("[%s] sessions without a transcript: %d held from stored records, %d removed "
               "from the index" % (name, info.get("sessions_held", 0), info.get("sessions_removed", 0)))
     print_docs_detail(name, info)
+    for line in docs_entry_warnings(reg["indexes"][name], info):
+        print("[%s] warning: %s" % (name, line))
     print("[%s] tags: %d attempted, %d tagged, %d failed, %d deferred (%d cached)"
           % (name, t["attempted"], t["tagged"], t["failed"], t["deferred"], info["tags_cached"]))
     if t.get("usage"):
@@ -1090,6 +1110,8 @@ def cmd_status(reg, full_reg=None):
               % (j["finished"], age, j["wall_s"], "ran %ss" % j["build_s"] if j["built"] else "skipped"))
         print("   %d exchanges (%d new last run), docs: %d changed / %d removed / %d unchanged"
               % (j["exchanges"], j["new_exchanges"], j["docs_changed"], j["docs_removed"], j["docs_unchanged"]))
+        for line in docs_entry_warnings(e, j):
+            print("   warning: " + line)
         if isinstance(j.get("exchanges_by_provider"), dict):
             print("   exchanges by provider: " + format_counts(j["exchanges_by_provider"]))
         ar = j.get("agent_runs") if isinstance(j.get("agent_runs"), dict) else (

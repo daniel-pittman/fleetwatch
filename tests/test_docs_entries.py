@@ -25,6 +25,7 @@ NAME = "fleet-dev-session"
 
 class DocsEntries(unittest.TestCase):
     setUp = base.AddDocs.setUp
+    join_peer_group = base.AddDocs.join_peer_group
     run_cli = base.AddDocs.run_cli
     entry_file = base.AddDocs.entry_file
     entry = base.AddDocs.entry
@@ -284,6 +285,165 @@ class DocsEntries(unittest.TestCase):
         self.assertEqual(bak.read_text(), before)
         self.assertIn("backup of the previous entry: %s" % bak, out)
         self.assertEqual(len(indexes.load_registry()["indexes"][NAME]["docs"]), 1)
+
+    # -- #91: an entry written as `docs: []` can be extended
+    def test_docs_add_extends_an_empty_inline_docs_list_and_keeps_comments(self):
+        self.join()
+        text = self.entry_file().read_text()
+        e = self.entry()
+        lines = ["# migrated entry", "indexes:", "  %s:" % NAME, "    group: %s" % e["group"],
+                 "    owner_session: Fleet Dev", "    owner_session_id: %s" % base.SID,
+                 "    transcripts:"]
+        lines += ["      " + ln for ln in yaml.safe_dump(e["transcripts"], sort_keys=False).splitlines()]
+        lines += ["    docs: []   # none yet", "    privacy:",
+                  "      allowlist: %s/scan_allowlist.yaml" % NAME, "    tags: %s/tags.yaml" % NAME, ""]
+        old = "\n".join(lines)
+        self.entry_file().write_text(old)
+        self.assertNotEqual(text, old)
+        self.add_docs("--include", "**/*.md")
+        new = self.entry_file().read_text()
+        self.assertIn("    docs:  # none yet\n", new)
+        for line in old.splitlines():
+            if "docs: []" not in line:
+                self.assertIn(line, new.splitlines())
+        self.assertEqual(self.entry()["docs"], [{"label": "notes", "path": str(self.notes),
+                                                 "include": ["**/*.md"]}])
+
+    # -- #91: files in subfolders no glob reaches are named, at docs add and at refresh and status
+    def test_refresh_and_status_name_files_in_subfolders_no_glob_reaches(self):
+        self.join()
+        self.add_docs("--include", "*.md")
+        self.run_all()
+        warn = ("warning: docs notes: 1 file in subfolders matches '*.md' but no include glob "
+                "reaches it; add --include '**/*.md'")
+        self.assertIn(warn, self.out)
+        reg = indexes.load_registry()
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            refresh.cmd_status(dict(reg, indexes={NAME: reg["indexes"][NAME]}), full_reg=reg)
+        self.assertIn(warn, out.getvalue())
+        self.add_docs("--include", "**/*.md")
+        self.run_all()
+        self.assertNotIn("warning: docs notes", self.out)
+
+    def test_files_left_out_on_purpose_are_not_called_uncovered(self):
+        (self.notes / "sub" / "drafts").mkdir()
+        (self.notes / "sub" / "drafts" / "d.md").write_text("# D\n")
+        (self.notes / "grades").mkdir()
+        (self.notes / "grades" / "g.md").write_text("# G\n")
+        (self.notes / "node_modules").mkdir()
+        (self.notes / "node_modules" / "README.md").write_text("# R\n")
+        spec = {"path": str(self.notes), "include": ["*.md", "sub/*.md"], "exclude": ["**/drafts"]}
+        _got, st = doc_corpus.discover_entry(spec)
+        self.assertEqual(st["uncovered"], {})
+        spec["include"] = ["*.md"]
+        self.assertEqual(doc_corpus.discover_entry(spec)[1]["uncovered"], {"*.md": 1})
+
+    # -- #91: default excludes for vendored code
+    def test_vendored_folders_are_never_entered(self):
+        for folder in ("site-packages", ".venv", "venv", "node_modules", ".git"):
+            (self.notes / "lib" / folder).mkdir(parents=True, exist_ok=True)
+            (self.notes / "lib" / folder / "README.md").write_text("# Vendored\n")
+        spec = {"path": str(self.notes), "include": ["**/*.md"], "label": "notes"}
+        self.assertEqual(sorted(str(rel) for _p, _l, rel in doc_corpus.discover(spec)),
+                         ["sub/deep.md", "top.md"])
+
+    # -- #91: index docs remove
+    def test_docs_remove_by_label_or_path_and_its_documents_leave_with_the_reason(self):
+        self.join()
+        self.add_docs("--include", "**/*.md")
+        self.add_docs(folder=self.emails, label="mail")
+        self.assertEqual(self.run_all()["docs_changed"], 3)
+        before = self.entry_file().read_text()
+        code, out, err = self.run_cli("docs", "remove", NAME, "--label", "MAIL")
+        self.assertEqual(code, 0, err)
+        self.assertIn("removed docs entry mail (%s) from index %s" % (self.emails, NAME), out)
+        bak = self.entry_file().with_name(self.entry_file().name + ".bak")
+        self.assertEqual(bak.read_text(), before)
+        self.assertEqual([d["label"] for d in self.entry()["docs"]], ["notes"])
+        info = self.run_all()
+        self.assertEqual(info["doc_removed_reasons"], {doc_corpus.REMOVED_ENTRY: 1})
+        code, out, err = self.run_cli("docs", "remove", NAME, "--path", str(self.notes))
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("docs", self.entry())
+        self.assertEqual(self.run_all()["doc_removed_reasons"], {doc_corpus.REMOVED_ENTRY: 2})
+        self.assertFalse(self.search("lanterns"))
+
+    def test_docs_remove_keeps_every_other_line(self):
+        self.join()
+        self.add_docs("--include", "**/*.md")
+        self.add_docs(folder=self.emails, label="mail")
+        text = self.entry_file().read_text().replace("    privacy:", "    # kept note\n    privacy:")
+        self.entry_file().write_text(text)
+        code, out, err = self.run_cli("docs", "remove", NAME, "--label", "notes")
+        self.assertEqual(code, 0, err)
+        new = self.entry_file().read_text().splitlines()
+        self.assertIn("    # kept note", new)
+        self.assertEqual(self.entry()["docs"], [{"label": "mail", "path": str(self.emails),
+                                                 "include": ["**/*.md"]}])
+
+    def test_docs_remove_is_refused_for_another_session_or_an_unknown_entry(self):
+        self.join()
+        self.add_docs("--include", "**/*.md")
+        self.join_peer_group()
+        before = self.digest()
+        self.who = indexes.Caller("session", ("Peer", base.SID2))
+        code, out, err = self.run_cli("docs", "remove", NAME, "--label", "notes")
+        self.assertEqual(code, 3)
+        self.assertIn("not owned by this session", err)
+        self.who = indexes.Caller("untrusted", sign="stdin has no controlling terminal")
+        code, out, err = self.run_cli("docs", "remove", NAME, "--label", "notes")
+        self.assertEqual(code, 3)
+        self.as_owner_session()
+        code, out, err = self.run_cli("docs", "remove", NAME, "--label", "absent")
+        self.assertEqual(code, 2)
+        self.assertIn("no docs entry labeled 'absent'", err)
+        self.assertEqual(self.digest(), before)
+
+    # -- #88: index docs list
+    def test_docs_list_shows_folders_globs_and_last_counts(self):
+        self.join()
+        self.add_docs("--include", "*.md", "--exclude", "draft*")
+        code, out, err = self.run_cli("docs", "list", NAME)
+        self.assertEqual(code, 0, err)
+        self.assertIn("notes  %s" % self.notes, out)
+        self.assertIn("    include: '*.md'", out)
+        self.assertIn("    exclude: 'draft*'", out)
+        self.assertIn("site-packages", out)
+        self.assertIn("no counts yet", out)
+        (self.notes / "draft-a.md").write_text("# Draft\n")
+        info = self.run_all()
+        code, out, err = self.run_cli("docs", "list")
+        self.assertEqual(code, 0, err)
+        self.assertIn("    last refresh (%s): 1 matched, 1 excluded" % info["finished"], out)
+        self.assertIn("    warning: 1 file in subfolders matches '*.md'", out)
+        code, out, err = self.run_cli("docs", "list", NAME, "--json")
+        doc = json.loads(out)
+        self.assertEqual(doc["index"], NAME)
+        row = doc["entries"][0]
+        self.assertEqual((row["label"], row["path"], row["include"], row["exclude"]),
+                         ("notes", str(self.notes), ["*.md"], ["draft*"]))
+        self.assertEqual((row["last_run"]["matched"], row["last_run"]["excluded"]), (1, 1))
+        self.assertEqual(row["last_run"]["uncovered"], {"*.md": 1})
+
+    def test_docs_list_runs_the_trust_guard(self):
+        self.join(group="ferpa")
+        self.add_docs("--include", "**/*.md")
+        self.who = indexes.Caller("session", ("Peer", base.SID2))
+        code, out, err = self.run_cli("docs", "list", NAME)
+        self.assertEqual(code, 3)
+        self.assertIn("refused", err)
+        self.assertNotIn(str(self.notes), out)
+        self.who = indexes.Caller("untrusted", sign="stdin has no controlling terminal")
+        code, out, err = self.run_cli("docs", "list", NAME)
+        self.assertEqual(code, 3)
+
+    def test_state_names_no_docs_folder(self):
+        self.join()
+        self.add_docs("--include", "**/*.md")
+        self.run_all()
+        text = (refresh.ROOT / NAME / "state" / "last_run.json").read_text()
+        self.assertNotIn(str(self.notes), text)
+        self.assertNotIn("notes", json.loads(text)["doc_entries"])
 
 
 if __name__ == "__main__":

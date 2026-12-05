@@ -13,7 +13,8 @@ A deleted source removes its corpus file.
     anything else    skipped, counted and listed by filename in the run report
 
 A PDF is skipped when a same-stem .tex, .md or .txt sits beside it (a compiled copy of a
-source that is already indexed). node_modules, .git and dot-folders are never entered.
+source that is already indexed). SKIP_DIRS (node_modules, .git, __pycache__, .venv, venv,
+site-packages) and dot-folders are never entered.
 
 Spec (from registry.yaml):  {path: "~/dir", include: ["**/*.md"], label: "name"}
 """
@@ -60,7 +61,9 @@ DEFAULT_OPTS = dict(
 )
 CHUNK_CHARS = 1200         # a table chunk stays under the 1500-character search chunk
 CELL_MAX = 300
-SKIP_DIRS = {"node_modules", ".git", "__pycache__", ".venv", "venv"}
+# Folders no docs entry enters, whatever its globs say: vendored code and virtual environments,
+# whose third-party READMEs would otherwise flood a '**/*.md' entry. Dot-folders are skipped too.
+SKIP_DIRS = {"node_modules", ".git", "__pycache__", ".venv", "venv", "site-packages"}
 
 # A docs entry never indexes a file below a folder whose name holds one of these words:
 # identity, roster, grade, instructor-only and attendance or sign-in folders hold student or
@@ -954,6 +957,75 @@ def discover(spec, opts=None, skipped=None, private_path_re=None, never=None, ex
             yield p, label, rel
 
 
+def entry_key(path):
+    """The key a run's per-entry counts are filed under in last_run.json: a hash of the docs
+    folder's real path, so state names no folder."""
+    return hashlib.sha256(os.path.realpath(os.path.expanduser(str(path))).encode("utf-8")).hexdigest()[:16]
+
+
+def uncovered(spec, chosen, private_path_re=None):
+    """{include glob's last part: count} of files in the docs folder's subfolders whose name
+    matches the last part of one of the entry's include globs, but that no include glob reaches:
+    not in `chosen` (every file discover saw for this entry). Files the never-index rule, an
+    exclude glob or SKIP_DIRS leave out are not counted; they are left out on purpose."""
+    base = Path(os.path.expanduser(spec["path"]))
+    if not base.is_dir():
+        return {}
+    lasts = list(dict.fromkeys(g.split("/")[-1] for g in spec.get("include") or ["**/*.md"]))
+    name_res = [(x, glob_regex(x)) for x in lasts if x and x != "**"]
+    exclude_res = [glob_regex(g) for g in spec.get("exclude") or []]
+    allow = allowed_names(spec)
+    out = {}
+    for root, dirs, names in os.walk(base):
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith("."))
+        rel_root = Path(root).relative_to(base)
+        if not rel_root.parts:
+            continue
+        for f in names:
+            p = Path(root) / f
+            if f.startswith(".") or p in chosen:
+                continue
+            last = next((x for x, rx in name_res if rx.match(f)), None)
+            rel = rel_root / f
+            if (last is None or (exclude_res and excluded_by(rel, exclude_res))
+                    or never_index_hit(base.absolute().parts + rel.parts, private_path_re,
+                                       allow=allow)):
+                continue
+            out[last] = out.get(last, 0) + 1
+    return out
+
+
+def uncovered_text(counts):
+    """A warning line's text for uncovered() counts, or "" when there are none."""
+    if not counts:
+        return ""
+    n = sum(counts.values())
+    which = (" or ".join("%r (%d)" % kv for kv in counts.items()) if len(counts) > 1
+             else "%r" % next(iter(counts)))
+    return ("%d file%s in subfolders match%s %s but no include glob reaches %s; add %s"
+            % (n, "" if n == 1 else "s", "es" if n == 1 else "", which,
+               "it" if n == 1 else "them", " ".join("--include '**/%s'" % g for g in counts)))
+
+
+def discover_entry(spec, opts=None, skipped=None, private_path_re=None, never=None,
+                   excluded=None, coverage=True):
+    """discover() for one docs entry, listed, with its counts for the run report: (files,
+    dict(matched, excluded, never_index, missing, uncovered)). `skipped`, `never` and `excluded`
+    grow as discover grows them. With `coverage` false the uncovered() walk is skipped."""
+    skipped = [] if skipped is None else skipped
+    never = [] if never is None else never
+    excluded = [] if excluded is None else excluded
+    n_skip, n_never, n_excl = len(skipped), len(never), len(excluded)
+    got = list(discover(spec, opts, skipped, private_path_re, never, excluded))
+    chosen = ({p for p, _l, _r in got} | set(never[n_never:]) | set(excluded[n_excl:])
+              | {f[0] for f, _why in skipped[n_skip:]})
+    stats = dict(matched=len(got), excluded=len(excluded) - n_excl,
+                 never_index=len(never) - n_never,
+                 missing=not Path(os.path.expanduser(spec["path"])).is_dir(),
+                 uncovered=uncovered(spec, chosen, private_path_re) if coverage else {})
+    return got, stats
+
+
 def removal_reasons(specs, scanner, never, excluded=()):
     """A function (manifest key, corpus path or None) -> the REMOVED_* reason for a stored
     document no docs entry selected this run. The corpus path's first folder is its entry's
@@ -1024,8 +1096,12 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
     files = {}
     private_re = getattr(getattr(scanner, "rules", None), "private_path_re", None)
     never, excluded = [], []
+    entries_stats = {}
     for spec in specs:
-        for p, label, rel in discover(spec, ctx.opts, found_skipped, private_re, never, excluded):
+        got, stats = discover_entry(spec, ctx.opts, found_skipped, private_re, never, excluded,
+                                    coverage=only is None)
+        entries_stats[entry_key(spec["path"])] = stats
+        for p, label, rel in got:
             files[manifest_key(p)] = (p, label, rel)
     named = corpus_names(scanner, dict(files, **{manifest_key(f[0]): f for f, _w in found_skipped}))
     skipped = [(named[manifest_key(f[0])]["name"], why) for f, why in found_skipped]
@@ -1037,7 +1113,7 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
     new_entries = dict(stored) if only else {}
     res = dict(changed=[], removed=[], unchanged=0, errors=[], categories={}, skipped=skipped,
                by_type={}, dropped_columns=ctx.dropped, recalculated=0, recalc_failed=0,
-               dropped=[], never_index=len(never), removed_reasons={})
+               dropped=[], never_index=len(never), removed_reasons={}, entries=entries_stats)
 
     def removed(out, why):
         res["removed"].append(out)
