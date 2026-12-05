@@ -293,9 +293,16 @@ class Snapshot:
             out.append({"sid": sid, "name": shown or "an unnamed session", "tty": tty, "rec": rec, "reason": reason})
         return out
 
+    def question_text(self, question):
+        """The wording a running session's row lists for that question (a views.Node.question), else None."""
+        for x in self.view["rows"]:
+            if question in x["q_keys"]:
+                return x["qs"][x["q_keys"].index(question)][0]
+        return None
+
     def asks(self, question):
         """True while a running session's row still lists that question (a views.Node.question)."""
-        return any(question in x["q_keys"] for x in self.view["rows"])
+        return self.question_text(question) is not None
 
     def target(self, session, helper=None, sid=None, helper_sid=None):
         """(tty, None, name raised) or (None, reason, None). A helper's own tab comes first,
@@ -2058,12 +2065,17 @@ class FleetwatchApp(App):
         rec, tty, name = choice["rec"], choice["tty"], choice["name"]
         pid, sid, question = rec["pid"], rec["sessionId"], node.question
         paths = self.paths or data.default_paths()
+        worded = self.snapshot.question_text(question) if question is not None and self.snapshot else None
 
         def check():
-            # The box answers one question; if that question has been answered or withdrawn since the
-            # box opened, the text no longer has the subject the user saw.
-            if question is not None and (self.snapshot is None or not self.snapshot.asks(question)):
-                return "that question is no longer asked; Esc closes this, then pick a row again"
+            # The box answers one question as it was worded when the box opened; if that question has been
+            # answered, withdrawn or reworded since, the text no longer has the subject the user saw.
+            if question is not None:
+                now = self.snapshot.question_text(question) if self.snapshot else None
+                if now is None:
+                    return "that question is no longer asked; Esc closes this, then pick a row again"
+                if now != worded:
+                    return "that question was reworded since this box opened; Esc closes this, then read it again"
             return None
         about = " ".join(node.head.plain[node.hang:].split()) if question is not None else None
         self.push_screen(

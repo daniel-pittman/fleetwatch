@@ -1578,6 +1578,29 @@ class Board(AppWorld):
         self.drive_needs(body)
         self.assertEqual(self.rig.calls(), [])
 
+    def test_a_question_reworded_while_the_box_is_open_refuses_the_send(self):
+        self.status_file("live.json", "Live One", self.s, None, questions=[{"q": "Deploy to staging?", "id": "q-1"}])
+        delivered = []
+
+        async def body(app, pilot):
+            await self.walk_to(app, pilot, lambda n: n.key == rowkeys.question(self.s, self.s, "q-1"), "the question")
+            await self.open_box(app, pilot)
+            self.assertIn("Deploy to staging?", self.box(app, "to-about"))
+            await pilot.press(*"yes")
+            self.status_file("live.json", "Live One", self.s, None,
+                             questions=[{"q": "Deploy to production?", "id": "q-1"}])    # `question edit` keeps the ID
+            before = app.refreshes
+            app.refresh_now()
+            await settle(pilot, lambda: app.refreshes > before, "the refresh behind the box")
+            await pilot.press("enter")
+            await settle(pilot, lambda: "that question was reworded since this box opened" in self.problem(app),
+                         "the refusal")
+            self.assertEqual(self.screen_name(app), "SendScreen")
+            self.assertEqual(app.screen.query_one("#message", Input).value, "yes")
+        with mock.patch.object(send, "deliver", lambda *a: delivered.append(a) or (True, "")):
+            self.drive_needs(body)
+        self.assertEqual(delivered, [])
+
     def test_a_row_the_refresh_put_under_the_cursor_is_not_sent_to_until_it_is_picked(self):
         other, _ = self.add_second("Other One", "elsewhere")
 
