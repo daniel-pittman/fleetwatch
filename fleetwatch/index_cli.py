@@ -528,7 +528,7 @@ def _seq_add(lines, key, seq, values):
     """`lines` with `values` appended to the sequence `seq` held under the mapping key node
     `key`, by inserting or rewriting lines only; None when the sequence is not in a layout this
     can extend. A block list grows below its last item. An empty list written inline
-    (`key: []`, as a migration writes it) or a key with no value becomes a block list in place,
+    (`key: []`, as an older or migrated entry may hold it) or a key with no value becomes a block list in place,
     keeping a trailing comment on that line."""
     block = yaml.safe_dump(list(values), sort_keys=False, default_flow_style=False)
     if isinstance(seq, yaml.SequenceNode) and not seq.flow_style and seq.value:
@@ -541,9 +541,7 @@ def _seq_add(lines, key, seq, values):
     ln = key.start_mark.line
     line = lines[ln]
     cut = seq.start_mark.column if empty_flow else key.end_mark.column + 1
-    tail = line[seq.end_mark.column:].strip() if empty_flow else line[cut:].strip()
-    if empty_null and tail and not tail.startswith("#"):
-        return None
+    tail = line[seq.end_mark.column:].strip()
     if tail and not tail.startswith("#"):
         return None
     head = line[:cut].rstrip()

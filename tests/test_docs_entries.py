@@ -309,6 +309,18 @@ class DocsEntries(unittest.TestCase):
         self.assertEqual(self.entry()["docs"], [{"label": "notes", "path": str(self.notes),
                                                  "include": ["**/*.md"]}])
 
+    def test_docs_add_extends_a_docs_key_with_no_value(self):
+        self.join()
+        for value in ("", " ~", " null   # later"):
+            with self.subTest(value=value):
+                e = self.entry()
+                e.pop("docs", None)
+                text = yaml.safe_dump({"indexes": {NAME: e}}, sort_keys=False)
+                self.entry_file().write_text(text.replace("    privacy:", "    docs:%s\n    privacy:" % value))
+                self.assertIsNone(yaml.safe_load(self.entry_file().read_text())["indexes"][NAME]["docs"])
+                self.add_docs("--include", "**/*.md")
+                self.assertEqual([d["label"] for d in self.entry()["docs"]], ["notes"])
+
     # -- #91: files in subfolders no glob reaches are named, at docs add and at refresh and status
     def test_refresh_and_status_name_files_in_subfolders_no_glob_reaches(self):
         self.join()
