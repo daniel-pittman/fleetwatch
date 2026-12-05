@@ -335,8 +335,9 @@ def _row(mod, name, entry, root, scheduled, interval_s, cache, run_active=False,
     files = _corpus_files(root, name, _mtime(path), cache) if state != "never" else None
     lock = _lock_age(root, name)
     refresh_state = "refreshing" if lock is not None and lock < mod.LOCK_STALE_S else ""
-    # The next run starts one interval after the previous one ENDS, so an index is refreshed about one
-    # run duration later than the schedule alone says; the last run's length is added, capped at the base.
+    # An index late in a long `refresh --all` run is refreshed up to one run length later than the schedule
+    # alone says, on launchd and on systemd alike, so that run's length is added, capped at the base. Only
+    # an index the run finished gets it, and a run that failed in routing says nothing about the schedule.
     stale_after = NO_SCHEDULE_STALE_S
     if scheduled:
         base = interval_s * STALE_FACTOR
