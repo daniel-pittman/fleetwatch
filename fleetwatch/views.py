@@ -11,7 +11,7 @@ from .data import (ITEM_MARKER, LOCAL_TZ, address, ago, build_view, clean, date_
                    due_label, has_overdue, ident, items_of, plural, short_name, short_name_with, suffix_pattern,
                    task_label, timeline_rows)
 from .index_health import problem_rows
-from . import settings_edit
+from . import settings, settings_edit
 from .providers import format_counts
 from .resume import home_folder, left_off, short_folder, tags
 from .write_status import shown
@@ -980,7 +980,8 @@ def settings_nodes(raw, inline=()):
             head.append(clean(opt.shown(value)))
             if problem:
                 head.append("  (%s)" % (("these words are ignored: %s" % problem) if isinstance(value, list)
-                                        and opt.type is list else "not used: %s; the default applies" % problem),
+                                        and opt.type is list and settings.all_text(value)
+                                        else "not used: %s; the default applies" % problem),
                             style=RED)
             if (opt.section, opt.key) in inline:
                 head.append("  (%s)" % settings_edit.inline_reason(opt.key), style=RED)

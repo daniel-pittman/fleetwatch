@@ -108,8 +108,14 @@ class Readers(unittest.TestCase):
                              (0, 5.0, None))
 
     def test_the_name_suffix_reader_drops_entries_the_tab_would_refuse(self):
-        raw = board('name_suffixes = ["Team", "Two Words", "x\\ty", 3, "", "Lane"]\n')
+        raw = board('name_suffixes = ["Team", "Two Words", "x\\ty", "", "Lane"]\n')
         self.assertEqual(settings.name_suffixes(raw), ["Team", "Lane"])
+
+    def test_a_non_text_entry_invalidates_the_whole_suffix_list(self):
+        raw = board('name_suffixes = [1, "Session"]\n')
+        self.assertEqual(settings.name_suffixes(raw), [])
+        self.assertEqual(se.current(se.option("board", "name_suffixes"), raw)[1],
+                         "list entries must be text")
 
     def test_the_readers_read_the_file_each_time(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"FLEETWATCH_CONFIG_DIR": tmp}):

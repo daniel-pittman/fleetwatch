@@ -170,7 +170,13 @@ def check_name_suffixes(words):
     """None when every entry may be a suffix word, else the first reason."""
     if not isinstance(words, list):
         return "is not a list"
+    if not all_text(words):
+        return "list entries must be text"
     return next((reason for reason in map(check_suffix_word, words) if reason), None)
+
+
+def all_text(words):
+    return all(isinstance(word, str) for word in words)
 
 
 def _board(raw):
@@ -182,7 +188,7 @@ def _board(raw):
 def name_suffixes(raw=None):
     """The words `[board] name_suffixes` cuts from session names: the entries that may be words, else none."""
     words = _board(raw).get("name_suffixes")
-    if not isinstance(words, list):
+    if not isinstance(words, list) or not all_text(words):
         return []
     return [w.strip() for w in words if check_suffix_word(w) is None]
 

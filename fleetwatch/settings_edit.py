@@ -46,6 +46,8 @@ class Option:
         if self.type is int and isinstance(value, bool) or not isinstance(value, self.type):
             return "is not text" if self.type is str else "is not a %s" % {
                 int: "whole number", list: "list"}.get(self.type, self.type.__name__)
+        if self.type is list and not settings.all_text(value):
+            return "list entries must be text"
         return self.validator(value)
 
     def canon(self, value):
@@ -80,12 +82,12 @@ class Option:
 
     def text(self, value):
         """value as the box holds it: a list one entry per line."""
-        return "\n".join(value) if isinstance(value, list) else str(value)
+        return "\n".join(map(str, value)) if isinstance(value, list) else str(value)
 
     def shown(self, value):
         """value as the tab shows it."""
         if isinstance(value, list):
-            return ", ".join(value) if value else (self.default_text or "none")
+            return ", ".join(map(str, value)) if value else (self.default_text or "none")
         return str(value)
 
     def differs(self, value):
