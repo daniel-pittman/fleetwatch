@@ -338,7 +338,7 @@ def _row(mod, name, entry, root, scheduled, interval_s, cache, run_active=False,
     stale_after = NO_SCHEDULE_STALE_S
     if scheduled:
         base = interval_s * STALE_FACTOR
-        took = run.ended - run.started if run is not None and run.ended is not None else 0
+        took = run.ended - run.started if run is not None and run.ended is not None and name in run.finished else 0
         stale_after = base + min(max(took, 0), base)
     # A run that finished this index vouches for it until it ended; a run that skipped it does not.
     covered = run.ended if run is not None and run.ended is not None and name in run.finished else None

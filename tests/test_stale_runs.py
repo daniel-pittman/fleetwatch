@@ -101,11 +101,11 @@ class LongRun(RunMarkerCase):
 
     def test_a_long_run_widens_the_threshold_by_its_duration(self):
         M = 60
-        self.marker(22 * M, 5 * M, [])        # a 17-minute run that ended 5 minutes ago
-        self.own("gamma", 65 * M)
-        self.assertFalse(self.stale("gamma"))
-        self.own("gamma", 80 * M)
-        self.assertTrue(self.stale("gamma"))
+        self.own("gamma", 3 * H)
+        self.marker(87 * M, 70 * M, ["gamma"])    # a 17-minute run that finished gamma and ended 70 minutes ago
+        self.assertFalse(self.stale("gamma"))     # 70 < 60 + 17
+        self.marker(104 * M, 87 * M, ["gamma"])
+        self.assertTrue(self.stale("gamma"))      # 87 > 77
 
     def test_no_marker_keeps_the_plain_threshold(self):
         self.own("gamma", 65 * 60)
@@ -120,14 +120,14 @@ class LongRun(RunMarkerCase):
         self.assertTrue(self.stale("gamma"))
 
     def test_an_absurd_run_duration_is_clamped(self):
-        self.marker(5 * H + 300, 300, [])     # claims a 5-hour run
-        self.own("gamma", 2 * H + 300)        # 125 min: past 60 + 60
-        self.assertTrue(self.stale("gamma"))
-        self.own("gamma", 110 * 60)
-        self.assertFalse(self.stale("gamma"))
+        self.own("gamma", 9 * H)
+        self.marker(5 * H + 110 * 60, 110 * 60, ["gamma"])     # claims a 5-hour run, ended 110 minutes ago
+        self.assertFalse(self.stale("gamma"))                  # 110 < 60 + 60
+        self.marker(5 * H + 125 * 60, 125 * 60, ["gamma"])
+        self.assertTrue(self.stale("gamma"))                   # 125 > 120
 
     def test_the_printed_threshold_is_the_widened_one(self):
-        self.marker(22 * 60, 5 * 60, [])
+        self.marker(22 * 60, 5 * 60, ["gamma"])
         rows = {h.name: h for h in self.tree.load(scheduled=True).rows}
         self.assertEqual(rows["gamma"].stale_after, 3600 + 17 * 60)
 
@@ -154,6 +154,14 @@ class LongRun(RunMarkerCase):
         rows = {h.name: h for h in self.tree.load(scheduled=True).rows}
         text = views._age_text(rows["gamma"].stale_after)
         self.assertEqual(text, "60m")
+
+    def test_an_index_the_run_skipped_gets_the_base_threshold(self):
+        self.marker(22 * 60, 5 * 60, ["alpha"])      # a 17-minute run that finished only alpha
+        rows = {h.name: h for h in self.tree.load(scheduled=True).rows}
+        self.assertEqual(rows["alpha"].stale_after, 3600 + 17 * 60)
+        self.assertEqual(rows["gamma"].stale_after, 3600)
+        self.own("gamma", 65 * 60)
+        self.assertTrue(self.stale("gamma"))
 
     def test_a_failed_index_is_still_failed(self):
         self.marker(3 * H, None, ["alpha"])
