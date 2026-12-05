@@ -39,6 +39,7 @@ from .errors import (BuildBusy, ConfigError, EmbedderUnavailable, EmbeddingFaile
 # Bump on incompatible SQLite schema or stored vector format changes, so an index built
 # under an older format is reported as stale instead of failing with a schema or decode error.
 INDEX_VERSION = "3"
+REFRESH_BUILD_ENV = "FLEETWATCH_REFRESH_BUILD"
 
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*$")
 FENCE_RE = re.compile(r"^\s*(```|~~~)")
@@ -948,6 +949,9 @@ def _build_locked(ix, progress):
         con.execute("INSERT INTO meta VALUES ('deduped', ?)", (str(deduped),))
         con.execute("INSERT INTO meta VALUES ('built', ?)",
                     (time.strftime("%Y-%m-%d %H:%M:%S"),))
+        identity = os.environ.get(REFRESH_BUILD_ENV)
+        if identity:
+            con.execute("INSERT INTO meta VALUES ('refresh_build', ?)", (identity,))
         con.commit()
         con.execute("VACUUM")
         con.close()

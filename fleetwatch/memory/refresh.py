@@ -45,6 +45,7 @@ import json
 import os
 import re
 import resource
+import secrets
 import shlex
 import shutil
 import signal
@@ -435,13 +436,13 @@ def _kill_group(proc):
     proc.communicate()
 
 
-def run_bounded(argv, cwd, timeout=None):
+def run_bounded(argv, cwd, timeout=None, env=None):
     """subprocess.run(argv, capture_output=True, text=True) in its own session, killed with its
     whole process group after `timeout` seconds (BUILD_TIMEOUT_S by default). A timeout raises
     RuntimeError naming the command, which fails that index only."""
     timeout = BUILD_TIMEOUT_S if timeout is None else timeout
     proc = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            text=True, start_new_session=True)
+                            text=True, start_new_session=True, env=env)
     try:
         out, err = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -663,10 +664,12 @@ class Index:
         return self.state / "build-rules.json"
 
     def built_under_other_rules(self):
-        """True when the database exists and was not recorded as built under this run's privacy
-        rules (an unrecorded one is treated as built under others)."""
+        """True when the database exists and was not built under this run's privacy rules."""
         if not self.index_file.exists():
             return False
+        identity = self.published_build()
+        if identity:
+            return identity["fingerprint"] != self.rules_fingerprint()
         try:
             return json.loads(self.build_rules_file().read_text()).get("fingerprint") \
                 != self.rules_fingerprint()
@@ -678,6 +681,27 @@ class Index:
         it, so the next refresh rebuilds even when the corpus has not changed since."""
         return self.state / "build-pending"
 
+    @staticmethod
+    def build_identity(data):
+        if isinstance(data, dict) and all(isinstance(data.get(k), str) and data[k]
+                                         for k in ("build_id", "fingerprint")):
+            return {k: data[k] for k in ("build_id", "fingerprint")}
+        return None
+
+    def published_build(self):
+        """Read the refresh identity from the same SQLite file as the published corpus."""
+        try:
+            uri = self.index_file.absolute().as_uri() + "?mode=ro"
+            with contextlib.closing(sqlite3.connect(uri, uri=True)) as con:
+                row = con.execute("SELECT value FROM meta WHERE key = 'refresh_build'").fetchone()
+            return self.build_identity(json.loads(row[0])) if row else None
+        except (sqlite3.Error, ValueError):
+            return None
+
+    def finish_build(self, marker, identity):
+        self.build_rules_file().write_text(json.dumps({"fingerprint": identity["fingerprint"]}))
+        marker.unlink()
+
     def build_if(self, needed):
         """Build when `needed` or when an earlier build failed. Returns (built, seconds, line,
         retried) and raises what build() raises, leaving the marker for the next run."""
@@ -686,36 +710,27 @@ class Index:
         if not (needed or retried):
             return False, 0, "", False
         self.state.mkdir(parents=True, exist_ok=True)
-        marker.write_text(json.dumps({"started": now_iso(),
-                                      "fingerprint": self.rules_fingerprint()}) + "\n")
+        identity = {"build_id": secrets.token_hex(16), "fingerprint": self.rules_fingerprint()}
+        marker.write_text(json.dumps(dict(identity, started=now_iso())) + "\n")
         build_s, line = self.build()
-        marker.unlink()
+        self.finish_build(marker, identity)
         return True, build_s, line, retried
 
     def published_since(self, marker):
-        """Whether a build published the database after `marker` was written, and the marker is
-        now cleared. A build runs in its own session, so it outlives a refresh killed with
-        SIGKILL and can publish the corpus that refresh wrote before the marker. A run that
-        finds the database newer than the marker and changes the corpus itself builds anyway, so
-        only an unchanged corpus relies on that build. The database gets the check a build gets
-        (check_docs_built raises and keeps the marker), and the privacy rules the marker recorded
-        become its recorded rules."""
+        """Finish a refresh whose surviving engine published the build named in its marker."""
         try:
-            if self.index_file.stat().st_mtime <= marker.stat().st_mtime:
-                return False
-        except OSError:
+            pending = self.build_identity(json.loads(marker.read_text()))
+        except (OSError, ValueError):
+            return False
+        if pending is None or pending != self.published_build():
             return False
         self.check_docs_built()
-        try:
-            fingerprint = json.loads(marker.read_text()).get("fingerprint")
-        except (OSError, ValueError, AttributeError):
-            fingerprint = None      # an earlier release wrote only a time
-        if fingerprint:
-            self.build_rules_file().write_text(json.dumps({"fingerprint": fingerprint}))
-        marker.unlink(missing_ok=True)
+        self.finish_build(marker, pending)
         return True
 
     def build(self):
+        from fleetwatch.search.engine import REFRESH_BUILD_ENV
+
         t = time.time()
         wrapper = self.dir / "search.py"
         # The build never runs from the caller's folder: -P keeps it off sys.path for the
@@ -723,9 +738,14 @@ class Index:
         # data folder, so a module file where refresh was started is never imported.
         argv = ([BUILD_PY, str(wrapper), "build"] if wrapper.exists()
                 else [BUILD_PY, "-P", "-m", "fleetwatch", "index", "build", self.name])
-        p = run_bounded(argv, self.dir)
+        marker = self.build_marker()
+        identity = self.build_identity(json.loads(marker.read_text())) if marker.exists() else None
+        env = dict(os.environ, **{REFRESH_BUILD_ENV: json.dumps(identity)}) if identity else None
+        p = run_bounded(argv, self.dir, env=env)
         if p.returncode != 0:
             raise RuntimeError("engine build failed: " + p.stderr.strip()[-400:])
+        if identity and identity != self.published_build():
+            raise RuntimeError("engine build did not publish the pending refresh")
         self.check_docs_built()
         line = next((ln for ln in p.stdout.splitlines() if ln.startswith("Indexed")), "")
         return round(time.time() - t, 1), line
@@ -911,10 +931,7 @@ class Index:
         if has_corpus:
             try:
                 built, build_s, idx_line, retried = self.build_if(
-                    changed or opts.build or not self.index_file.exists())
-                if built:
-                    self.build_rules_file().write_text(json.dumps(
-                        {"fingerprint": self.rules_fingerprint()}))
+                    changed or opts.build or rules_changed or not self.index_file.exists())
             except BaseException:
                 # The old index still holds what this run removed or scrubbed: a session that
                 # left, a corpus file no live record backs, withheld or rescrubbed records, an

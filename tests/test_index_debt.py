@@ -9,6 +9,7 @@ import contextlib
 import io
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import time
@@ -195,12 +196,34 @@ class OrphanedBuild(unittest.TestCase):
         self.assertTrue(ix.build_marker().exists())
         return ix
 
+    def publish(self, ix, identity):
+        ix.index_file.unlink(missing_ok=True)
+        with contextlib.closing(sqlite3.connect(ix.index_file)) as db, db:
+            db.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
+            db.execute("INSERT INTO meta VALUES ('refresh_build', ?)", (json.dumps(identity),))
+        later = ix.build_marker().stat().st_mtime + 5
+        os.utime(ix.index_file, (later, later))
+
+    def test_a_late_build_cannot_claim_a_different_marker(self):
+        ix = self.killed_during_build()
+        marker = ix.build_marker()
+        rules = ix.build_rules_file().read_bytes()
+        fingerprint = ix.rules_fingerprint()
+        pending = json.dumps({"build_id": "qzvex", "fingerprint": fingerprint}).encode()
+        for build in ({"build_id": "zqvut", "fingerprint": fingerprint},
+                      {"build_id": "qzvex", "fingerprint": "different"}):
+            with self.subTest(build=build):
+                marker.write_bytes(pending)
+                self.publish(ix, build)
+                self.assertFalse(ix.published_since(marker))
+                self.assertEqual(marker.read_bytes(), pending)
+                self.assertEqual(ix.build_rules_file().read_bytes(), rules)
+
     def test_a_build_that_published_after_the_marker_clears_it_without_rebuilding(self):
         ix = self.killed_during_build()
         ix.build_rules_file().unlink()
-        later = ix.build_marker().stat().st_mtime + 5
-        ix.index_file.write_text("published by the orphaned build")
-        os.utime(ix.index_file, (later, later))
+        pending = json.loads(ix.build_marker().read_text())
+        self.publish(ix, {"build_id": pending["build_id"], "fingerprint": pending["fingerprint"]})
         self.builds.clear()
         ix, info = self.refresh()
         self.assertEqual(self.builds, [])
@@ -218,15 +241,37 @@ class OrphanedBuild(unittest.TestCase):
         self.assertEqual(self.builds, ["demo"])
         self.assertTrue(info["build_retried"])
 
-    def test_a_marker_from_an_earlier_release_still_rebuilds_or_clears(self):
+    def test_a_legacy_marker_rebuilds_even_if_the_database_is_newer(self):
         ix = self.killed_during_build()
         ix.build_marker().write_text("2026-04-01T10:00:00-06:00\n")     # the older plain-text form
         later = ix.build_marker().stat().st_mtime + 5
         os.utime(ix.index_file, (later, later))
         self.builds.clear()
         ix, info = self.refresh()
-        self.assertEqual(self.builds, [])
+        self.assertEqual(self.builds, ["demo"])
+        self.assertTrue(info["build_retried"])
         self.assertFalse(ix.build_marker().exists())
+
+    def test_the_engine_publishes_the_refresh_identity_with_the_database(self):
+        from test_search_library import make_index
+
+        ix = self.killed_during_build()
+        make_index(ix.dir.parent, ix.name, {
+            "panel.md": "# Panel\n\nA latch holds the panel in place while the cover is open.",
+        })
+        wrapper = ix.dir / "search.py"
+        wrapper.write_text(
+            "from pathlib import Path\n"
+            "from fleetwatch.search import engine\n"
+            "root = Path(__file__).parent\n"
+            "engine.Index(root).build()\n"
+        )
+        with mock.patch.object(refresh, "BUILD_PY", sys.executable):
+            self.assertTrue(ix.build_if(True)[0])
+        self.assertFalse(ix.build_marker().exists())
+        identity = ix.published_build()
+        self.assertTrue(identity["build_id"])
+        self.assertEqual(identity["fingerprint"], ix.rules_fingerprint())
 
 
 class DeadTempFiles(unittest.TestCase):
