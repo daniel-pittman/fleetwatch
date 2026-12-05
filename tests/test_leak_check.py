@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
@@ -67,6 +68,14 @@ class NothingTolerated(unittest.TestCase):
 
 class DetectorCatchesEachCategory(unittest.TestCase):
     """The samples are assembled from parts so this file does not trip its own check."""
+
+    def setUp(self):
+        # A developer's own term lists never load here, so no assertion can print a real term.
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        for variable in (leak_check.ENV_TERMS, leak_check.ENV_EXTRA_TERMS):
+            os.environ.pop(variable, None)
 
     def cats(self, text, terms=()):
         return {c for c, _, _ in leak_check.scan_text(text, terms)}

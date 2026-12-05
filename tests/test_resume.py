@@ -1651,14 +1651,18 @@ class LockTests(LockWorld):
         self.assertIn("without a lock", err)
 
     def test_an_unusable_lock_file_is_named_whole_in_the_warning(self):
+        # Built here, not left to the temp folder's own length, which is short on Linux and with TMPDIR=/tmp.
+        long_projects = os.path.join(self.root, "a" * 50, "b" * 50)
+        os.makedirs(long_projects)
+        self.paths = dict(self.paths, projects=long_projects)
         s, _ = self.transcript("Odd Lock File")
+        self.assertGreater(len(self.lock_file(s)), 120)
         os.makedirs(self.lock_file(s))          # the folder is fine; the lock file itself cannot be opened
         code, out, err, _, ex = self.run_go(s)
         self.assertEqual(code, 0, out + err)
         ex.assert_called_once()
         self.assertEqual(len(err.strip().splitlines()), 1, err)
         self.assertIn("warning: resuming without a lock, as %s cannot be used:" % self.lock_file(s), err)
-        self.assertGreater(len(self.lock_file(s)), 120)
 
     def assert_unlocked_once(self, s, culprit, why):
         code, out, err, _, ex = self.run_go(s)
@@ -1917,11 +1921,20 @@ class StaleLockTests(LockWorld):
                 self.addCleanup(stop, p)
             self.assertTrue(all(wait_for(r) for r in readies), "a racer never got ready")
             open(gate, "w").close()
-            # The one refused exits; the one that started holds until released.
+            # The one refused exits; the one that started holds until released. A start is recorded
+            # before its holder waits on release, so the race is decided once two starts are recorded
+            # (the defect) or one start is recorded and the other racer has exited (refused).
+            def settled():
+                try:
+                    with open(starts) as fh:
+                        recorded = len(fh.read().split())
+                except FileNotFoundError:
+                    return False
+                return recorded >= 2 or (recorded == 1 and any(p.poll() is not None for p in procs))
             end = time.time() + 30
-            while time.time() < end and all(p.poll() is None for p in procs):
+            while time.time() < end and not settled():
                 time.sleep(0.02)
-            time.sleep(0.3)
+            self.assertTrue(settled(), "the race never settled: no start was recorded or no racer was refused")
             with open(starts) as fh:
                 started = fh.read().split()
             open(release, "w").close()
