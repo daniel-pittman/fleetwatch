@@ -129,8 +129,107 @@ class PersonaTests(unittest.TestCase):
         self.assertIn("FAIL trust one", self.call("check", "daily")[1])
         record = json.loads(self.check_record.read_text())
         self.assertEqual("failed", record["result"])
-        self.assertEqual([{"module": "trust", "reason": persona.trust_problem(str(self.module), True)[:120].rstrip()}],
-                         record["failed"])
+        self.assertEqual("trust", record["failed"][0]["module"])
+
+    def test_long_module_path_keeps_trust_cause_in_failure_record(self):
+        folder = self.root / ("long-directory-" * 9)
+        folder.mkdir(mode=0o700)
+        module = folder / "module.py"
+        shutil.copyfile(self.module, module)
+        module.chmod(0o600)
+        self.write_config(path=module)
+        code, output, _ = self.call("check", "daily")
+        self.assertEqual(2, code)
+        self.assertIn("not executable by owner", output)
+        failure, = json.loads(self.check_record.read_text())["failed"]
+        self.assertEqual("trust", failure["module"])
+        self.assertTrue(failure["reason"].startswith("not executable by owner"), failure)
+
+    def test_pending_directory_still_records_failed_check(self):
+        self.put_check_record()
+        pending = self.check_record.with_name("one.pending.json")
+        pending.mkdir()
+        code, output, _ = self.call("check", "daily")
+        self.assertEqual(2, code)
+        self.assertIn("FAIL one (cannot write pending", output)
+        self.assertNotIn("NEW ", output)
+        self.assertTrue(pending.is_dir())
+        self.assertFalse(pending.with_name("one.pending-summaries.json").exists())
+        record = json.loads(self.check_record.read_text())
+        self.assertEqual("failed", record["result"])
+        failure, = record["failed"]
+        self.assertEqual("one", failure["module"])
+        self.assertIn("cannot write pending", failure["reason"])
+
+    def test_state_folders_files_and_lock_refuse_unsafe_entries(self):
+        self.assertEqual(10, self.call("check", "daily")[0])
+        self.assertEqual(0, self.call("commit", "daily")[0])
+        folder = self.check_record.parent
+        paths = (folder.parent.parent, folder.parent, folder, folder / "modules", folder / "modules" / "one", folder / "lock",
+                 folder / "one.baseline.json", folder / "one.summaries.json", self.check_record)
+        lstat = os.lstat
+        wrong_uid = os.geteuid() + 1
+        for path in paths:
+            with self.subTest(path=path.name, problem="symbolic link"):
+                saved = path.with_name(path.name + ".saved")
+                path.rename(saved)
+                path.symlink_to(saved)
+                try:
+                    code, output, _ = self.call("check", "daily")
+                    self.assertEqual(2, code)
+                    self.assertIn("symbolic link", output)
+                    self.assertTrue(path.is_symlink())
+                finally:
+                    path.unlink()
+                    saved.rename(path)
+            with self.subTest(path=path.name, problem="group or world writable"):
+                mode = stat.S_IMODE(path.stat().st_mode)
+                path.chmod(mode | stat.S_IWGRP)
+                try:
+                    code, output, _ = self.call("check", "daily")
+                    self.assertEqual(2, code)
+                    self.assertIn("group or world writable", output)
+                    self.assertEqual(mode | stat.S_IWGRP, stat.S_IMODE(path.stat().st_mode))
+                finally:
+                    path.chmod(mode)
+
+            def other_owner(candidate, *args, **kwargs):
+                result = lstat(candidate, *args, **kwargs)
+                if Path(candidate) == path:
+                    return SimpleNamespace(st_mode=result.st_mode, st_uid=wrong_uid)
+                return result
+
+            with self.subTest(path=path.name, problem="wrong owner"):
+                with patch.object(persona.os, "lstat", side_effect=other_owner):
+                    code, output, _ = self.call("check", "daily")
+                self.assertEqual(2, code)
+                self.assertIn("wrong owner", output)
+
+    def test_board_refuses_state_record_and_baseline_through_an_unsafe_folder(self):
+        self.assertEqual(10, self.call("check", "daily")[0])
+        self.assertEqual(0, self.call("commit", "daily")[0])
+        folder = self.check_record.parent
+        now = datetime.now().timestamp()
+        self.assertEqual("record", persona.board_health(now)["daily"]["source"])
+        folder.chmod(0o770)
+        health = persona.board_health(now)["daily"]
+        self.assertTrue(health["bad_record"])
+        self.assertIsNone(health["source"])
+
+    def test_commit_refuses_unsafe_pending_without_acknowledging(self):
+        log = self.root / "actions"
+        self.set_case(lines=[{"id": "item"}, {"mark": "cursor"}], log=str(log))
+        self.assertEqual(10, self.call("check", "daily")[0])
+        pending = self.check_record.with_name("one.pending.json")
+        saved = pending.with_name("saved.json")
+        pending.rename(saved)
+        pending.symlink_to(saved)
+        before = log.read_bytes()
+        code, output, _ = self.call("commit", "daily")
+        self.assertEqual(2, code)
+        self.assertIn("symbolic link", output)
+        self.assertEqual(before, log.read_bytes())
+        self.assertTrue(pending.is_symlink())
 
     def test_busy_check_leaves_record_alone(self):
         self.assertEqual(10, self.call("check", "daily")[0])
