@@ -72,7 +72,50 @@ class FinderKey(Review):
             await pilot.press("ctrl+k")
         await settle(pilot, lambda: isinstance(app.screen, fapp.FindScreen) and app.screen.shown, "the finder rows")
 
-    def test_ctrl_t_refuses_a_displaced_highlight_until_the_user_moves(self):
+    def test_ctrl_t_refuses_a_displaced_highlight_once_then_works_without_an_arrow_key(self):
+        refusal = "the highlighted row changed; check it, then press Ctrl-T again"
+
+        async def displace(app, pilot):
+            await self.open_finder(app, pilot)
+            screen = app.screen
+            listed = screen.query_one("#results")
+            listed.highlighted = next(i for i, row in enumerate(screen.shown) if row["name"] == "Stuck Session")
+            self.w.drop(sid="s1", fname="stuck.json")
+            self.w.reg("Atlas", "atlas", age=1, pid=test_app.standin.PARENT_PID)
+            if isinstance(app, fapp.JumpApp):
+                app.reload()
+            else:
+                app.refresh_now()
+            await settle(pilot, lambda: screen.highlighted_entry()["name"] == "Atlas", "the replacement row")
+            return screen
+
+        async def go(app, then):
+            async with app.run_test(size=(100, 30)) as pilot:
+                screen = await displace(app, pilot)
+                await pilot.press("ctrl+t")
+                self.assertEqual(self.review_notice(app), refusal)
+                self.assertEqual(self.events, [])
+                self.assertFalse(screen.displaced)
+                await then(pilot)
+                await settle(pilot, lambda: len(self.events) == 2, "the send and jump")
+                self.assertEqual(self.events, [("send", "atlas", send.DEFAULT_REVIEW_MESSAGE), ("jump", TTY)])
+
+        async def again(pilot):
+            await pilot.press("ctrl+t")
+
+        async def arrow(pilot):
+            await pilot.press("down", "up", "ctrl+t")
+
+        for build in (self.jump_app, self.board):
+            for name, then in (("a second Ctrl-T", again), ("an arrow key", arrow)):
+                with self.subTest(surface=build.__name__, then=name):
+                    self.events.clear()
+                    self.w.close()
+                    self.w = World()
+                    self.addCleanup(self.w.close)
+                    asyncio.run(go(build(), then))
+
+    def test_typing_clears_a_displaced_highlight_before_any_refusal(self):
         async def go(app):
             async with app.run_test(size=(100, 30)) as pilot:
                 await self.open_finder(app, pilot)
@@ -85,14 +128,14 @@ class FinderKey(Review):
                     app.reload()
                 else:
                     app.refresh_now()
-                await settle(pilot, lambda: screen.highlighted_entry()["name"] == "Atlas", "the replacement row")
-                for _ in range(2):
-                    await pilot.press("ctrl+t")
-                    self.assertEqual(self.review_notice(app), "the highlighted row changed; check it, then press Ctrl-T again")
-                    self.assertEqual(self.events, [])
-                await pilot.press("down", "up", "ctrl+t")
+                await settle(pilot, lambda: screen.displaced, "the displaced highlight")
+                for ch in "atl":
+                    await pilot.press(ch)
+                await settle(pilot, lambda: [e["name"] for e in screen.shown] == ["Atlas"], "the filter")
+                self.assertFalse(screen.displaced)
+                await pilot.press("ctrl+t")
                 await settle(pilot, lambda: len(self.events) == 2, "the send and jump")
-                self.assertEqual(self.events, [("send", "atlas", send.DEFAULT_REVIEW_MESSAGE), ("jump", TTY)])
+                self.assertEqual(self.events[0], ("send", "atlas", send.DEFAULT_REVIEW_MESSAGE))
 
         for build in (self.jump_app, self.board):
             with self.subTest(surface=build.__name__):

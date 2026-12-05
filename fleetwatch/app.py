@@ -1052,6 +1052,7 @@ class FindScreen(ModalScreen):
         event.stop()
         self.clear_note()
         self.refill(event.value)
+        self.displaced = False      # the user is typing, so the row shown is the one they are looking at
 
     def on_input_submitted(self, event):
         event.stop()
@@ -1073,6 +1074,8 @@ class FindScreen(ModalScreen):
         chosen = self.highlighted_entry()
         if chosen is not None:
             if self.displaced:
+                # The refusal puts the row on screen; the next Ctrl-T is the user's answer to it.
+                self.displaced = False
                 self.review_note("the highlighted row changed; check it, then press Ctrl-T again")
             elif os.environ.get("FLEETWATCH_DEMO"):
                 self.review_note("demo: Ctrl-T would send to %s" % chosen["name"])
