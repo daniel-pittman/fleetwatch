@@ -192,6 +192,28 @@ class StatusCLI(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("matches 3 items; candidates: abcd1234 Pick venue; ef567890 Pick venue", result.stderr)
 
+    def test_suggested_drops_work_with_a_reminder_and_two_dated_items(self):
+        first = {"what": "Pick venue", "kind": "todo", "due": "2026-12-10", "id": "abcd1234"}
+        second = {"what": "Pick venue", "kind": "todo", "due": "2026-12-11", "id": "ef567890"}
+        for kept, selectors in (([], ["abcd1234", "ef567890", "Pick venue"]),
+                                ([first], ["ef567890", "Pick venue"]),
+                                ([first, second], ["Pick venue"])):
+            with self.subTest(kept=kept):
+                self.store(first, second, remind=["Pick venue"])
+                payload = {"upcoming": kept}
+                drops = []
+                for selector in selectors:
+                    result = self.cli("write-status", *drops, payload=payload)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn("refusing to drop protected item", result.stderr)
+                    self.assertEqual(self.suggested_drop(result.stderr), selector)
+                    drops += ["--drop", selector]
+                result = self.cli("write-status", *drops, payload=payload)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                doc = json.loads(self.target.read_text())
+                self.assertEqual(doc["upcoming"], kept)
+                self.assertNotIn("remind", doc)
+
     def test_write_warns_once_per_carried_reminder(self):
         reminders = ["Pick a venue", "Pick a venue"]
         self.store(remind=reminders)
