@@ -14,6 +14,10 @@ it, because a guess could scrub less than you asked for or rename every stored e
     [board]
     name_suffixes = ["Team"]          # board: a trailing word cut from session names; default none
 
+    [iterm]
+    jump_window = false               # skip the second hotkey profile (Control-Shift-D, `fleetwatch
+                                      # jump`) that `fleetwatch iterm install` writes; default true
+
     [paths]
     data_dir = "~/.local/share/fleetwatch" # default $XDG_DATA_HOME/fleetwatch
     index_root = "..."                # default <data_dir>/indexes: one folder per index (corpus,
@@ -42,6 +46,10 @@ it, because a guess could scrub less than you asked for or rename every stored e
                                       # that may share Claude Code's foreground group when the board
                                       # sends a message; added to the built-in list; a shell is never
                                       # one. An invalid value adds nothing.
+
+    [jump]
+    review_message = "..."            # one line (at most 2000 characters) that Ctrl-T types into a
+                                      # session before jumping to it; an invalid value uses the default
 
     [bulletin]
     file = "bulletin.md"              # where `fleetwatch bulletin` reads and writes; relative to

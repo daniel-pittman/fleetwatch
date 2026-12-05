@@ -96,12 +96,6 @@ class Jump(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("no iTerm2 session", err)
 
-    def test_needs_a_name_or_id(self):
-        with contextlib.redirect_stderr(io.StringIO()):
-            with self.assertRaises(SystemExit) as cm:
-                jump.main([], io.StringIO(), io.StringIO())
-        self.assertEqual(cm.exception.code, 2)
-
     def test_bad_session_id_is_refused(self):
         rc, out, err, jt = self.run_jump(["--session-id", "x; rm -rf"])
         self.assertEqual(rc, 2)
