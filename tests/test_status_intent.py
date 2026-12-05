@@ -390,9 +390,11 @@ class StatusIntent(Tree):
         self.assertEqual(code, 0, err)
         self.assertEqual(self.doc()["upcoming"], [dated])
         self.assertEqual(self.doc()["remind"], [text])
+        # The text names a dated item and a reminder; the write keeps the dated item, so it drops the reminder.
         code, _, err = self.write_status({"upcoming": [dated]}, "--drop", text)
-        self.assertEqual(code, 2, err)
-        self.assertIn("matches 2 items", err)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.doc()["upcoming"], [dated])
+        self.assertNotIn("remind", self.doc())
         Path(self.target).write_text(json.dumps({"sessionId": "sid-9", "remind": [text]}))
         code, _, err = self.write_status({"upcoming": [{"what": text, "kind": "todo"}]})
         self.assertEqual(code, 1, err)

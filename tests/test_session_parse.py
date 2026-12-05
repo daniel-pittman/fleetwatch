@@ -86,7 +86,7 @@ class Transcripts(unittest.TestCase):
         self.assertNotIn("tool output", json.dumps(recs))
         self.assertEqual(recs[0]["sender_canon"], "owner")
         self.assertFalse(any(r.get("open") for r in recs))
-        self.assertEqual(st, dict(sessions=1, new=2, files_reparsed=1, removed=0, held=0))
+        self.assertEqual(st, dict(sessions=1, new=2, files_reparsed=1, removed=0, held=0, dropped_new=0))
 
     def test_cursor_resumes_from_the_open_exchange(self):
         self.write(user("Plan the irrigation", "2026-02-01T09:00:00Z"),
