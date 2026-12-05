@@ -594,9 +594,18 @@ class RetryTests(Tree):
             raise KeyboardInterrupt
 
         code, out, sleeps, ex = self.run_go("Quick Restart", sleeper=interrupt)
-        self.assertEqual(code, 1)
+        self.assertEqual(code, resume.INTERRUPTED)
+        self.assertEqual(code, 130)
         self.assertNotIn("Traceback", out)
         self.assertEqual(len([line for line in out.splitlines() if line.strip()]), 2)
+        ex.assert_not_called()
+
+    def test_ctrl_c_without_here_exits_130_not_a_refusal_code(self):
+        self.transcript("Asked Live")
+        with mock.patch.object(data, "build_records", side_effect=KeyboardInterrupt):
+            code, out, sleeps, ex = self.run_go("Asked Live", here=False)
+        self.assertEqual(code, 130)
+        self.assertEqual(out.strip(), "Interrupted; claude was not started.")
         ex.assert_not_called()
 
 
@@ -1591,7 +1600,7 @@ class LockTests(LockWorld):
             raise KeyboardInterrupt
 
         code, _, _, sleeps, _ = self.run_go(s, sleeper=interrupt)
-        self.assertEqual(code, 1)
+        self.assertEqual(code, 130)
         self.assertEqual(len(sleeps), 1)
         self.assertTrue(self.free_from_another_process(s))
 

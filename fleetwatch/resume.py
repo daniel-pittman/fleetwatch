@@ -31,6 +31,7 @@ IN_USE_S = 60
 RETRY_MARGIN_S = 2
 MAX_RETRIES = 2
 MAX_WAIT_S = 180
+INTERRUPTED = 130         # the shell's code for a command stopped by Control-C; a refusal is 1 or 3
 LOCK_FOLDER = "resume-locks"   # under fleetwatch's state folder: one lock file per session ID
 HOLDER_SETTLE_S = 0.2     # far longer than a new holder takes between its flock and writing its pid
 MAX_EPOCH = 4e10          # year 3000; parked.json is hand-editable and date_label must not overflow
@@ -810,7 +811,7 @@ def go(entry, paths, here, out=None):
             return exec_here(entry, out, hold)
     except KeyboardInterrupt:
         print("\nInterrupted; claude was not started.", file=out)
-        return 1
+        return INTERRUPTED
     except Blocked as b:
         # Freed before anything that can wait on a person, such as the jump prompt: if the session's
         # claude exits meanwhile, a resume in another window must not be refused for this one.
