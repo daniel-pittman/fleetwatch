@@ -891,7 +891,8 @@ class FindScreen(ModalScreen):
     FindScreen { align: center top; }
     FindScreen #finder { width: 72; max-width: 96%; height: auto; max-height: 80%; margin-top: 2;
                          border: round $primary; padding: 0 1; background: $surface; }
-    FindScreen OptionList { height: auto; max-height: 14; border: none; padding: 0; }
+    FindScreen OptionList { height: auto; max-height: 14; border: none; padding: 0;
+                            scrollbar-gutter: stable; scrollbar-size-vertical: 2; }
     FindScreen.-window #finder { width: 100%; max-width: 100%; height: 1fr; max-height: 100%; margin-top: 0; }
     FindScreen.-window OptionList { height: 1fr; max-height: 100%; }
     FindScreen.-window #note { height: 2; }
@@ -906,7 +907,7 @@ class FindScreen(ModalScreen):
         Binding("ctrl+t", "review", show=False, priority=True),
     ]
 
-    PLACEHOLDER = "Jump to session (Enter jumps, Ctrl-T asks it to review)"
+    PLACEHOLDER = "Jump to session · Ctrl-T review · Enter jump"
     NO_MATCH = "no matching session"
     LOADING = "loading sessions…"
 
@@ -917,6 +918,7 @@ class FindScreen(ModalScreen):
         self.entries = entries
         self.waiting = waiting
         self.shown = []
+        self.displaced = False
         self.note_text, self.note_kept = "", False
 
     def compose(self):
@@ -933,12 +935,14 @@ class FindScreen(ModalScreen):
 
     def room(self):
         """Columns a result row can use: the list's own width once laid out, else what the box will give it."""
-        width = self.query_one("#results", OptionList).size.width
-        if width:
-            return width - 2
-        if self.has_class("-window"):
-            return self.app.size.width - 6
-        return min(72, int(self.app.size.width * 0.96)) - 6
+        results = self.query_one("#results", OptionList)
+        width = results.size.width
+        if not width:
+            box = self.app.size.width
+            if not self.has_class("-window"):
+                box = min(72, int(box * 0.96))
+            width = box - 4  # finder border and padding
+        return width - 2 - results.styles.scrollbar_size_vertical
 
     def on_resize(self, event):
         if self.room() != getattr(self, "drawn", None):
@@ -953,7 +957,8 @@ class FindScreen(ModalScreen):
             for i, e in enumerate(self.shown):
                 if (e.get("sid"), e["name"]) == key:
                     self.query_one("#results", OptionList).highlighted = i
-                    break
+                    return
+            self.displaced = True
 
     def set_entries(self, entries):
         """New sessions for the open box: keep what has been typed, and the highlighted session while it
@@ -1004,21 +1009,22 @@ class FindScreen(ModalScreen):
             t.append(e["name"], style="bold")
             if e["persona"]:
                 t.append(" (%s)" % e["persona"])
-            group = e["group"]
+            group = "  " + e["group"] if e["group"] else ""
+            status = "  " + e["status"] if e["status"] else ""
             forms = e.get("counts") or ()
-            if forms:
-                tail = cell_len(group) + cell_len(e["status"]) + 4
-                for form in forms:
-                    if t.cell_len + 2 + form.cell_len + tail <= room:
-                        break
-                else:
-                    # A row that overflows wraps in the list; the counts and the status matter more than the group.
-                    group = ""
+            form = next((f for f in forms if t.cell_len + 2 + f.cell_len + cell_len(group + status) <= room),
+                        forms[-1] if forms else None)
+            counts_width = 2 + form.cell_len if form is not None else 0
+            # The list uses one line with an ellipsis. Keep the counts and status visible when the label is long.
+            label_room = room - counts_width - cell_len(status)
+            if t.cell_len + cell_len(group) > label_room:
+                group = ""
+            t.truncate(max(0, label_room - cell_len(group)), overflow="ellipsis")
+            if form is not None:
                 t.append("  ")
                 t.append_text(form)
-            if group:
-                t.append("  " + group, style="dim")
-            t.append("  " + e["status"], style="italic")
+            t.append(group, style="dim")
+            t.append(status, style="italic")
             lst.add_option(Option(t))
         if self.shown:
             lst.highlighted = 0
@@ -1049,13 +1055,25 @@ class FindScreen(ModalScreen):
         self.clear_note()
         chosen = self.highlighted_entry()
         if chosen is not None:
-            self.app.find_review(chosen["name"], chosen.get("sid"))
+            if self.displaced:
+                self.review_note("the highlighted row changed; check it, then press Ctrl-T again")
+            elif os.environ.get("FLEETWATCH_DEMO"):
+                self.review_note("demo: Ctrl-T would send to %s" % chosen["name"])
+            else:
+                self.app.find_review(chosen["name"], chosen.get("sid"))
+
+    def review_note(self, text):
+        if self.has_class("-window"):
+            self.note(text, keep=True)
+        else:
+            self.app.say(text)
 
     def action_step(self, d):
         self.clear_note()
         lst = self.query_one("#results", OptionList)
         if self.shown:
             lst.highlighted = max(0, min(len(self.shown) - 1, (lst.highlighted or 0) + d))
+            self.displaced = False
 
     def action_cancel(self):
         self.dismiss()
@@ -1622,6 +1640,8 @@ class FleetwatchApp(ReviewGate, App):
         self.rebuild()
         self.show_header()
         self.show_radar()
+        if type(self.screen) is FindScreen:
+            self.screen.set_entries(self.find_entries())
         self.query_one(TabBar).update_tabs(self.tab_counts(), self.active)
         # The first scan waits for the first snapshot, so reading transcripts never delays the first paint.
         if self.resume_data is None:
@@ -1967,7 +1987,7 @@ class FleetwatchApp(ReviewGate, App):
         for e in self.resume_rows.values():
             status = " ".join((["parked"] if e["parked"] else []) + resume.tags(e))
             date = data.date_label(e["last"], now)
-            # A row that wraps would hide the next result, so the folder takes only what is left.
+            # Rows end in an ellipsis when they overflow, so the folder takes only what is left.
             used = len(e["name"]) + len(date) + len(status) + (len(e["persona"]) + 3 if e["persona"] else 0)
             out.append({"sid": e["sid"], "name": e["name"], "persona": e["persona"], "updated": e["last"],
                         "fields": [e["name"], e["persona"] or "", find.exact(resume.short_folder(e["cwd"], 200))],
