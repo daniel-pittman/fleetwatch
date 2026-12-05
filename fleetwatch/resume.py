@@ -40,6 +40,8 @@ INTERRUPTED = 130         # the shell's code for a command stopped by Control-C;
 # and session folders, never this one.
 LOCK_FOLDER = ".fleetwatch-resume-locks"
 TAKEOVER_LOCK = ".takeover"   # in LOCK_FOLDER: one stale-lock takeover at a time (_take_over)
+# A takeover holds that lock for a stat and an unlink, so a longer wait means its holder is stopped or stuck.
+TAKEOVER_WAIT_S = 2
 HOLDER_SETTLE_S = 0.2     # far longer than a new holder takes between its flock and writing its pid
 MAX_EPOCH = 4e10          # year 3000; parked.json is hand-editable and date_label must not overflow
 LOOP_NOTE = "%s ran on a scheduled loop. A cron does not survive a session ending, so start its loop " \
@@ -602,8 +604,9 @@ def _take_over(fd, path):
 
     Takeovers run one at a time under the folder's takeover lock, and only a takeover ever unlinks, so the
     check and the unlink cannot be split by another resume replacing the file. The lock is held for a stat
-    and an unlink, and closed before anything can inherit it. A takeover that cannot run leaves the file in
-    place, and the second try is refused.
+    and an unlink, and closed before anything can inherit it; the wait for it is bounded (TAKEOVER_WAIT_S) so a
+    stopped holder cannot stall every later resume. A takeover that cannot run leaves the file in place, and
+    the second try is refused.
     """
     try:
         guard = os.open(os.path.join(os.path.dirname(path), TAKEOVER_LOCK),
@@ -611,7 +614,15 @@ def _take_over(fd, path):
     except OSError:
         return
     try:
-        fcntl.flock(guard, fcntl.LOCK_EX)
+        end = time.monotonic() + TAKEOVER_WAIT_S
+        while True:
+            try:
+                fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= end:
+                    return
+                time.sleep(0.01)
         if _same_file(fd, path):
             os.unlink(path)
     except OSError:

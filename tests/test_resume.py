@@ -1928,6 +1928,27 @@ class StaleLockTests(LockWorld):
             codes = sorted(p.wait(timeout=30) for p in procs)
             self.assertEqual((run, len(started), codes), (run, 1, [0, 3]))
 
+    def test_a_takeover_lock_held_elsewhere_is_waited_on_only_briefly(self):
+        import fcntl
+        s, _ = self.transcript("Takeover Busy")
+        self.orphan(s)
+        guard = os.open(os.path.join(os.path.dirname(self.lock_file(s)), resume.TAKEOVER_LOCK),
+                        os.O_RDWR | os.O_CREAT, 0o600)
+        self.addCleanup(os.close, guard)
+        fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # In this process the guard is held by another open file description, as a stopped resume would hold it.
+        result = []
+        worker = threading.Thread(target=lambda: result.append(self.run_go(s)), daemon=True)
+        start = time.time()
+        worker.start()
+        worker.join(timeout=resume.TAKEOVER_WAIT_S + 20)
+        self.assertFalse(worker.is_alive(), "the resume waited on the takeover lock without a bound")
+        code, out, err, _, ex = result[0]
+        self.assertLess(time.time() - start, resume.TAKEOVER_WAIT_S + 15)
+        self.assertEqual(code, 3, out + err)
+        self.assertIn("being resumed in another window", out)
+        ex.assert_not_called()
+
     def test_a_lock_file_replaced_between_open_and_flock_is_not_kept(self):
         s, _ = self.transcript("Replaced Under Us")
         real, calls = resume.fcntl.flock, []
