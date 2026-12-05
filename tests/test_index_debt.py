@@ -531,6 +531,28 @@ class WholeRegistryRuns(unittest.TestCase):
         self.assertIn("refused: its group is protected", out)
 
 
+_AUDIT = {"on": False, "paths": []}
+
+
+def _audit_hook(event, args):
+    if _AUDIT["on"] and event == "os.scandir":
+        _AUDIT["paths"].append(Path(os.fsdecode(args[0]) if args and args[0] is not None else "."))
+
+
+sys.addaudithook(_audit_hook)  # a hook cannot be removed, so it stays off until a test turns it on
+
+
+@contextlib.contextmanager
+def scandir_audit():
+    """The folders os.scandir read while the block ran, by audit event, on every Python."""
+    _AUDIT["paths"] = []
+    _AUDIT["on"] = True
+    try:
+        yield _AUDIT["paths"]
+    finally:
+        _AUDIT["on"] = False
+
+
 def docs_fixture(cls):
     """Borrow the docs-entry fixture of test_docs_entries (a joined session index, two folders of
     notes, TF-IDF builds) onto `cls`."""
@@ -728,18 +750,10 @@ class ShallowDocsWalk(unittest.TestCase):
             write(src / "plans" / "plan.md")
             for i in range(3):
                 write(src / "vendor" / ("pkg%d" % i) / "docs" / "README.md")
-            scanned = []
-            real = os.scandir
-
-            def scandir(path="."):
-                scanned.append(Path(path))
-                return real(path)
+            # Count folder reads with the os.scandir audit event rather than by patching os or
+            # pathlib internals, whose shapes change between Python versions (3.14's globber).
             spec = {"path": str(src), "include": ["*.md", "*/*.md"], "label": "notes"}
-            with contextlib.ExitStack() as stack:
-                stack.enter_context(mock.patch.object(os, "scandir", scandir))
-                globber = getattr(glob, "_StringGlobber", None)
-                if globber is not None:  # Newer pathlib saves scandir as a static method.
-                    stack.enter_context(mock.patch.object(globber, "scandir", staticmethod(scandir)))
+            with scandir_audit() as scanned:
                 res = doc_corpus.convert_docs([spec], root / "corpus", root / "state" / "m.json",
                                               PassScanner())
             self.assertEqual(sorted(res["changed"]), ["notes/plans/plan.md", "notes/top.md"])
