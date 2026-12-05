@@ -101,6 +101,17 @@ def is_agent_caller(caller):
         word in (caller.sign or "").lower() for word in ("codex", "agy", "antigravity", "agent"))
 
 
+def _usable_record(path):
+    """True when a Claude session record names the session and carries its id."""
+    try:
+        record = data.load_json(path)
+    except (OSError, ValueError):
+        return False
+    return (isinstance(record, dict) and isinstance(record.get("name"), str)
+            and bool(record["name"].strip()) and isinstance(record.get("sessionId"), str)
+            and bool(record["sessionId"]))
+
+
 def classify_caller(paths=None, ppids=None, start_pid=None, environ=None, stdin=None):
     """Identify a Claude session, its delegated agent, an owner, or an untrusted caller."""
     paths = paths or data.default_paths()
@@ -114,6 +125,7 @@ def classify_caller(paths=None, ppids=None, start_pid=None, environ=None, stdin=
     session = None
     session_pid = None
     agent_seen = False
+    claude_without_record = False
     while isinstance(pid, int) and pid > 1 and pid not in seen and len(seen) < 512:
         seen.add(pid)
         process_name = getattr(ppids, "process_name", None)
@@ -145,11 +157,17 @@ def classify_caller(paths=None, ppids=None, start_pid=None, environ=None, stdin=
                     record["sessionId"]:
                 session = (data.clean(record["name"]).strip(), record["sessionId"])
                 session_pid = pid
+        if session is None and claude_process and not _usable_record(path):
+            claude_without_record = True
         pid = ppids.get(pid)
     if session is not None:
         if agent_seen or (session_pid != first_pid and sign):
             return Caller("delegated", session, sign)
         return Caller("session", session)
+    if claude_without_record:
+        # A Claude process whose session record cannot be read must never fall through to the
+        # owner: an agent can obtain a tty and pass owner-only checks.
+        return Caller("untrusted", sign="Claude process with no readable session record")
     if sign:
         return Caller("untrusted", sign=sign)
     if getattr(ppids, "process_unreadable", False) or getattr(ppids, "unreadable", False):

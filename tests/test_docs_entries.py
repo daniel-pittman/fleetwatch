@@ -21,6 +21,7 @@ from fleetwatch.memory import doc_corpus, refresh  # noqa: E402
 from fleetwatch.search import engine  # noqa: E402
 
 NAME = "fleet-dev-session"
+REAL_CLASSIFY = indexes.classify_caller
 
 
 class DocsEntries(unittest.TestCase):
@@ -308,6 +309,27 @@ class DocsEntries(unittest.TestCase):
         hits = self.search("kestrel")
         self.assertTrue(hits)
         self.assertTrue(all("marks" not in r["path"] for r in hits))
+
+    def test_a_claude_ancestor_without_a_record_cannot_add_an_allowed_name_from_a_tty(self):
+        folder = self.course_folder()
+        self.join()
+        before = self.digest()
+        sessions = Path(os.environ["FLEETWATCH_SESSIONS_DIR"])
+
+        class Tree(dict):
+            def process_name(self, pid):
+                return "/opt/bin/claude" if pid == 500 else None
+
+        stand_in = Tree({600: 500, 500: 1})
+        tty = mock.Mock(isatty=lambda: True)
+        self.assertFalse((sessions / "500.json").exists())
+        with mock.patch.object(indexes, "classify_caller", side_effect=lambda *a, **k: REAL_CLASSIFY(
+                {"sessions": str(sessions)}, stand_in, 600, {}, tty)):
+            code, out, err = self.run_cli("docs", "add", NAME, "--docs", str(folder),
+                                          "--label", "course", "--allow-name", "instructor-notes")
+        self.assertEqual(code, 3)
+        self.assertIn("Claude process with no readable session record", err)
+        self.assertEqual(self.digest(), before)
 
     def test_a_session_cannot_add_an_allowed_name_for_itself(self):
         folder = self.course_folder()
