@@ -275,17 +275,17 @@ class SettingsBoardOptions(SettingsBase):
         self.assertNotIn("*", tabs)
         self.assertNotIn("6 Settings ·", tabs)
 
-    def test_mixed_suffix_list_is_invalid_on_startup_and_refresh(self):
+    def test_mixed_suffix_list_is_flagged_on_startup_and_refresh(self):
         self.put('[board]\nstart_tab = "settings"\nname_suffixes = [1, "Session"]\n')
 
         async def steps(app, pilot):
             self.assertIn("list entries must be text", self.tab_text(app))
-            self.assertIn("the default applies", self.tab_text(app))
-            self.assertEqual(settings.name_suffixes(), [])
+            self.assertIn("ignored", self.tab_text(app))
+            self.assertEqual(settings.name_suffixes(), ["Session"])
             app.rebuild_settings()
             await pilot.pause()
             self.assertIn("list entries must be text", self.tab_text(app))
-            self.assertEqual(fapp.data.short_name("Example Session"), "Example Session")
+            self.assertEqual(fapp.data.short_name("Example Session"), "Example")
 
         self.run_app(steps)
 

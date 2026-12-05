@@ -144,12 +144,26 @@ except ValueError:
 # lock freshness (refresh_all)
 import time  # noqa: E402
 from fleetwatch.memory import refresh as ra  # noqa: E402
+import subprocess  # noqa: E402
 old_t = time.time() - ra.LOCK_STALE_S - 600
+gone = subprocess.Popen([sys.executable, "-c", "pass"])
+gone.wait()                                  # a process ID that no longer runs
+ld = Path(tempfile.mkdtemp())
+with ra.Lock(ld) as held:
+    (held.path / ra.LOCK_PID_FILE).write_text("%d\n" % gone.pid)
+    with ra.Lock(ld) as second:
+        check("lock from a dead run is broken", second is not None)
+ld = Path(tempfile.mkdtemp())
+with ra.Lock(ld) as held:
+    (held.path / ra.LOCK_PID_FILE).unlink()
+    os.utime(held.path, (old_t, old_t))
+    with ra.Lock(ld) as second:
+        check("old lock with no recorded holder is broken", second is not None)
 ld = Path(tempfile.mkdtemp())
 with ra.Lock(ld) as held:
     os.utime(held.path, (old_t, old_t))
     with ra.Lock(ld) as second:
-        check("stale lock from a dead run is broken", second is not None)
+        check("a live holder keeps its lock however old", second is None)
 ld = Path(tempfile.mkdtemp())
 with ra.Lock(ld) as held:
     os.utime(held.path, (old_t, old_t))

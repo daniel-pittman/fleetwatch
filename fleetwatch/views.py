@@ -980,7 +980,7 @@ def settings_nodes(raw, inline=()):
             head.append(clean(opt.shown(value)))
             if problem:
                 head.append("  (%s)" % (("these words are ignored: %s" % problem) if isinstance(value, list)
-                                        and opt.type is list and settings.all_text(value)
+                                        and opt.type is list
                                         else "not used: %s; the default applies" % problem),
                             style=RED)
             if (opt.section, opt.key) in inline:

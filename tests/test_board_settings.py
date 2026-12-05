@@ -111,9 +111,9 @@ class Readers(unittest.TestCase):
         raw = board('name_suffixes = ["Team", "Two Words", "x\\ty", "", "Lane"]\n')
         self.assertEqual(settings.name_suffixes(raw), ["Team", "Lane"])
 
-    def test_a_non_text_entry_invalidates_the_whole_suffix_list(self):
+    def test_a_non_text_entry_is_dropped_and_the_rest_still_apply(self):
         raw = board('name_suffixes = [1, "Session"]\n')
-        self.assertEqual(settings.name_suffixes(raw), [])
+        self.assertEqual(settings.name_suffixes(raw), ["Session"])
         self.assertEqual(se.current(se.option("board", "name_suffixes"), raw)[1],
                          "list entries must be text")
 

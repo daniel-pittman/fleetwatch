@@ -186,9 +186,11 @@ def _board(raw):
 
 
 def name_suffixes(raw=None):
-    """The words `[board] name_suffixes` cuts from session names: the entries that may be words, else none."""
+    """The words `[board] name_suffixes` cuts from session names: the entries that may be words, else
+    none. An entry that is not a word (a number, a blank) is dropped and the rest still apply; the
+    Settings tab's validator reports the list as invalid so the bad entry is visible there."""
     words = _board(raw).get("name_suffixes")
-    if not isinstance(words, list) or not all_text(words):
+    if not isinstance(words, list):
         return []
     return [w.strip() for w in words if check_suffix_word(w) is None]
 
