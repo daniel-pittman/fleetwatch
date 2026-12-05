@@ -166,5 +166,78 @@ class LockHolder(unittest.TestCase):
         self.assertIsNotNone(index_health._lock_age(str(self.state.parent.parent), "demo"))
 
 
+class OrphanedBuild(unittest.TestCase):
+    """A build outlives a SIGKILLed refresh (it runs in its own session) and can publish on its
+    own: the next refresh clears the pending marker instead of building again."""
+    setUp = rr.Reconcile.setUp
+    refresh = rr.Reconcile.refresh
+
+    def killed_during_build(self):
+        """A refresh whose build was cut off, as a SIGKILL leaves it: the marker stays and no
+        database was published."""
+        ix, _ = self.refresh()
+        rr.transcript(self.a / (rr.SIDS[2] + ".jsonl"), 3, "gate hinge")
+        with self.assertRaises(RuntimeError):
+            self.refresh(fail=True)
+        self.assertTrue(ix.build_marker().exists())
+        return ix
+
+    def test_a_build_that_published_after_the_marker_clears_it_without_rebuilding(self):
+        ix = self.killed_during_build()
+        ix.build_rules_file().unlink()
+        later = ix.build_marker().stat().st_mtime + 5
+        ix.index_file.write_text("published by the orphaned build")
+        os.utime(ix.index_file, (later, later))
+        self.builds.clear()
+        ix, info = self.refresh()
+        self.assertEqual(self.builds, [])
+        self.assertFalse(info["built"] or info["build_retried"])
+        self.assertFalse(ix.build_marker().exists())
+        self.assertEqual(json.loads(ix.build_rules_file().read_text())["fingerprint"],
+                         ix.rules_fingerprint())
+
+    def test_a_marker_newer_than_the_database_still_rebuilds(self):
+        ix = self.killed_during_build()
+        earlier = ix.build_marker().stat().st_mtime - 5
+        os.utime(ix.index_file, (earlier, earlier))
+        self.builds.clear()
+        ix, info = self.refresh()
+        self.assertEqual(self.builds, ["demo"])
+        self.assertTrue(info["build_retried"])
+
+    def test_a_marker_from_an_earlier_release_still_rebuilds_or_clears(self):
+        ix = self.killed_during_build()
+        ix.build_marker().write_text("2026-04-01T10:00:00-06:00\n")     # the older plain-text form
+        later = ix.build_marker().stat().st_mtime + 5
+        os.utime(ix.index_file, (later, later))
+        self.builds.clear()
+        ix, info = self.refresh()
+        self.assertEqual(self.builds, [])
+        self.assertFalse(ix.build_marker().exists())
+
+
+class DeadTempFiles(unittest.TestCase):
+    """Temp databases of builds that are gone are removed before the corpus is read, and under
+    the build lock every other build's temp file is from a build that is gone, whatever process
+    now has its ID."""
+
+    def test_dead_temp_files_go_even_when_chunk_collection_fails(self):
+        import tempfile
+        from fleetwatch.search import engine
+        from test_search_library import GARDEN, make_index
+        with tempfile.TemporaryDirectory() as tmp:
+            d = make_index(tmp, "garden", GARDEN)
+            (d / "index").mkdir()
+            dead = d / "index" / ("garden.sqlite.tmp.%d" % dead_pid())
+            reused = d / "index" / ("garden.sqlite.tmp.%d" % os.getppid())     # a live, unrelated process
+            for p in (dead, reused):
+                p.write_text("left behind")
+            with mock.patch.object(engine, "collect_chunks", side_effect=RuntimeError("unreadable")), \
+                    self.assertRaises(RuntimeError):
+                engine.Index(d).build()
+            self.assertFalse(dead.exists())
+            self.assertFalse(reused.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

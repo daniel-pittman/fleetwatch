@@ -680,14 +680,38 @@ class Index:
         """Build when `needed` or when an earlier build failed. Returns (built, seconds, line,
         retried) and raises what build() raises, leaving the marker for the next run."""
         marker = self.build_marker()
-        retried = marker.exists()
+        retried = marker.exists() and not self.published_since(marker)
         if not (needed or retried):
             return False, 0, "", False
         self.state.mkdir(parents=True, exist_ok=True)
-        marker.write_text(now_iso() + "\n")
+        marker.write_text(json.dumps({"started": now_iso(),
+                                      "fingerprint": self.rules_fingerprint()}) + "\n")
         build_s, line = self.build()
         marker.unlink()
         return True, build_s, line, retried
+
+    def published_since(self, marker):
+        """Whether a build published the database after `marker` was written, and the marker is
+        now cleared. A build runs in its own session, so it outlives a refresh killed with
+        SIGKILL and can publish the corpus that refresh wrote before the marker. A run that
+        finds the database newer than the marker and changes the corpus itself builds anyway, so
+        only an unchanged corpus relies on that build. The database gets the check a build gets
+        (check_docs_built raises and keeps the marker), and the privacy rules the marker recorded
+        become its recorded rules."""
+        try:
+            if self.index_file.stat().st_mtime <= marker.stat().st_mtime:
+                return False
+        except OSError:
+            return False
+        self.check_docs_built()
+        try:
+            fingerprint = json.loads(marker.read_text()).get("fingerprint")
+        except (OSError, ValueError, AttributeError):
+            fingerprint = None      # an earlier release wrote only a time
+        if fingerprint:
+            self.build_rules_file().write_text(json.dumps({"fingerprint": fingerprint}))
+        marker.unlink(missing_ok=True)
+        return True
 
     def build(self):
         t = time.time()

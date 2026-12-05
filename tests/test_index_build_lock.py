@@ -110,8 +110,8 @@ class TempFiles(unittest.TestCase):
             idx = d / "index"
             idx.mkdir()
             legacy = idx / "garden.sqlite.tmp"     # an older release's fixed name, maybe mid-build
-            live = idx / ("garden.sqlite.tmp.%d" % sleeper(self))
-            for p in (legacy, live):
+            other = idx / ("other.sqlite.tmp.%d" % sleeper(self))     # another index's build
+            for p in (legacy, other):
                 p.write_text("another build's file")
             real_connect, opened = engine.sqlite3.connect, []
 
@@ -125,17 +125,19 @@ class TempFiles(unittest.TestCase):
             self.assertEqual(opened, [idx / ("garden.sqlite.tmp.%d" % os.getpid())])
             self.assertFalse(opened[0].exists())
             self.assertTrue(legacy.exists())
-            self.assertTrue(live.exists())
+            self.assertTrue(other.exists())
 
-    def test_a_build_removes_temp_files_left_by_dead_builds_and_keeps_live_ones(self):
+    def test_a_build_removes_temp_files_left_by_builds_that_no_longer_hold_the_lock(self):
+        # Every build that writes a pid-named temp file holds the build lock while it exists,
+        # so under the lock one named for a live process is from a build whose ID was reused.
         with tempfile.TemporaryDirectory() as tmp:
             d = make_index(tmp, "garden", GARDEN)
             idx = d / "index"
             idx.mkdir()
             gone = dead_pid()
-            dead = [idx / ("garden.sqlite.tmp.%d" % gone), idx / ("garden.sqlite.tmp.%d-journal" % gone)]
-            kept = [idx / ("garden.sqlite.tmp.%d" % sleeper(self)), idx / "garden.sqlite.tmp",
-                    idx / ("other.sqlite.tmp.%d" % gone)]
+            dead = [idx / ("garden.sqlite.tmp.%d" % gone), idx / ("garden.sqlite.tmp.%d-journal" % gone),
+                    idx / ("garden.sqlite.tmp.%d" % sleeper(self))]
+            kept = [idx / "garden.sqlite.tmp", idx / ("other.sqlite.tmp.%d" % gone)]
             for p in dead + kept:
                 p.write_text("left behind")
             engine.Index(d).build()
