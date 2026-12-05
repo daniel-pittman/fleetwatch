@@ -11,6 +11,11 @@ case-insensitively as substrings by default. Prefix an entry with `word:` to req
 non-word characters or the start or end of the line around the term. `#` starts a
 comment. Keep this file outside the repository.
 
+`allow owner/repo: term` exempts that term from the private list for the named
+repository. Use `--repo owner/repo` to name the target of a `--text` scan. Tracked
+files, messages, and history use the checkout's origin remote. Without a known
+target, all private terms apply.
+
 When FLEETWATCH_LEAK_TERMS is not set, ~/.config/fleetwatch-leak-terms.txt is used if it
 exists. CI has neither, so it applies the public rules only.
 
@@ -22,6 +27,7 @@ Usage:
     leak_check.py --authors RANGE     scan only the author and committer addresses in RANGE
     leak_check.py --text FILE         scan one body (an issue, a pull request, a comment) before
                                       posting it; FILE "-" reads stdin
+    --repo OWNER/REPO                 target repository for --text, for private term exemptions
     --root PATH                       the repository to scan; default: the current folder's
 
 Exit status: 0 clean, 1 a hit, 2 a usage error.
@@ -31,9 +37,12 @@ import os
 import re
 import subprocess
 import sys
+from urllib.parse import urlsplit
 
 ENV_TERMS = "FLEETWATCH_LEAK_TERMS"
 DEFAULT_TERMS = os.path.join("~", ".config", "fleetwatch-leak-terms.txt")
+REPO_ID = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+TERM_ALLOW = re.compile(r"allow (" + REPO_ID.pattern + r"):\s*(.+)")
 
 # Placeholder user names that may appear in a path.
 FICTIONAL_USERS = {
@@ -124,21 +133,33 @@ def allowed(path, category, excerpt):
     return any(path == p and category == c and (e is None or e == excerpt) for p, c, e in ALLOWED)
 
 
-def load_terms(path=None):
+def load_terms(path=None, *, repo=None):
     """Load lowercase substrings and whole-word patterns from the private term file."""
     path = path or os.environ.get(ENV_TERMS)
     if not path:
         return []
     with open(os.path.expanduser(path), encoding="utf-8") as fh:
         lines = [ln.split("#", 1)[0].strip() for ln in fh]
-    terms = []
+
+    entries = []
+    exempt = set()
     for line in lines:
-        if line.startswith("word:"):
-            word = line.removeprefix("word:").strip()
-            if word:
-                terms.append(re.compile(r"(?<!\w)" + re.escape(word) + r"(?!\w)", re.IGNORECASE))
+        if rule := TERM_ALLOW.fullmatch(line):
+            if rule[1] == repo:
+                exempt.add(rule[2].lower())
         elif line:
-            terms.append(line.lower())
+            entries.append(line)
+
+    terms = []
+    for line in entries:
+        whole_word = line.startswith("word:")
+        term = line.removeprefix("word:").strip()
+        if not term or term.lower() in exempt:
+            continue
+        if whole_word:
+            terms.append(re.compile(r"(?<!\w)" + re.escape(term) + r"(?!\w)", re.IGNORECASE))
+        else:
+            terms.append(term.lower())
     return terms
 
 
@@ -348,6 +369,29 @@ def git_toplevel(folder):
     return probe.stdout.strip() if probe.returncode == 0 else None
 
 
+def origin_repo(root):
+    """Return the origin remote's owner/repo if its URL identifies one."""
+    probe = subprocess.run(["git", "-C", root, "remote", "get-url", "origin"], capture_output=True, text=True)
+    if probe.returncode != 0:
+        return None
+    remote = probe.stdout.strip()
+    if "://" in remote:
+        try:
+            url = urlsplit(remote)
+        except ValueError:
+            return None
+        if not url.hostname or url.scheme == "file":
+            return None
+        path = url.path.removeprefix("/")
+    else:
+        scp = re.fullmatch(r"(?:[^@/:\s]+@)?(?:\[[^\]]+\]|[^@/:\s]+):/?(.+)", remote)
+        if not scp:
+            return None
+        path = scp[1]
+    repo = path.rstrip("/").removesuffix(".git")
+    return repo if REPO_ID.fullmatch(repo) else None
+
+
 def parse_args(argv):
     p = argparse.ArgumentParser(prog="leak_check.py", description=__doc__.split("\n", 1)[0])
     mode = p.add_mutually_exclusive_group()
@@ -356,14 +400,30 @@ def parse_args(argv):
     mode.add_argument("--authors", metavar="RANGE",
                       help="scan only the author and committer addresses in a revision range")
     mode.add_argument("--text", metavar="FILE", help="scan one body before posting it; - reads stdin")
+    p.add_argument("--repo", metavar="OWNER/REPO", help="target repository for --text, for private term exemptions")
     p.add_argument("--root", metavar="PATH", help="the repository to scan (default: the current folder's)")
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    if args.repo is not None:
+        if args.text is None:
+            p.error("--repo requires --text")
+        if not REPO_ID.fullmatch(args.repo):
+            p.error("--repo must be in owner/repo form")
+    return args
 
 
 def main(argv):
     args = parse_args(argv[1:])
+    repo = args.repo
+    if args.text is None:
+        folder = args.root or os.getcwd()
+        root = git_toplevel(folder)
+        if root is None:
+            print("leak_check.py: %s is not inside a git repository; name one with --root" % folder, file=sys.stderr)
+            return 2
+        if args.authors is None:
+            repo = origin_repo(root)
     path = terms_path()
-    terms = load_terms(path) if path else []
+    terms = load_terms(path, repo=repo) if path else []
     if not path:
         print("note: no private term list (%s is not set and %s does not exist); public rules only"
               % (ENV_TERMS, DEFAULT_TERMS), file=sys.stderr)
@@ -376,11 +436,6 @@ def main(argv):
         hits = scan_text(text, terms)
         report_text(hits, terms)
         return 1 if hits else 0
-    root = git_toplevel(args.root or os.getcwd())
-    if root is None:
-        print("leak_check.py: %s is not inside a git repository; name one with --root"
-              % (args.root or os.getcwd()), file=sys.stderr)
-        return 2
     if args.messages is not None:
         found = scan_messages(root, args.messages, terms)
     elif args.history is not None:

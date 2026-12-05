@@ -312,6 +312,18 @@ class TextMode(ScriptRun):
         self.assertEqual(hit.returncode, 1, hit.stdout + hit.stderr)
         self.assertEqual(hit.stdout, "line 1: private term\n")
 
+    def test_a_repo_allowance_is_limited_to_the_named_text_target(self):
+        repo = "example-org/widget"
+        terms = self.write_file("terms.txt", f"allow {repo}: {INVENTED_TERM.upper()}\nword: {INVENTED_TERM}\n")
+        env = dict(self.env, FLEETWATCH_LEAK_TERMS=terms)
+        body = self.body(f"a {INVENTED_TERM} here\n")
+        clean = self.run_script("--text", body, "--repo", repo, env=env)
+        self.assertEqual((clean.returncode, clean.stdout, clean.stderr), (0, "", ""))
+        for target in ((), ("--repo", "example-org/other"), ("--repo", "other-org/widget")):
+            with self.subTest(target=target):
+                hit = self.run_script("--text", body, *target, env=env)
+                self.assertEqual((hit.returncode, hit.stdout, hit.stderr), (1, "line 1: private term\n", ""))
+
     def test_a_private_term_is_redacted_from_other_findings(self):
         terms = self.write_file("terms.txt", f"{INVENTED_TERM}\n")
         env = dict(self.env, FLEETWATCH_LEAK_TERMS=terms)
@@ -388,6 +400,38 @@ class RootOption(ScriptRun):
                 self.assertEqual(hit.returncode, 1, hit.stdout + hit.stderr)
                 self.assertIn("<redacted>: private term", hit.stdout)
                 self.assertNotIn(INVENTED_TERM, hit.stdout + hit.stderr)
+
+    def test_git_modes_use_only_the_checkouts_origin_for_allowances(self):
+        repo = "example-org/widget"
+        terms = self.write_file("terms.txt", f"{INVENTED_TERM}\nallow {repo}: {INVENTED_TERM}\n")
+        env = dict(self.env, FLEETWATCH_LEAK_TERMS=terms)
+        self.write_file(os.path.join("other", "a.txt"), f"a {INVENTED_TERM} here\n")
+        self.git("add", "a.txt")
+        self.git("commit", "-qm", f"mention {INVENTED_TERM}")
+        self.git("remote", "add", "upstream", f"https://example.com/{repo}.git")
+        modes = ((), ("--messages", "HEAD^..HEAD"), ("--history", "HEAD^..HEAD"))
+
+        for mode in modes:
+            with self.subTest(mode=mode, origin=None):
+                hit = self.run_script(*mode, "--root", self.repo, env=env)
+                self.assertEqual(hit.returncode, 1, hit.stdout + hit.stderr)
+                self.assertIn("private term", hit.stdout)
+
+        self.git("remote", "add", "origin", "https://example.com/example-org/other.git")
+        for remote, status in (
+            ("https://example.com/example-org/other.git", 1),
+            ("file:///example-org/widget", 1),
+            (f"https://example.com/{repo}.git", 0),
+            (f"ssh://example.com:2222/{repo}", 0),
+            (f"git@example.com:{repo}.git", 0),
+        ):
+            self.git("remote", "set-url", "origin", remote)
+            for mode in modes:
+                with self.subTest(origin=remote, mode=mode):
+                    proc = self.run_script(*mode, "--root", self.repo, env=env)
+                    self.assertEqual(proc.returncode, status, proc.stdout + proc.stderr)
+                    self.assertEqual(bool(proc.stdout), bool(status), proc.stdout)
+                    self.assertNotIn(INVENTED_TERM, proc.stdout + proc.stderr)
 
     def test_outside_a_repository_it_says_so(self):
         proc = self.run_script(cwd=self.home)

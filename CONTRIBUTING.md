@@ -104,6 +104,12 @@ case-insensitively. Prefix an entry with `word:` to require non-word characters 
 start or end of the line around the term. For example, `word: pebble` matches `Pebble`
 and `(pebble)`, while a plain `pebble` entry also matches `pebbles`.
 
+Add `allow example-org/widget: pebble` to exempt `pebble` in `example-org/widget`.
+The exemption applies to both plain and `word:` entries for that term. Use
+`--text body.md --repo example-org/widget` to identify the target when scanning a
+body. Tracked-file, `--messages`, and `--history` scans use the checkout's `origin`
+remote. The term applies as usual when the target is another repository or is unknown.
+
 ## What runs on a pull request
 
 - **CI** runs ruff, the leak check and the full test suite. The `CI gate` check summarizes
