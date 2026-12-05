@@ -492,16 +492,12 @@ def breakdown(needs=(), todos=(), sessions=(), now=None):
     return counts
 
 
-def _group_head_forms(group, counts, sessions=None):
-    """(F1, F2, F3) Text forms for a group header, widest first; only nonzero kinds, urgent first."""
+def _count_parts(counts):
+    """(F1, F2, F3) lists of (text, style) for the nonzero kinds in `counts`, urgent first, or None when
+    nothing is counted. F1 spells the kinds out, F2 shortens them, F3 is the marker form."""
     items = [(k, counts.get(k, 0)) for k in BREAKDOWN_KINDS if counts.get(k, 0)]
     if not items:
-        if sessions is None:
-            return (_row_text([(group, "bold")]),)
-        return (
-            _row_text([(group, "bold"), (" · ", DIM), (plural(sessions, "session"), DIM)]),
-            _row_text([(group, "bold"), (" · ", DIM), ("%d" % sessions, DIM)]),
-        )
+        return None
 
     def style_of(k):
         return RED if k in ("prompt", "overdue") else ""
@@ -521,23 +517,54 @@ def _group_head_forms(group, counts, sessions=None):
         return "%d %s" % (n, {"prompt": "stuck", "question": "q", "overdue": "overdue",
                               "today": "today", "todo": "to-do"}[k])
 
-    f1 = [(group, "bold")]
-    f2 = [(group, "bold")]
-    f3 = [(group, "bold")]
-    if sessions is not None:
-        f1 += [(" · ", DIM), (plural(sessions, "session"), DIM)]
-        f2 += [(" · ", DIM), ("%d" % sessions, DIM)]
-        f3 += [(" · ", DIM), ("%d" % sessions, DIM)]
-    for k, n in items:
-        st = style_of(k)
-        f1 += [(" · ", DIM), (label_f1(k, n), st)]
-        f2 += [(" · ", DIM), (label_f2(k, n), st)]
-    f3.append((" · ", DIM))
+    f1, f2, f3 = [], [], []
     for i, (k, n) in enumerate(items):
+        st = style_of(k)
         if i:
+            f1.append((" · ", DIM))
+            f2.append((" · ", DIM))
             f3.append((" ", ""))
-        f3.append(("%s%d" % (BREAKDOWN_MARKERS[k], n), style_of(k)))
-    return (_row_text(f1), _row_text(f2), _row_text(f3))
+        f1.append((label_f1(k, n), st))
+        f2.append((label_f2(k, n), st))
+        f3.append(("%s%d" % (BREAKDOWN_MARKERS[k], n), st))
+    return f1, f2, f3
+
+
+def _group_head_forms(group, counts, sessions=None):
+    """(F1, F2, F3) Text forms for a group header, widest first; only nonzero kinds, urgent first."""
+    parts = _count_parts(counts)
+    if parts is None:
+        if sessions is None:
+            return (_row_text([(group, "bold")]),)
+        return (
+            _row_text([(group, "bold"), (" · ", DIM), (plural(sessions, "session"), DIM)]),
+            _row_text([(group, "bold"), (" · ", DIM), ("%d" % sessions, DIM)]),
+        )
+    forms = [[(group, "bold")] for _ in range(3)]
+    if sessions is not None:
+        for form, label in zip(forms, (plural(sessions, "session"), "%d" % sessions, "%d" % sessions)):
+            form += [(" · ", DIM), (label, DIM)]
+    for form, part in zip(forms, parts):
+        form += [(" · ", DIM)] + part
+    return tuple(_row_text(f) for f in forms)
+
+
+def session_counts(view, now):
+    """{session ident: per-kind counts} for each top-level session row, by the Sessions tab's rule: its
+    prompts (helpers' included) and questions, and the to-dos whose first report is its own."""
+    todos = timeline_rows(view["timeline"])
+    out = {}
+    for x in view["rows"]:
+        home = ident(x["r"])
+        mine = [r for r in todos if r["owners"] and r["owners"][0][0] == home]
+        out[home] = breakdown(sessions=[x], todos=mine, now=now)
+    return out
+
+
+def count_forms(counts):
+    """(F1, F2, F3) Text forms of one session's counts, widest first, or () when none are waiting."""
+    parts = _count_parts(counts)
+    return tuple(_row_text(p) for p in parts) if parts else ()
 
 
 def _group_node(tab, group, count, kids, counts=None, sessions=None, key=None):

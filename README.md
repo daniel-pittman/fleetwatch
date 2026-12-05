@@ -163,6 +163,7 @@ The board loads the memory layers only for the `search` and `index` commands, so
     fleetwatch park [name] --note "what it is waiting on"
     fleetwatch unpark [name]
     fleetwatch prune [--yes] [--include-named] [--restore NAME] [--quiet 3d]
+    fleetwatch jump [NAME | --session-id ID]
     fleetwatch iterm install | status | uninstall
     fleetwatch --demo [--once]
 
@@ -180,7 +181,9 @@ Sessions shows a second line when the persona named in its status matches a conf
 
 Mouse: a single click selects a row, a double click does what Enter does (a section header folds, a session row jumps), a click on a row's fold arrow (`▸` or `▾`) folds or unfolds it, and a click on a tab label switches to that tab.
 
-Keys: up/down or `j`/`k` move, PgUp/PgDn and the wheel scroll, Enter (or `g`) jumps to the row's session in iTerm2 (an item shared by several sessions first asks which one), `t` types a message into the Claude Code prompt of the session the row is about (see Send a message to a session), Space toggles a row open or closed (right arrow opens, left arrow closes), `e` and `c` open and close every row in the tab, `z` flips between all open and all closed, `s` changes the tab's sort order, `G` groups every tab by project folder (on Your to-dos it cycles by day, by project folder and no groups), `m` moves the highlighted session to another group, `/` finds a row on the current tab and Ctrl-K finds a live session from any tab (see Find a row), `P` prunes finished sessions' status files (see Prune), `p` parks the highlighted session and `u` unparks it, `S` snoozes and `x` marks done the highlighted to-do (and on a to-do `u` shows or hides the snoozed and done items instead, see Snooze and done), `i` shows a Resume row's details, `r` refreshes now, `y` copies a command on the Indexes tab (the row's next step, or a search command for a healthy index), `?` shows help, `q` or Ctrl-C quits. In the hotkey window, Control-Shift-F hides the window and `q` quits fleetwatch (Ctrl-C quits too, and the next hotkey press opens a fresh window). Closing the board's window ends it, and so do SIGTERM and SIGHUP.
+The hint line at the bottom of each tab names that tab's main keys, Ctrl-K and Ctrl-T included, and drops the least important first on a narrow terminal; `?` lists every key.
+
+Keys: up/down or `j`/`k` move, PgUp/PgDn and the wheel scroll, Enter (or `g`) jumps to the row's session in iTerm2 (an item shared by several sessions first asks which one), `t` types a message into the Claude Code prompt of the session the row is about (see Send a message to a session), Ctrl-T sends that session the review message and jumps to it, Space toggles a row open or closed (right arrow opens, left arrow closes), `e` and `c` open and close every row in the tab, `z` flips between all open and all closed, `s` changes the tab's sort order, `G` groups every tab by project folder (on Your to-dos it cycles by day, by project folder and no groups), `m` moves the highlighted session to another group, `/` finds a row on the current tab and Ctrl-K finds a live session from any tab (see Find a row), `P` prunes finished sessions' status files (see Prune), `p` parks the highlighted session and `u` unparks it, `S` snoozes and `x` marks done the highlighted to-do (and on a to-do `u` shows or hides the snoozed and done items instead, see Snooze and done), `i` shows a Resume row's details, `r` refreshes now, `y` copies a command on the Indexes tab (the row's next step, or a search command for a healthy index), `?` shows help, `q` or Ctrl-C quits. In the hotkey window, Control-Shift-F hides the window and `q` quits fleetwatch (Ctrl-C quits too, and the next hotkey press opens a fresh window). Closing the board's window ends it, and so do SIGTERM and SIGHUP.
 
 `?` opens the key list reflowed to the terminal: it wraps each description under its key and scrolls (arrows, `j`/`k`, PgUp/PgDn, Home/End), so every line is reachable at 80 by 24. Esc, `q` or `?` closes it.
 
@@ -212,7 +215,9 @@ What each tab searches, and what Enter then does (it is exactly Enter on that ro
 
 A row hidden in a closed group opens when you choose it. Each result shows the row's text and its group.
 
-**Ctrl-K, the live-session finder.** From any tab it lists every top-level live session by name and persona, most recently active first when the box is empty. Each result shows the name, persona, group and a short status (`3 questions`, `needs you`, `working`, `idle`, or `not in iTerm`). Enter jumps to the session's iTerm2 tab; after a successful jump the box closes and the status line says `jumped to <name>`; a session that is not in iTerm2 shows the usual message and the box stays open. Up/down or Ctrl-N/Ctrl-P move in either box.
+**Ctrl-K, the live-session finder.** From any tab it lists every top-level live session by name and persona, most recently active first when the box is empty. Each result shows the name, persona, group and a short status (`3 questions`, `needs you`, `working`, `idle`, or `not in iTerm`), and beside the name the session's waiting counts in the board's group-header style (stuck prompts, questions, overdue, due today and other to-dos; only nonzero kinds, prompts and overdue in red, none when nothing is waiting), in the compact marker form when the row is narrow, the same in `fleetwatch jump`. Enter jumps to the session's iTerm2 tab; Ctrl-T first types the review message into that session's prompt, then jumps (see Send a message to a session); after a successful jump the box closes and the status line says `jumped to <name>`; a session that is not in iTerm2 shows the usual message and the box stays open. Up/down or Ctrl-N/Ctrl-P move in either box.
+
+**`fleetwatch jump`, the finder on its own.** With no name, `fleetwatch jump` opens only this box, without the board: type part of a name, persona or folder, press Enter, and iTerm2 shows that session's tab and the command exits. Ctrl-T instead sends the highlighted session the review message and then jumps and exits; when the message is refused it still jumps, and the box stays open and says why nothing was typed. Esc or Ctrl-C exits without jumping, at once, even while the sessions are still loading. A session iTerm2 cannot reach shows the same `could not reach iTerm2` or `is not in an iTerm2 tab` message in the box, and the box stays open. It reads only the live-session records, the sessions' status files for the counts beside each name (with your saved snoozed and done to-dos applied, as on the board; it never writes them) and the iTerm2 tab map (no indexes, bulletin or watches), and the box is on screen before they load, so typing can begin at once. Each time the terminal gets focus back, for example when iTerm2 shows a hidden hotkey window again, it reads the sessions and the tab map again and keeps what you typed and the highlighted session. When the tab lookup had failed, Enter asks iTerm2 again before giving up. `fleetwatch jump NAME` still jumps by name with no window. `fleetwatch iterm install` binds the finder to Control-Shift-D (see Hotkey window).
 
 ### Sorting
 
@@ -285,7 +290,7 @@ Two running sessions can share a name and a folder. The picker and the box both 
 
 The board redraws every few seconds, and two things keep a redraw from moving your message:
 
-- A question row is tracked by who asked it and which question it is, not by its number in the list. When the highlighted question is answered, the cursor does not slide onto the next one. If a refresh removes the highlighted row, or folding hides it, the cursor lands on another row and the first `t` there only says `the highlighted row changed; check it, then press t again`.
+- A question row is tracked by who asked it and which question it is, not by its number in the list. The box also remembers the question's wording: if the session rewords the question while the box is open, Enter refuses with `that question was reworded since this box opened` once the board's next refresh shows the new wording. When the highlighted question is answered, the cursor does not slide onto the next one. If a refresh removes the highlighted row, or folding hides it, the cursor lands on another row and the first `t` there only says `the highlighted row changed; check it, then press t again`.
 - A box opened on a question remembers that question. If it is answered or withdrawn before you press Enter, the box says `that question is no longer asked` and sends nothing.
 
 The target is checked again at the moment you press Enter, from fresh reads and never from the last refresh. A refusal appears in the box and keeps your text, and nothing is typed:
@@ -311,17 +316,23 @@ Limits:
 - A half-typed draft in the session's prompt is submitted together with the message.
 - Terminals other than iTerm2 are not supported, and one message goes to one session.
 
-In `--demo`, `t` only says `demo: t would send to <name>`. `FLEETWATCH_FG_CMD` overrides the command that reads a terminal's foreground processes (the tests use it, as they use `FLEETWATCH_OSASCRIPT` and `FLEETWATCH_TTY_CMD`).
+**Ctrl-T, the review message.** Ctrl-T jumps like Enter, after typing one standing message into the session's prompt, so you do not retype the same request on every session that is waiting on you. It works on a session, question or to-do row of the board (the target is the one `t` would pick, with the same picker when a to-do names several sessions), in the Ctrl-K finder on the highlighted session, and in the `fleetwatch jump` window. The message goes by the path `t` uses, `t`'s delivery rule and every refusal above included, and it is typed and submitted before the jump, so it is already in the prompt when the tab comes forward. When it is refused nothing is typed, the jump still happens, and the status line (or the finder's message row) says `review request not sent: <reason>`. The `fleetwatch jump` window leaves after a jump unless the message was refused, so the reason stays readable: it stays until the next key press, and a reload when the window regains focus does not clear it. When the setting was not usable and the default went out, the window shows the warning for two seconds before it leaves. Only one review request runs at a time, so a second Ctrl-T while one is being sent says `a review request is already being sent`. Ctrl-T is not Tab, which switches tabs on the board.
+
+The message is `[jump] review_message` in `settings.toml`, read again at every press. The default is `Please go through your pending questions and your overdue and upcoming to-dos with me one at a time, using the AskUserQuestion tool, and give me the context for each.` A value that is not one line of text, is empty, or is longer than 2,000 characters is not used: the default is sent and the message names the setting.
+
+In `--demo`, `t` only says `demo: t would send to <name>`, and Ctrl-T says the same about the review message. `FLEETWATCH_FG_CMD` overrides the command that reads a terminal's foreground processes (the tests use it, as they use `FLEETWATCH_OSASCRIPT` and `FLEETWATCH_TTY_CMD`).
 
 ### Hotkey window
 
     fleetwatch iterm install
 
-writes an iTerm2 Dynamic Profile named `fleetwatch` to `~/Library/Application Support/iTerm2/DynamicProfiles/fleetwatch.json`. The profile is a Hotkey Window on Control-Shift-F, full width at the top of the screen, floating over all Spaces and staying pinned when focus moves. It runs your login shell (`$SHELL`) interactively with the absolute path of the `fleetwatch` that ran the install, so it reads the PATH from your shell's rc files. The profile keeps a fixed GUID, so installing again replaces it, and an older `fleet.json` profile with the same GUID is removed; any other file in that folder is left alone. A different `fleetwatch.json` that is not this profile is never overwritten. `FLEETWATCH_ITERM_PROFILES_DIR` points the install at another folder. On a system that is not macOS the command says the overlay needs iTerm2 on macOS and exits 0. The profile sets an empty trigger list, so triggers inherited from the Default profile, such as the ones iTerm2's Claude Code integration adds to show its agent toolbar, don't fire over the board. `iterm/fleetwatch.json` is the same profile as a reference copy, for installing by hand.
+writes an iTerm2 Dynamic Profile named `fleetwatch` to `~/Library/Application Support/iTerm2/DynamicProfiles/fleetwatch.json`. The profile is a Hotkey Window on Control-Shift-F, full width at the top of the screen, floating over all Spaces and staying pinned when focus moves; the profile turns floating on itself, so it does not depend on your Default profile. It runs your login shell (`$SHELL`) interactively with the absolute path of the `fleetwatch` that ran the install, so it reads the PATH from your shell's rc files. The profile keeps a fixed GUID, so installing again replaces that one entry and keeps any other profile in the same file, and an older `fleet.json` profile with the same GUID is removed; any other file in that folder is left alone. A different `fleetwatch.json` that is not this profile is never overwritten. `FLEETWATCH_ITERM_PROFILES_DIR` points the install at another folder. On a system that is not macOS the command says the overlay needs iTerm2 on macOS and exits 0. The profile sets an empty trigger list, so triggers inherited from the Default profile, such as the ones iTerm2's Claude Code integration adds to show its agent toolbar, don't fire over the board. `iterm/fleetwatch.json` is the same profile as a reference copy, for installing by hand.
+
+The same command installs a second profile, `fleetwatch jump`, in `fleetwatch-jump.json` beside the first. It is a compact window (80 columns by 16 rows, not full width) on Control-Shift-D, floating over all Spaces, with the same empty trigger list, and it runs `fleetwatch jump` the way the board's profile runs `fleetwatch`. Its GUID is fixed too, `iterm/fleetwatch-jump.json` is its reference copy, and `iterm status` and `iterm uninstall` cover both profiles. To keep Control-Shift-D free, set `jump_window = false` under `[iterm]` in `settings.toml` (see Settings); the install then writes only the board's profile, removes fleetwatch's jump profile if an earlier install wrote it (other profiles in that file stay), and `iterm status` says the jump window is turned off. The default is to install it.
 
 iTerm2 loads the profile within a second or two. Press Control-Shift-F from anywhere; press it again to hide the window (iTerm2's own behaviour). Control-Shift-F hides the window; `q` quits fleetwatch. Quitting closes the window, and the next press opens a fresh one.
 
-If Control-Shift-F does nothing, set the hotkey once in the UI: Settings, Profiles, fleetwatch, Keys, check "A hotkey opens a dedicated window with this profile", click "Configure Hotkey Window", record Control-Shift-F, and under Window set Space to "All Spaces" and "Floating window" on.
+If Control-Shift-F does nothing, set the hotkey once in the UI: Settings, Profiles, fleetwatch, Keys, check "A hotkey opens a dedicated window with this profile", click "Configure Hotkey Window", record Control-Shift-F, and under Window set Space to "All Spaces" and "Floating window" on. The same steps apply to the `fleetwatch jump` profile with Control-Shift-D if that key does nothing.
 
 ### The radar mark
 
@@ -523,15 +534,20 @@ fleetwatch status scope "Release notes" off
 fleetwatch status scope "Release notes" on
 fleetwatch status working-on "adding retry to the invoice job"
 fleetwatch status todo add "Send form" --due 2026-12-10
+fleetwatch status todo edit abcd1234 --due 2026-12-17
+fleetwatch status todo edit abcd1234 --text "Send the signed form" --kind meeting
 fleetwatch status todo done abcd1234
 fleetwatch status todo remove abcd1234
 fleetwatch status question add "Which form?"
+fleetwatch status question edit abcd1234 --text "Which form, A or B?"
 fleetwatch status question answer abcd1234
 fleetwatch status clear --upcoming
 fleetwatch status clear --questions
 ```
 
 `done`, `remove` and `answer` accept an item ID prefix of at least four characters or a unique part of its text. An empty or ambiguous match is refused, with candidates listed. `todo remove` and `clear` are intentional removals; use `show` first to review the current file.
+
+`done`, `remove`, `answer` and both `edit` commands take an ID or a unique part of the text. `todo edit` changes only the fields given (`--due`, `--text`, `--kind`), keeps the item's ID, and prints what changed, for example `changed abcd1234: due 2026-12-04 -> 2026-12-11`. It cannot clear a due date, and it accepts a later one without `--change`. A stored to-do with no due date needs `--due` with any edit. `question add` and `question edit --text` refuse empty text. `question edit --text` rewords a question and keeps its ID and `since`. An edit that changes nothing says so, exits 0 and writes nothing; an unknown ID exits nonzero and changes nothing.
 
 `todo add` requires `--due`. Stored undated items still appear under **Needs a date** and can be carried through single changes. Finish one with `fleetwatch status todo done ID-OR-TEXT`, or include it with a `due` date in a full write.
 
@@ -1003,6 +1019,20 @@ The timeline names each item's session in a short column. If your session names 
 ```toml
 [board]
 name_suffixes = ["Team", "Lane"]  # "Billing Team" shows as "Billing"; default none
+```
+
+Ctrl-T in the board and in the session finder types a standing message into the session before it jumps (see Send a message to a session). Replace the text with one line of your own; an invalid value is reported and the default is sent:
+
+```toml
+[jump]
+review_message = "Please go through your pending questions and your overdue and upcoming to-dos with me one at a time, using the AskUserQuestion tool, and give me the context for each."  # this is the default
+```
+
+The iTerm2 hotkey install writes a second, jump-window profile unless you turn it off:
+
+```toml
+[iterm]
+jump_window = false           # default true: `fleetwatch iterm install` also installs the Control-Shift-D jump window
 ```
 
 An index failure streak alerts, on the board's Needs you tab, in `fleetwatch doctor` and through `fleetwatch notify`, once the index's scheduled refresh has failed `index_failure_runs` runs in a row or for `index_failure_hours` hours, whichever comes first:

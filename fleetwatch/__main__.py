@@ -21,7 +21,7 @@ def build_parser():
                "  status              change this session's to-dos, questions, or work\n"
                "  launch record       record a Codex or Antigravity launch from a Claude Code hook\n"
                "  bulletin            add | pending | sent: the fleet lessons bulletin\n"
-               "  jump NAME           raise a running session's iTerm2 tab\n"
+               "  jump [NAME]         raise a running session's iTerm2 tab; no name opens a finder\n"
                "  notify              desktop notifications when something new needs you\n"
                "  watch               run | report | ack | schedule: GitHub watches for stopped sessions\n"
                "  persona             check | commit | show: person-registered module reads\n"

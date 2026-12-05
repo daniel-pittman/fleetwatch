@@ -28,6 +28,11 @@ def parser():
     add.add_argument("--due", required=True)
     add.add_argument("--kind", choices=sorted(data.KINDS), default="todo")
     add.add_argument("--theirs", "--not-yours", action=_RemovedTheirs, nargs=0, help=argparse.SUPPRESS)
+    edit = todo_sub.add_parser("edit", help="change a to-do's due date, text or kind, keeping its ID")
+    edit.add_argument("match", help="an item ID or unique part of its text")
+    edit.add_argument("--due")
+    edit.add_argument("--text")
+    edit.add_argument("--kind", choices=sorted(data.KINDS))
     for action in ("done", "remove"):
         cmd = todo_sub.add_parser(action)
         cmd.add_argument("match", help="an item ID or unique part of its text")
@@ -35,6 +40,9 @@ def parser():
     question_sub = question.add_subparsers(dest="action", required=True)
     question_sub.add_parser("add").add_argument("text")
     question_sub.add_parser("answer").add_argument("match", help="an item ID or unique part of its text")
+    q_edit = question_sub.add_parser("edit", help="reword a question, keeping its ID and since")
+    q_edit.add_argument("match", help="an item ID or unique part of its text")
+    q_edit.add_argument("--text", required=True)
     subs.add_parser("working-on").add_argument("text")
     show = subs.add_parser("show")
     show.add_argument("--json", action="store_true")
@@ -68,6 +76,64 @@ def _match(entries, query, field):
                         for _, ident, label in candidates) or "(none)"
     raise write_status.StatusError("%s match %r; candidates: %s" % (
         "ambiguous" if choices else "no", query, listing), 2)
+
+
+_NOTHING = "nothing to change"
+
+
+def _question_text(raw):
+    """The cleaned text of a question, which must say something."""
+    text = write_status.validate({"questions": [raw]})["questions"][0]
+    if not text:
+        raise write_status.StatusError("question text must not be empty", 2)
+    return text
+
+
+def _edit_message(item, changes):
+    return "changed %s: %s" % (write_status.shown(item.get("id", "")), "; ".join(changes))
+
+
+def _edit_todo(entries, args):
+    """Apply the given fields to one to-do in place; returns the message to print."""
+    if args.due is None and args.text is None and args.kind is None:
+        raise write_status.StatusError("give at least one of --due, --text or --kind", 2)
+    index = _match(entries, args.match, "what")
+    # The `yours` key was removed in 1.5; an item stored before that still carries it.
+    old = {k: v for k, v in entries[index].items() if k != "yours"}
+    if old.get("due") is None and args.due is None:
+        raise write_status.StatusError(
+            "to-do %s has no due date; give --due (YYYY-MM-DD or an ISO date-time with an offset)"
+            % write_status.shown(old.get("id", "")), 2)
+    candidate = dict(old)
+    for key, value in (("due", args.due), ("what", args.text), ("kind", args.kind)):
+        if value is not None:
+            candidate[key] = value
+    new = write_status.validate({"upcoming": [candidate]})["upcoming"][0]
+    show = write_status.shown
+    was = data.upcoming_kind(old)
+    changes = []
+    if new.get("due") != old.get("due"):
+        changes.append("due %s -> %s" % (show(old.get("due") or "(none)", None), show(new.get("due"), None)))
+    if new["kind"] != was:
+        changes.append("kind %s -> %s" % (show(was, None), show(new["kind"], None)))
+    if new["what"] != old["what"]:
+        changes.append("text %s -> %s" % (show(old["what"], None), show(new["what"], None)))
+    if not changes:
+        return _NOTHING
+    entries[index] = dict(old, **{k: v for k, v in new.items() if k != "id"})
+    return _edit_message(old, changes)
+
+
+def _edit_question(entries, args):
+    """Reword one question in place, keeping its ID and since."""
+    index = _match(entries, args.match, "q")
+    old = entries[index]
+    text = _question_text(args.text)
+    if text == old["q"]:
+        return _NOTHING
+    entries[index] = dict(old, q=text)
+    return _edit_message(old, ["text %s -> %s" % (write_status.shown(old["q"], None),
+                                                  write_status.shown(text, None))])
 
 
 def _show_scope(doc, out):
@@ -140,6 +206,8 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
                     item["id"] = write_status.new_id(used)
                     entries.append(item)
                     message = "added todo %s: %s" % (item["id"], item["what"])
+                elif args.action == "edit":
+                    message = _edit_todo(entries, args)
                 else:
                     index = _match(entries, args.match, "what")
                     item = entries.pop(index)
@@ -149,11 +217,13 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
             elif args.command == "question":
                 entries = doc.setdefault("questions", [])
                 if args.action == "add":
-                    text = write_status.validate({"questions": [args.text]})["questions"][0]
+                    text = _question_text(args.text)
                     used = {x.get("id") for x in entries if isinstance(x, dict)}
                     item = {"q": text, "id": write_status.new_id(used)}
                     entries.append(item)
                     message = "added question %s: %s" % (item["id"], text)
+                elif args.action == "edit":
+                    message = _edit_question(entries, args)
                 else:
                     index = _match(entries, args.match, "q")
                     item = entries.pop(index)
@@ -181,6 +251,10 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
                 count = len(doc.get(field, []))
                 doc[field] = []
                 message = "cleared %d %s" % (count, field)
+            if message is _NOTHING:
+                # No write, and no stopped session's file moved aside for a write that never happens.
+                print(message, file=out)
+                return 0
             doc["updated"] = (now or datetime.now().astimezone()).isoformat(timespec="seconds")
             parked = write_status.set_aside(paths["status"], aside)
             write_status.write_document(paths["status"], doc)

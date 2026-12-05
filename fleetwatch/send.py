@@ -53,6 +53,10 @@ ONE_LINE = "one line only: no newline, tab or other control character"
 # line and paragraph separators, which break a line the way a newline does.
 _BREAKS = {"Cc", "Zl", "Zp"}
 
+# What Ctrl-T on a session types when settings.toml `[jump] review_message` is unset or unusable.
+DEFAULT_REVIEW_MESSAGE = ("Please go through your pending questions and your overdue and upcoming to-dos with me "
+                          "one at a time, using the AskUserQuestion tool, and give me the context for each.")
+
 # fresh_state's answer when the registry does not settle which session the process is.
 AMBIGUOUS = object()
 
@@ -66,6 +70,25 @@ def check_text(text):
     if len(text) > MAX_LEN:
         return "too long: %d of %d characters" % (len(text), MAX_LEN)
     return None
+
+
+def review_message(raw=None):
+    """(text, warning): the `[jump] review_message` setting, read each time, else the default. A value that
+    is not one sendable line of text gives the default and a warning that names the key and the problem."""
+    raw = settings.load() if raw is None else raw
+    table = raw.get("jump")
+    if not isinstance(table, dict) or "review_message" not in table:
+        return DEFAULT_REVIEW_MESSAGE, None
+    value = table["review_message"]
+    if not isinstance(value, str):
+        problem = "is not text"
+    else:
+        value = value.strip()
+        problem = check_text(value)
+        problem = "is empty" if not value else ("is not usable (%s)" % problem if problem else None)
+    if problem:
+        return DEFAULT_REVIEW_MESSAGE, "settings.toml [jump] review_message %s; using the default" % problem
+    return value, None
 
 
 def has_break(text):

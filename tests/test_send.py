@@ -1366,6 +1366,30 @@ class Board(AppWorld):
             await self.box_sends(app, pilot, "picked", "Other One", "elsewhere", *self.second)
         self.drive_tab("2", body)
 
+    def test_ctrl_t_on_a_shared_item_never_jumps_to_a_session_that_was_not_picked(self):
+        other, _ = self.add_second("Other One", "elsewhere")
+        pids = {"Live One": standin.PARENT_PID, "Other One": os.getppid()}
+        sids = {"Live One": self.s, "Other One": other}
+
+        async def body(app, pilot):
+            node = await self.walk_to(app, pilot, lambda n: n.todo and len(n.tell) == 2, "the shared item")
+            # The item's row names its first session, which is where Enter goes; the one picked is the other,
+            # and its tab is gone.
+            picked = next(n for n in pids if n != node.session)
+            app.snapshot.jump["ttys"].pop(pids[picked])
+            app.status_text = ""
+            await pilot.press("ctrl+t")
+            await settle(pilot, lambda: self.screen_name(app) == "SessionPicker", "the picker")
+            values = app.screen.values
+            await pilot.press(*(["down"] if values[1] == sids[picked] else []), "enter")
+            await settle(pilot, lambda: bool(app.status_text), "the footer")
+            self.assertEqual(app.status_text, "%s is not in an iTerm2 tab" % picked)
+            await pilot.pause(0.3)                                # asserts a non-event: nothing runs after the refusal
+            self.assertFalse(app.review_busy)
+            self.assertEqual(app.jump_calls, [])
+        self.drive_tab("2", body)
+        self.assertEqual(self.rig.calls(), [], "nothing was typed and no tab was raised")
+
     def test_an_item_one_of_two_same_name_sessions_holds_tells_its_owner(self):
         self.status_file("live.json", "Live One", self.s, "only the first has this")
         self.add_second("Live One", "elsewhere", "only the second has this")
@@ -1577,6 +1601,29 @@ class Board(AppWorld):
             self.assertEqual(app.screen.query_one("#message", Input).value, "yes")
         self.drive_needs(body)
         self.assertEqual(self.rig.calls(), [])
+
+    def test_a_question_reworded_while_the_box_is_open_refuses_the_send(self):
+        self.status_file("live.json", "Live One", self.s, None, questions=[{"q": "Deploy to staging?", "id": "q-1"}])
+        delivered = []
+
+        async def body(app, pilot):
+            await self.walk_to(app, pilot, lambda n: n.key == rowkeys.question(self.s, self.s, "q-1"), "the question")
+            await self.open_box(app, pilot)
+            self.assertIn("Deploy to staging?", self.box(app, "to-about"))
+            await pilot.press(*"yes")
+            self.status_file("live.json", "Live One", self.s, None,
+                             questions=[{"q": "Deploy to production?", "id": "q-1"}])    # `question edit` keeps the ID
+            before = app.refreshes
+            app.refresh_now()
+            await settle(pilot, lambda: app.refreshes > before, "the refresh behind the box")
+            await pilot.press("enter")
+            await settle(pilot, lambda: "that question was reworded since this box opened" in self.problem(app),
+                         "the refusal")
+            self.assertEqual(self.screen_name(app), "SendScreen")
+            self.assertEqual(app.screen.query_one("#message", Input).value, "yes")
+        with mock.patch.object(send, "deliver", lambda *a: delivered.append(a) or (True, "")):
+            self.drive_needs(body)
+        self.assertEqual(delivered, [])
 
     def test_a_row_the_refresh_put_under_the_cursor_is_not_sent_to_until_it_is_picked(self):
         other, _ = self.add_second("Other One", "elsewhere")
