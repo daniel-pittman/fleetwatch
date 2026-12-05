@@ -134,18 +134,25 @@ TODO_GROUP_NOTE = {
     "folder": "  ·  grouped by project folder (G: no groups, then by day)",
     "none": "",
 }
-HINTS = [("⏎", "go to session"), ("t", "tell"), ("/", "find"), ("␣", "fold"), ("z", "fold all"), ("s", "sort"), ("G", "groups"), ("m", "move"),
+# ⌃K finds a live session from any tab and ⌃T asks the row's session to review, then jumps. Past this list
+# the hint line says `?`, and the help names every key.
+HINTS = [("⏎", "jump"), ("⌃K", "find session"), ("⌃T", "review"), ("t", "tell"), ("/", "find"), ("␣", "fold"),
+         ("z", "fold all"), ("s", "sort"), ("G", "groups"), ("m", "move"),
          ("r", "refresh"), ("?", "help"), ("q", "quit"), ("⌃⇧F", "hide")]
 CORE_HINTS = ("⏎", "␣", "?", "q")
-DROP_ORDER = ("⌃⇧F", "r", "G", "z", "s", "m", "t")     # least important first; keys that act on the row last
-RESUME_HINTS = [("⏎", "resume here"), ("o", "new window"), ("/", "find"), ("p", "park"), ("u", "unpark"),
+DROP_ORDER = ("⌃⇧F", "r", "G", "z", "s", "m", "⌃T", "⌃K", "t")     # least important first; keys that act on the row last
+# Needs you and Your to-dos carry to-do rows, which S snoozes and x marks done.
+TODO_HINTS = HINTS[:4] + [("S", "snooze"), ("x", "done")] + HINTS[4:]
+TODO_DROP = ("⌃⇧F", "r", "G", "m", "z", "s", "S", "x", "⌃T", "⌃K", "t")
+RESUME_HINTS = [("⏎", "resume here"), ("o", "new window"), ("/", "find"), ("⌃K", "find session"),
+                ("p", "park"), ("u", "unpark"),
                 ("i", "details"), ("␣", "fold"), ("z", "fold all"), ("s", "sort"), ("?", "help"), ("q", "quit"),
                 ("⌃⇧F", "hide")]
 HOTKEY_RESUME_HINTS = [("⏎", "new window")] + RESUME_HINTS[2:]
-RESUME_DROP = ("⌃⇧F", "s", "z", "␣", "u", "i", "p")
-INDEX_HINTS = [("⏎", "go to owner"), ("y", "copy"), ("␣", "details"), ("z", "fold all"), ("s", "sort"), ("?", "help"),
-               ("q", "quit"), ("⌃⇧F", "hide")]
-INDEX_DROP = ("⌃⇧F", "s", "z", "␣")
+RESUME_DROP = ("⌃⇧F", "s", "z", "␣", "u", "i", "p", "⌃K")
+INDEX_HINTS = [("⏎", "go to owner"), ("y", "copy"), ("⌃K", "find session"), ("␣", "details"), ("z", "fold all"),
+               ("s", "sort"), ("?", "help"), ("q", "quit"), ("⌃⇧F", "hide")]
+INDEX_DROP = ("⌃⇧F", "s", "z", "␣", "⌃K")
 
 
 def footer_text(width, show_move, hints=HINTS, drop_order=DROP_ORDER):
@@ -899,7 +906,7 @@ class FindScreen(ModalScreen):
         Binding("ctrl+t", "review", show=False, priority=True),
     ]
 
-    PLACEHOLDER = "Jump to session: type part of a name or persona (Enter jumps, Ctrl-T asks it to review)"
+    PLACEHOLDER = "Jump to session (Enter jumps, Ctrl-T asks it to review)"
     NO_MATCH = "no matching session"
     LOADING = "loading sessions…"
 
@@ -1518,11 +1525,15 @@ class FleetwatchApp(ReviewGate, App):
                                RESUME_DROP)
         else:
             show_move = node is not None and node.session is not None
-            note = self.held_note() if self.active in (0, views.TODO_TAB) else ""
-            text = footer_text(width - len(note), show_move)
-            if note and len(text.plain) + len(note) > width:
+            todos = self.active in (0, views.TODO_TAB)
+            hints, drop = (TODO_HINTS, TODO_DROP) if todos else (HINTS, DROP_ORDER)
+            note = self.held_note() if todos else ""
+            text = footer_text(width - len(note), show_move, hints, drop)
+            # The long note never costs the ⌃K and ⌃T hints.
+            if note and (len(text.plain) + len(note) > width or "⌃K" not in text.plain
+                         or "⌃T" not in text.plain):
                 note = self.held_note(short=True)
-                text = footer_text(width - len(note), show_move)
+                text = footer_text(width - len(note), show_move, hints, drop)
             if note:
                 text.append(note, style="dim")
         self.footer_plain = text.plain

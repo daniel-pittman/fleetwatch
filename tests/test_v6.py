@@ -664,16 +664,22 @@ if __name__ == "__main__":
 
 
 class FooterTests(Env):
-    def test_core_keys_show_at_80_columns_and_m_only_on_a_session(self):
+    def test_core_keys_show_at_80_columns(self):
         async def go():
             app = self.app()
             async with app.run_test(size=(80, 30)) as pilot:
                 await boot(app, pilot)
                 text = app.footer_plain
                 self.assertLessEqual(len(text), 78)
-                for hint in ("⏎ go to session", "␣ fold", "? help", "q quit"):
+                for hint in ("⏎ jump", "⌃K find session", "⌃T review", "t tell", "/ find", "␣ fold", "? help", "q quit"):
                     self.assertIn(hint, text)
-                self.assertIn("m move", text)               # the Stuck Session row is selected
+        run(go())
+
+    def test_m_shows_only_on_a_session(self):
+        async def go():
+            app = self.app()
+            async with app.run_test(size=(100, 30)) as pilot:
+                await boot(app, pilot)
                 await pilot.press("3")
                 app.current.move_to("sesg:working")
                 self.assertNotIn("m move", app.footer_plain)
@@ -684,18 +690,18 @@ class FooterTests(Env):
     def test_the_footer_names_the_tell_key(self):
         # `t` types a message into the row's session; the footer must say so, or nobody finds it.
         from fleetwatch.app import footer_text, DROP_ORDER
-        self.assertIn("t tell", footer_text(140, True).plain)
+        self.assertIn("t tell", footer_text(150, True).plain)
         self.assertIn("t", DROP_ORDER)
         self.assertEqual(DROP_ORDER[-1], "t")
 
     def test_narrow_widths_drop_the_least_important_and_keep_the_core(self):
         from fleetwatch.app import footer_text
-        wide = footer_text(120, True).plain
+        wide = footer_text(150, True).plain
         for hint in ("s sort", "G groups", "m move", "r refresh", "⌃⇧F hide"):
             self.assertIn(hint, wide)
         for width in range(47, 120):
             text = footer_text(width, True).plain
             self.assertLessEqual(len(text), width)
-            for hint in ("⏎ go to session", "/ find", "␣ fold", "? help", "q quit"):
+            for hint in ("⏎ jump", "/ find", "␣ fold", "? help", "q quit"):
                 self.assertIn(hint, text)
         self.assertNotIn("⌃⇧F hide", footer_text(78, True).plain)
