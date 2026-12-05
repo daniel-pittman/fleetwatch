@@ -1441,6 +1441,31 @@ class Board(AppWorld):
         with mock.patch.object(iterm, "read_ttys", side_effect=lambda: dict(actual_ttys)):
             self.drive_tab("2", body)
 
+    def test_ctrl_t_checks_the_picked_state_after_checking_the_terminal(self):
+        other, _ = self.add_second("Other One", "elsewhere")
+        pid, tty = self.second
+        self.aim_rig_at(pid, tty)
+        terminal_problem = send.terminal_problem
+
+        def state_changes(name, pid, tty):
+            problem = terminal_problem(name, pid, tty)
+            self.reg_status("busy", other)
+            return problem
+
+        async def body(app, pilot):
+            await self.walk_to(app, pilot, lambda n: n.todo and len(n.tell) == 2, "the shared item")
+            await pilot.press("ctrl+t")
+            await settle(pilot, lambda: self.screen_name(app) == "SessionPicker", "the picker")
+            await pilot.press(*(["down"] if "Other One" in app.screen.names[1] else []), "enter")
+            await settle(pilot, lambda: not app.review_busy, "the review to finish")
+            self.assertIn("pick again", app.status_text)
+            self.assertEqual(app.jump_calls, [])
+
+        with mock.patch.object(iterm, "read_ttys", return_value={pid: tty}), \
+                mock.patch.object(send, "terminal_problem", side_effect=state_changes):
+            self.drive_tab("2", body)
+        self.assertEqual(self.rig.calls(), [])
+
     def test_a_picker_selection_without_a_session_id_reports_why_for_tell_and_review(self):
         self.reg("Other One", sid(), pid=os.getppid(), cwd=self.mkdir("elsewhere"))
         self.status_file("report.json", "Other One", None)

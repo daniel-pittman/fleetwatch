@@ -351,7 +351,7 @@ def find_entries(snap):
     return out
 
 
-def review_send(snap, paths, sid, name, tty):
+def review_send(snap, paths, sid, name, tty, expected_state=None):
     """Type the review message into the prompt of the session whose ID is `sid`, by the path `t` uses
     (Snapshot.send_target, then send.deliver, which refuses what `t` refuses). Blocks: run it off the
     event loop. Returns (sent, note, warning): the note is what the person should be told about the send,
@@ -362,7 +362,8 @@ def review_send(snap, paths, sid, name, tty):
         reason = reason or "%s is no longer on that terminal" % name
         sent, why = False, reason
     else:
-        sent, why = send.deliver(data.clean(rec["name"]) or name, rec["pid"], sid, tty, text, paths)
+        options = {"expected_state": expected_state} if expected_state is not None else {}
+        sent, why = send.deliver(data.clean(rec["name"]) or name, rec["pid"], sid, tty, text, paths, **options)
     note = "review request sent" if sent else "review request not sent: %s" % why
     return sent, note + ("; %s" % warning if warning else ""), warning
 
@@ -2019,6 +2020,7 @@ class FleetwatchApp(ReviewGate, App):
         try:
             snap = self.snapshot
             paths = self.paths or data.default_paths()
+            state = None
             if picked is not None:
                 changed = "%s's terminal or state changed; pick again" % name
                 pid, state = picked["pid"], picked.get("registry_state") or ""
@@ -2028,10 +2030,13 @@ class FleetwatchApp(ReviewGate, App):
                     self.call_from_thread(self.say, changed)
                     return
             if refusal is None:
-                sent, note, _ = review_send(snap, paths, sid, name, tty)
+                sent, note, _ = review_send(snap, paths, sid, name, tty, expected_state=state)
             else:
                 sent, note = False, "review request not sent: %s" % refusal
             if picked is not None:
+                if not sent and send.STATE_CHANGED in note:
+                    self.call_from_thread(self.say, note)
+                    return
                 current_state = send.fresh_state(paths, pid, sid)
                 if (iterm.read_ttys().get(pid) != tty or current_state is None or current_state is send.AMBIGUOUS
                         or not sent and current_state != state):
