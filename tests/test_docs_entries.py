@@ -289,17 +289,19 @@ class DocsEntries(unittest.TestCase):
         (folder / "grades" / "marks.md").write_text("# Marks\n\nThe kestrel marks.\n")
         return folder
 
-    def test_an_allowed_folder_name_is_indexed_and_records_who_approved_it(self):
+    def test_the_owner_at_a_terminal_adds_an_allowed_name_and_its_folder_is_indexed(self):
         folder = self.course_folder()
         self.join()
-        self.as_owner_session()
+        self.who = indexes.Caller("owner")
         code, out, err = self.run_cli("docs", "add", NAME, "--docs", str(folder), "--label", "course")
         self.assertEqual(code, 3)
         self.assertIn("never indexed", err)
-        self.add_docs("--allow-name", "instructor-notes", folder=folder, label="course")
+        code, out, err = self.run_cli("docs", "add", NAME, "--docs", str(folder), "--label", "course",
+                                      "--allow-name", "instructor-notes")
+        self.assertEqual(code, 0, err)
         item = self.entry()["docs"][0]["allow_names"][0]
-        self.assertEqual(item["name"], "instructor-notes")
-        self.assertEqual(item["approved_by"], "session Fleet Dev (%s)" % base.SID)
+        self.assertEqual((item["name"], item["approved_by"]),
+                         ("instructor-notes", doc_corpus.OWNER_APPROVER))
         self.assertRegex(item["approved"], r"^\d{4}-\d{2}-\d{2}$")
         info = self.run_all()
         self.assertEqual((info["docs_changed"], info["doc_never_index"]), (1, 1))
@@ -307,13 +309,53 @@ class DocsEntries(unittest.TestCase):
         self.assertTrue(hits)
         self.assertTrue(all("marks" not in r["path"] for r in hits))
 
-    def test_an_allow_name_without_an_approval_waives_nothing(self):
+    def test_a_session_cannot_add_an_allowed_name_for_itself(self):
         folder = self.course_folder()
-        spec = {"path": str(folder), "include": ["**/*.md"], "label": "course",
-                "allow_names": [{"name": "instructor-notes"}, "instructor-notes"]}
-        self.assertEqual(list(doc_corpus.discover(spec)), [])
-        spec["allow_names"] = [{"name": "instructor-notes", "approved_by": "the owner at a terminal"}]
-        self.assertEqual([rel.name for _p, _l, rel in doc_corpus.discover(spec)], ["slides.md"])
+        self.join()
+        before = self.digest()
+        self.as_owner_session()
+        code, out, err = self.run_cli("docs", "add", NAME, "--docs", str(folder), "--label", "course",
+                                      "--allow-name", "instructor-notes")
+        self.assertEqual(code, 3)
+        self.assertIn("only the owner can add one: run this command yourself in a terminal "
+                      "outside any Claude session", err)
+        self.assertEqual(self.digest(), before)
+
+    def test_a_session_still_lists_and_removes_docs_entries(self):
+        self.join()
+        self.add_docs("--include", "**/*.md")
+        self.assertEqual(self.run_cli("docs", "list")[0], 0)
+        self.assertEqual(self.run_cli("docs", "remove", NAME, "--label", "notes")[0], 0)
+
+    def test_only_owner_approved_allow_names_waive_the_rule(self):
+        folder = self.course_folder()
+        spec = {"path": str(folder), "include": ["**/*.md"], "label": "course"}
+
+        def found(allow):
+            return [rel.name for _p, _l, rel in doc_corpus.discover(dict(spec, allow_names=allow))]
+        self.assertEqual(found([{"name": "instructor-notes",
+                                 "approved_by": "session Fleet Dev (%s)" % base.SID}]), [])
+        self.assertEqual(found([{"name": "instructor-notes", "approved_by": "anyone else"}]), [])
+        self.assertEqual(found([{"name": "instructor-notes", "approved_by": doc_corpus.OWNER_APPROVER}]),
+                         ["slides.md"])
+        self.assertEqual(found([{"name": "instructor-notes"}]), ["slides.md"])     # a hand edit
+        self.assertEqual(found(["instructor-notes"]), ["slides.md"])
+
+    def test_a_session_approved_allow_name_in_the_registry_is_ignored_at_refresh(self):
+        folder = self.course_folder()
+        self.join()
+        e = self.entry()
+        e["docs"] = [{"path": str(folder), "label": "course", "include": ["**/*.md"],
+                      "allow_names": [{"name": "instructor-notes",
+                                       "approved_by": "session Fleet Dev (%s)" % base.SID}]}]
+        self.entry_file().write_text(yaml.safe_dump({"indexes": {NAME: e}}))
+        info = self.run_all()
+        self.assertEqual((info["docs_changed"], info["doc_never_index"]), (0, 2))
+        self.assertIn("allowed name instructor-notes ignored: it was not approved by the owner", self.out)
+        self.assertFalse(self.search("kestrel"))
+        self.as_owner_session()
+        code, out, err = self.run_cli("docs", "list")
+        self.assertIn("allowed name ignored: instructor-notes", out)
 
     def test_an_allow_name_is_refused_for_a_protected_index(self):
         folder = self.course_folder()
@@ -334,7 +376,7 @@ class DocsEntries(unittest.TestCase):
 
     def test_an_allow_name_with_no_never_index_word_is_refused(self):
         self.join()
-        self.as_owner_session()
+        self.who = indexes.Caller("owner")
         code, out, err = self.run_cli("docs", "add", NAME, "--docs", str(self.notes),
                                       "--allow-name", "notes")
         self.assertEqual(code, 2)

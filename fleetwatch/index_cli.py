@@ -900,9 +900,14 @@ def cmd_docs_list(reg, args):
         print("    include: %s" % " ".join(shlex.quote(g) for g in row["include"]))
         if row["exclude"]:
             print("    exclude: %s" % " ".join(shlex.quote(g) for g in row["exclude"]))
+        ignored = set(doc_corpus.ignored_allow_names({"allow_names": row["allow_names"]}))
         for x in row["allow_names"]:
+            if x.get("name") in ignored:
+                print("    allowed name ignored: %s (approved by %s, not the owner, so it waives "
+                      "nothing)" % (x.get("name"), x.get("approved_by")))
+                continue
             print("    allowed name: %s (approved by %s%s)" % (
-                x.get("name"), x.get("approved_by") or "nobody recorded, so it waives nothing",
+                x.get("name"), x.get("approved_by") or "the owner, by hand",
                 ", %s" % x["approved"] if x.get("approved") else ""))
         st = row["last_run"]
         if st is None:
@@ -917,14 +922,6 @@ def cmd_docs_list(reg, args):
         elif st.get("uncovered"):
             print("    warning: %s" % doc_corpus.uncovered_text(st["uncovered"]))
     return 0
-
-
-def _approver():
-    """Who approves an owner-only change, as recorded beside it."""
-    caller = indexes.classify_caller()
-    if caller.kind == "session":
-        return "session %s (%s)" % caller.session
-    return "the owner at a terminal"
 
 
 def cmd_docs(reg, args):
@@ -973,7 +970,11 @@ def cmd_docs(reg, args):
             problems = ["its scanner could not be loaded (%s)" % e]
         if problems:
             raise IndexesError("a %s index cannot take a docs entry: %s" % (group, "; ".join(problems)))
-    allow = _allow_items(a.allow_name, _approver())
+    from .memory import doc_corpus
+    if a.allow_name and indexes.classify_caller().kind != "owner":
+        raise Refused("refused: an allowed name waives a privacy guard, so only the owner can add "
+                      "one: run this command yourself in a terminal outside any Claude session")
+    allow = _allow_items(a.allow_name, doc_corpus.OWNER_APPROVER)
     docs = _docs_entries(a.docs, a.include, a.label, single_label=None, exclude=a.exclude,
                          allow=allow)
     for d in docs:

@@ -995,6 +995,9 @@ def docs_entry_warnings(entry, info):
             continue
         st = stats.get(doc_corpus.entry_key(d["path"])) or {}
         label = d.get("label") or Path(os.path.expanduser(str(d["path"]))).name
+        for n in doc_corpus.ignored_allow_names(d):
+            out.append("docs %s: allowed name %s ignored: it was not approved by the owner at a "
+                       "terminal, so the never-index rule still applies to it" % (label, n))
         if st.get("missing"):
             out.append("docs %s: the folder %s is missing" % (label, d["path"]))
         elif st.get("uncovered"):

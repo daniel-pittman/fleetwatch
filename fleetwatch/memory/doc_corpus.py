@@ -116,16 +116,36 @@ def file_word(name):
     return word_hit(words, 0, FILE_WORDS) if words else None
 
 
+# The one approver an allow_names item may record: `index docs add --allow-name` writes it, and
+# only for the owner at a terminal outside any Claude session. An allowed name waives a privacy
+# guard, so an item recorded as approved by anyone else (a session) waives nothing. An item with
+# no `approved_by` at all can only come from editing the registry by hand, which is the owner's
+# own action, so it counts as owner-approved.
+OWNER_APPROVER = "the owner at a terminal"
+
+
+def _allow_item(item):
+    """(name, honored) for one allow_names item, or None for an item with no usable name."""
+    if isinstance(item, str):
+        return (item, True) if item.strip() else None
+    if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not item["name"].strip():
+        return None
+    by = item.get("approved_by")
+    return item["name"], by is None or by == "" or by == OWNER_APPROVER
+
+
 def allowed_names(spec):
-    """The folder names a docs entry's `allow_names` waive the never-index word test for: each
-    item's `name`, when the item also records who approved it (`approved_by`). A bare name, or
-    one with no approval recorded, waives nothing."""
-    out = set()
-    for item in (spec or {}).get("allow_names") or []:
-        if (isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"].strip()
-                and isinstance(item.get("approved_by"), str) and item["approved_by"].strip()):
-            out.add(item["name"])
-    return frozenset(out)
+    """The folder names a docs entry's `allow_names` waive the never-index word test for: items
+    the owner approved (OWNER_APPROVER, or no `approved_by`, a hand edit)."""
+    items = (_allow_item(x) for x in (spec or {}).get("allow_names") or [])
+    return frozenset(name for name, ok in filter(None, items) if ok)
+
+
+def ignored_allow_names(spec):
+    """The allow_names of a docs entry that waive nothing because someone other than the owner
+    approved them."""
+    items = (_allow_item(x) for x in (spec or {}).get("allow_names") or [])
+    return sorted(name for name, ok in filter(None, items) if not ok)
 
 
 def rule_hit(text, private_path_re):
