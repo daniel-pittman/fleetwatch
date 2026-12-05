@@ -11,10 +11,10 @@ import sys
 import time
 from datetime import date as date_cls, datetime, time as time_cls
 
-from .settings import LOCAL_TZ, archive_root
+from .settings import DEFAULT_BOARD_INTERVAL_S, LOCAL_TZ, archive_root
 
 WIDTH = 100
-DEFAULT_INTERVAL_S = 5.0
+DEFAULT_INTERVAL_S = float(DEFAULT_BOARD_INTERVAL_S)
 DEFAULT_HORIZON_DAYS = 21
 KINDS = {"checkin", "deadline", "deploy", "meeting", "milestone", "todo"}
 HELPER_NAME = re.compile(r"^(wt-|run-|t\d+-)|^[0-9a-f]{32}(-[0-9a-z]{2})?$")
@@ -622,9 +622,19 @@ def make_row(r, now):
     }
 
 
-def build_view(sections, now, horizon_days=DEFAULT_HORIZON_DAYS, stale=(), holds=None):
+def beyond_look_ahead(item, now, look_ahead):
+    """Whether a dated item falls due more than `look_ahead` days from today (None: no limit). An item due
+    today or earlier, and an undated one, never does."""
+    if look_ahead is None or item["due"] is None:
+        return False
+    return (item["due"].date() - datetime.fromtimestamp(now, LOCAL_TZ).date()).days > look_ahead
+
+
+def build_view(sections, now, horizon_days=DEFAULT_HORIZON_DAYS, stale=(), holds=None, look_ahead=None):
     """The rollup every tab reads. `holds` (holds.Holds) hides snoozed and done items from the timeline,
-    the tasks and every count; view["held"] lists their rows, and view["item_keys"] every key reported."""
+    the tasks and every count; view["held"] lists their rows, and view["item_keys"] every key reported.
+    `look_ahead` (days, None for no limit) hides dated items due further out the same way, and
+    view["look_ahead_hidden"] counts what it hid. `horizon_days` only places items in the text snapshot."""
     seen = {}
     for k in ("needs", "questions", "quiet", "working", "idle"):
         for r in sections[k]:
@@ -650,6 +660,9 @@ def build_view(sections, now, horizon_days=DEFAULT_HORIZON_DAYS, stale=(), holds
     for r in rows + gone:
         up_items += reported(r, clean(r["name"]))
     item_keys = {i["key"] for i in up_items}
+    far = [i for i in up_items if beyond_look_ahead(i, now, look_ahead)]
+    far_ids = {id(i) for i in far}
+    up_items = [i for i in up_items if id(i) not in far_ids]
     held_items = [i for i in up_items if holds and holds.status(i["key"], now)] if holds else []
     held_ids = {id(i) for i in held_items}
     up_items = [i for i in up_items if id(i) not in held_ids]
@@ -686,6 +699,7 @@ def build_view(sections, now, horizon_days=DEFAULT_HORIZON_DAYS, stale=(), holds
         "idle": [x for x in rest if not x["quiet"] and not x["working"]],
         "timeline": timeline, "up_warnings": up_warnings, "task_counts": counts,
         "held": held, "item_keys": item_keys,
+        "look_ahead_hidden": len({dedup_key(i) for i in far if not (holds and holds.status(i["key"], now))}),
     }
 
 
@@ -781,10 +795,23 @@ BUCKET_LABELS = {"overdue": "OVERDUE", "this_week": "THIS WEEK", "next_2_wk": "N
 BUCKET_ORDER = ("overdue", "this_week", "next_2_wk", "later", "no_date")
 
 
+def suffix_pattern(words):
+    """The pattern that matches one trailing word of `words` after whitespace; None when there are none."""
+    return re.compile(r"\s+(?:%s)$" % "|".join(map(re.escape, words))) if words else None
+
+
+def short_name_with(name, pattern):
+    """A session name without the trailing word `pattern` matches, cut to about 22 characters."""
+    text = clean(name).strip()
+    if pattern is not None:
+        text = pattern.sub("", text).strip()
+    return trunc(text, 22, True)
+
+
 def short_name(name):
     """Session name without a trailing word from settings.toml [board] name_suffixes (default
     none), cut to about 22 characters. A value that is not a list is ignored, and so is an entry
-    that is not a nonempty string, because the board must still draw."""
+    that is not a word (see settings.check_suffix_word), because the board must still draw."""
     from . import settings
     path = settings.settings_path()
     try:
@@ -792,15 +819,9 @@ def short_name(name):
     except OSError:
         key = (path, None)
     if SHORT_SUFFIX["key"] != key:
-        board = settings.load(path).get("board") if key[1] is not None else None
-        words = board.get("name_suffixes") if isinstance(board, dict) else None
-        words = [w.strip() for w in words if isinstance(w, str) and w.strip()] if isinstance(words, list) else []
-        SHORT_SUFFIX.update(key=key, pattern=re.compile(r"\s+(?:%s)$" % "|".join(map(re.escape, words)))
-                            if words else None)
-    text = clean(name).strip()
-    if SHORT_SUFFIX["pattern"] is not None:
-        text = SHORT_SUFFIX["pattern"].sub("", text).strip()
-    return trunc(text, 22, True)
+        raw = settings.load(path) if key[1] is not None else {}
+        SHORT_SUFFIX.update(key=key, pattern=suffix_pattern(settings.name_suffixes(raw)))
+    return short_name_with(name, SHORT_SUFFIX["pattern"])
 
 
 def parse_due(value):

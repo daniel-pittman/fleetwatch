@@ -21,13 +21,13 @@ HELP_NAME = {
     "enter": "Enter, g", "g": "Enter, g", "t": "t", "ctrl+t": "Ctrl-T", "slash": "/", "ctrl+k": "Ctrl-K",
     "space": "Space", "right,l": "right arrow", "left,h": "left arrow", "z": "z", "e": "e / c", "c": "e / c",
     "s": "s", "G": "G", "m": "m", "P": "P", "p": "p", "u": "u", "S": "S", "x": "x", "i": "i", "o": "o",
-    "r": "r", "question_mark": "?", "q": "q, Ctrl-C", "ctrl+c": "q, Ctrl-C",
+    "r": "r", "R": "R", "question_mark": "?", "q": "q, Ctrl-C", "ctrl+c": "q, Ctrl-C",
 }
 # Keys a tab's hint line must show at 80 columns and up; the help (`?`, always on the line) names the rest.
 EVERY_TAB = ("⌃K", "?", "q")
 ROW_TABS = ("⏎", "⌃T", "t", "/")
 TODO_TABS_AT_100 = ("S", "x")      # snooze and done work on Needs you and Your to-dos
-SETTINGS_TAB = ("⏎", "r", "p")     # edit, reset and preview, at every width
+SETTINGS_TAB = ("⏎", "r", "R", "p")     # edit, reset, reset all and preview, at every width
 SIZES = ((80, 24), (100, 30))
 HINT_KEY_IN_HELP = {"⏎": "Enter", "␣": "Space", "⌃K": "Ctrl-K", "⌃T": "Ctrl-T", "⌃⇧F": "Ctrl-Shift-F"}
 
@@ -51,9 +51,11 @@ class Bindings(unittest.TestCase):
     def test_the_help_has_a_section_for_each_settings_key(self):
         lines = fapp.help_lines(100)
         start = next(i for i, ln in enumerate(lines) if ln.startswith("On the Settings tab (6)"))
-        section = "\n".join(lines[start:start + 8])
-        for key, what in (("Enter", "edit"), ("r", "reset"), ("p", "preview")):
+        section = "\n".join(lines[start:start + 16])
+        for key, what in (("Enter", "edit"), ("r", "reset"), ("R", "reset all"), ("p", "preview"),
+                          ("\\*", "beside an option")):
             self.assertRegex(section, r"\n  %s +%s" % (key, what))
+        self.assertIn("Ctrl-S saves", section)     # the list editor's save key lives only in its box and here
 
     def test_every_hint_names_a_key_the_help_names(self):
         text = self.help_text()

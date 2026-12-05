@@ -8,7 +8,8 @@ from collections import Counter
 
 from .config import OTHER
 from .data import (ITEM_MARKER, LOCAL_TZ, address, ago, build_view, clean, date_label, day, dedup_key,
-                   due_label, has_overdue, ident, items_of, plural, short_name, task_label, timeline_rows)
+                   due_label, has_overdue, ident, items_of, plural, short_name, short_name_with, suffix_pattern,
+                   task_label, timeline_rows)
 from .index_health import problem_rows
 from . import settings_edit
 from .providers import format_counts
@@ -957,30 +958,52 @@ def persona_group(rows, now):
 
 
 def settings_nodes(raw, inline=()):
-    """One row per editable option: its label, the value settings.toml gives it (or "default"), and what it
-    does; opened, its key and its default. `raw` is the parsed file, or None when it does not parse;
-    `inline` holds the (section, key) of options the file sets inside an inline table, which the editor
-    leaves to a hand edit."""
+    """One row per editable option: a star when its value differs from the default, its label, the value
+    settings.toml gives it (or "default"), and what it does; opened, its key and its default. `raw` is the
+    parsed file, or None when it does not parse; `inline` holds the (section, key) of options the file sets
+    inside an inline table, which the editor leaves to a hand edit."""
     out = []
     for opt in settings_edit.OPTIONS:
         value, problem = (None, None) if raw is None else settings_edit.current(opt, raw)
         head = Text(no_wrap=False)
+        starred = raw is not None and settings_edit.changed(opt, raw)
+        head.append("* " if starred else "  ", style="bold yellow")
         head.append(opt.label, style="bold")
         head.append("  ")
         if raw is None:
             head.append("unknown: settings.toml does not parse", style=RED)
         elif value is None:
-            head.append("default", style=DIM)
+            head.append(opt.unset_text, style=DIM)
+            if (opt.section, opt.key) in inline:
+                head.append("  (%s)" % settings_edit.inline_reason(opt.key, opt.section), style=RED)
         else:
-            head.append(clean(value))
+            head.append(clean(opt.shown(value)))
             if problem:
-                head.append("  (not used: %s; the default applies)" % problem, style=RED)
+                head.append("  (%s)" % (("these words are ignored: %s" % problem) if isinstance(value, list)
+                                        and opt.type is list else "not used: %s; the default applies" % problem),
+                            style=RED)
             if (opt.section, opt.key) in inline:
                 head.append("  (%s)" % settings_edit.inline_reason(opt.key), style=RED)
         head.append("\n" + opt.description, style=DIM)
-        body = [(Text("key: ", style=DIM), Text(opt.name)), (Text("default: ", style=DIM), Text(clean(opt.default)))]
+        body = [(Text("key: ", style=DIM), Text(opt.name)),
+                (Text("default: ", style=DIM), Text(clean(opt.shown(opt.default))))]
         out.append(Node(node_key("setting", opt.section, opt.key), head, body=body, setting=(opt.section, opt.key)))
     return out
+
+
+def name_preview(names, words, limit=4):
+    """[(name as it shows with no suffixes, name as it shows with `words` cut, whether they differ)] for up
+    to `limit` of the distinct session `names`: the names the words change come first."""
+    pattern = suffix_pattern(words)
+    seen, rows = set(), []
+    for name in names:
+        if name in seen:
+            continue
+        seen.add(name)
+        before, after = short_name_with(name, None), short_name_with(name, pattern)
+        rows.append((before, after, before != after))
+    rows.sort(key=lambda r: not r[2])
+    return rows[:limit]
 
 
 def tab_counts(view, stale):

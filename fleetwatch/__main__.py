@@ -38,8 +38,9 @@ def build_parser():
     p.add_argument("--json", action="store_true", help="emit one JSON snapshot")
     p.add_argument("--once", action="store_true", help="print one snapshot and exit")
     p.add_argument("--groups", action="store_true", help="with --once, add a BY GROUP block")
-    p.add_argument("--interval", type=float, default=data.DEFAULT_INTERVAL_S, metavar="SECONDS",
-                   help="live refresh period (default %gs)" % data.DEFAULT_INTERVAL_S)
+    p.add_argument("--interval", type=float, default=None, metavar="SECONDS",
+                   help="live refresh period (default: settings.toml [board] interval, else %gs)"
+                        % data.DEFAULT_INTERVAL_S)
     p.add_argument("--watch", nargs="?", const=-1, type=float, metavar="SECONDS",
                    help="alias for live mode; optional refresh period")
     p.add_argument("--command", help="override the `claude agents --json` command")
@@ -130,7 +131,8 @@ def main(argv=None):
     args = build_parser().parse_args(argv)
     if args.watch is not None and args.watch > 0:
         args.interval = args.watch
-    args.interval = max(args.interval, 1.0)
+    if args.interval is not None:
+        args.interval = max(args.interval, 1.0)
     demo_dir = None
     if args.demo:
         from . import demo
