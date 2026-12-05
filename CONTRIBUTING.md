@@ -111,8 +111,10 @@ and `(pebble)`, while a plain `pebble` entry also matches `pebbles`.
 Add `allow example-org/widget: pebble` to exempt `pebble` in `example-org/widget`.
 The exemption applies to both plain and `word:` entries for that term. Use
 `--text body.md --repo example-org/widget` to identify the target when scanning a
-body. Tracked-file, `--messages`, and `--history` scans use the checkout's `origin`
-remote. The term applies as usual when the target is another repository or is unknown.
+body. The pre-push hook uses Git's push destination URL for its tracked-file,
+`--messages`, and `--history` scans. Those scans use the checkout's `origin` remote
+when run without a push URL. The term applies as usual when the target is another
+repository or is unknown.
 
 Set `FLEETWATCH_LEAK_EXTRA_TERMS` to add files in the same format. Separate paths
 with `os.pathsep`, which is `:` on macOS and Linux and `;` on Windows. The variable
