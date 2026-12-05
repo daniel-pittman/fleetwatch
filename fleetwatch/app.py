@@ -2093,16 +2093,20 @@ class FleetwatchApp(ReviewGate, App):
             return
         for choice in self.snapshot.send_choices(node):
             if choice["sid"] == sid:
-                self._review(choice, node)
+                self._review(choice, node, single=False)
                 return
 
-    def _review(self, choice, node):
-        """Jump to the tab of the session that was asked, else where Enter would go; say why in the footer
-        when neither is in iTerm2, with nothing typed."""
+    def _review(self, choice, node, single=True):
+        """Jump to the tab of the session that was asked. A row with one choice whose tab is not reachable
+        goes where Enter would; a session picked from several, or one that is not the row's own, never
+        does: that reason is said in the footer and nothing is typed or raised."""
         if not self.claim_review():
             return
+        own = node.helper_sid if node.helper else node.sid
         if choice["tty"] is not None:
             tty, reason, shown = choice["tty"], None, choice["name"]
+        elif not single or own is None or choice["sid"] != own:
+            tty, reason, shown = None, choice["reason"], None
         elif node.resume or node.session is None and node.helper is None:
             tty, reason, shown = None, choice["reason"], None
         else:
