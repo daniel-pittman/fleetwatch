@@ -87,5 +87,84 @@ class InterruptedBuildAfterGrowth(unittest.TestCase):
         self.assertFalse(ix.index_file.exists())
 
 
+class LockHolder(unittest.TestCase):
+    """A refresh lock records its holder's process ID; a lock whose holder is gone is broken at
+    once, a live holder's lock is kept, and a lock with no recorded holder keeps the age rule."""
+
+    def setUp(self):
+        import tempfile
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.state = Path(t.name).resolve() / "demo" / "state"
+        self.lock = self.state / "refresh.lock.d"
+
+    def hold(self, pid=None, age=0):
+        self.lock.mkdir(parents=True)
+        if pid is not None:
+            (self.lock / "pid").write_text("%d\n" % pid)
+        if age:
+            old = time.time() - age
+            os.utime(self.lock, (old, old))
+
+    def test_the_lock_records_its_holder_and_releases_only_its_own(self):
+        with refresh.Lock(self.state) as lock:
+            self.assertIsNotNone(lock)
+            self.assertEqual((self.lock / "pid").read_text().strip(), str(os.getpid()))
+            self.assertEqual(refresh.lock_holder(self.lock), os.getpid())
+        self.assertFalse(self.lock.exists())
+
+    def test_a_lock_whose_holder_is_gone_is_broken_at_once(self):
+        self.hold(dead_pid())
+        with refresh.Lock(self.state) as lock:
+            self.assertIsNotNone(lock)
+            self.assertEqual(refresh.lock_holder(self.lock), os.getpid())
+        self.assertEqual([p.name for p in self.state.iterdir()], [])
+
+    def test_a_live_holders_lock_is_kept(self):
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        self.hold(p.pid)
+        with refresh.Lock(self.state) as lock:
+            self.assertIsNone(lock)
+        self.assertEqual(refresh.lock_holder(self.lock), p.pid)
+
+    def test_a_lock_with_no_recorded_holder_keeps_the_age_rule(self):
+        self.hold()
+        with refresh.Lock(self.state) as lock:
+            self.assertIsNone(lock)
+        self.lock.rmdir()
+        self.hold(age=refresh.LOCK_STALE_S + 60)
+        with refresh.Lock(self.state) as lock:
+            self.assertIsNotNone(lock)
+
+    def test_a_lock_taken_over_by_another_process_is_not_removed_by_the_first(self):
+        with refresh.Lock(self.state) as lock:
+            (self.lock / "pid").write_text("%d\n" % (os.getpid() + 1))     # another holder now
+        self.assertTrue(self.lock.exists())
+
+    def test_a_lock_retaken_between_the_check_and_the_takeover_is_put_back(self):
+        gone = dead_pid()
+        self.hold(gone)
+        real_rename = os.rename
+
+        def rename(src, dst):
+            real_rename(src, dst)
+            if Path(dst).name.startswith("refresh.lock.d.stale."):
+                (Path(dst) / "pid").write_text("%d\n" % os.getpid())   # a new holder's record
+        with mock.patch.object(refresh.os, "rename", rename):
+            with refresh.Lock(self.state) as lock:
+                self.assertIsNone(lock)
+        self.assertEqual(refresh.lock_holder(self.lock), os.getpid())
+        self.assertEqual([p.name for p in self.state.iterdir()], ["refresh.lock.d"])
+
+    def test_the_board_does_not_call_a_dead_holders_lock_a_refresh(self):
+        from fleetwatch import index_health
+        self.hold(dead_pid())
+        self.assertIsNone(index_health._lock_age(str(self.state.parent.parent), "demo"))
+        self.lock.joinpath("pid").write_text("%d\n" % os.getpid())
+        self.assertIsNotNone(index_health._lock_age(str(self.state.parent.parent), "demo"))
+
+
 if __name__ == "__main__":
     unittest.main()
