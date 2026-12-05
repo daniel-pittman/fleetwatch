@@ -239,5 +239,130 @@ class DeadTempFiles(unittest.TestCase):
             self.assertFalse(reused.exists())
 
 
+class WholeRegistryRuns(unittest.TestCase):
+    """A whole-registry run takes the stalest index first; a scheduled run that finds one running
+    names its start and what it has left, and refreshes the indexes it has not reached; an index
+    moved into a protected group mid-run is checked again before it is touched."""
+
+    def setUp(self):
+        import tempfile
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.root = Path(t.name).resolve()
+        for attr, value in (("ROOT", self.root), ("REGISTRY", self.root / "no-registry.yaml"),
+                            ("REGISTRY_DIR", self.root / "no-registry.d"),
+                            ("FAILURES_LOG", self.root / "logs" / "f.log")):
+            p = mock.patch.object(refresh, attr, value)
+            p.start()
+            self.addCleanup(p.stop)
+        env = mock.patch.dict(os.environ, {"FLEETWATCH_CONFIG_DIR": str(self.root / "config")})
+        env.start()
+        self.addCleanup(env.stop)
+        self.reg = {"defaults": {}, "indexes": {n: {"group": "team"} for n in ("alder", "birch", "cedar", "dogwood")}}
+        self.called = []
+
+    def last_run(self, name, minutes_ago):
+        state = self.root / name / "state"
+        state.mkdir(parents=True, exist_ok=True)
+        when = refresh.datetime.fromtimestamp(time.time() - 60 * minutes_ago, refresh.PARSE_RULES.tz)
+        (state / "last_run.json").write_text(json.dumps(dict(ok=True, finished=when.isoformat())))
+
+    def run_one(self, reg, name, opts):
+        self.called.append(name)
+        self.last_run(name, 0)
+        return True
+
+    def main(self, argv=(), run_one=None, caller=None):
+        from fleetwatch import indexes
+        out = io.StringIO()
+        with mock.patch.object(refresh, "load_registry", return_value=self.reg), \
+                mock.patch.object(refresh, "run_one", run_one or self.run_one), \
+                mock.patch.object(refresh, "record_streak"), \
+                mock.patch.object(refresh, "resolve_routing") as routing, \
+                mock.patch.object(indexes, "classify_caller",
+                                  return_value=caller or indexes.Caller("owner")), \
+                contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as cm:
+            refresh._main(list(argv))
+        self.routing_calls = routing.call_count
+        return cm.exception.code, out.getvalue()
+
+    def marker(self, left, current="alder", started=None):
+        (self.root / "logs").mkdir(parents=True, exist_ok=True)
+        (self.root / "logs" / "refresh_run.json").write_text(json.dumps(dict(
+            started=started or time.time() - 3600, ended=None, finished=[], routing_s=1.0,
+            current=current, left=left)))
+
+    def test_a_whole_registry_run_takes_the_stalest_index_first(self):
+        self.last_run("alder", 5)
+        self.last_run("birch", 90)
+        self.last_run("dogwood", 30)
+        code, out = self.main()
+        self.assertEqual(code, 0)
+        self.assertEqual(self.called, ["cedar", "birch", "dogwood", "alder"])
+
+    def test_a_scheduled_run_names_the_running_runs_start_and_what_it_has_left(self):
+        started = time.time() - 7200
+        self.marker(["birch", "cedar", "dogwood"], started=started)
+        when = refresh.datetime.fromtimestamp(started, refresh.PARSE_RULES.tz).isoformat(timespec="seconds")
+        with refresh.run_lock(), refresh.help_lock():
+            code, out = self.main()
+        self.assertEqual((code, self.called), (0, []))
+        self.assertIn("a refresh run is already in progress (started %s, 3 indexes left, and another "
+                      "run is already refreshing them); nothing started" % when, out)
+        self.assertEqual(self.routing_calls, 0)
+
+    def test_a_scheduled_run_refreshes_what_the_long_run_has_not_reached_from_the_end(self):
+        self.marker(["birch", "cedar", "dogwood"])
+
+        def run_one(reg, name, opts):
+            if name == "dogwood":       # meanwhile the long run moves on to birch
+                self.marker(["cedar", "dogwood"], current="birch")
+            return self.run_one(reg, name, opts)
+        with refresh.run_lock():
+            code, out = self.main(run_one=run_one)
+        self.assertEqual((code, self.called), (0, ["dogwood", "cedar"]))
+        self.assertIn("this run refreshes the indexes it has not reached", out)
+        self.assertIn("2 ok, 1 skipped, 0 failed", out)
+        self.assertFalse(json.loads((self.root / "logs" / "refresh_run.json").read_text())["ended"])
+
+    def test_the_long_run_passes_over_an_index_another_run_refreshed_since_it_started(self):
+        real = refresh.refreshed_since
+
+        def run_one(reg, name, opts):
+            if name == "cedar":
+                self.last_run("dogwood", 0)     # a helping run refreshed it meanwhile
+            return self.run_one(reg, name, opts)
+        with mock.patch.object(refresh, "refreshed_since", real):
+            code, out = self.main(run_one=run_one)
+        self.assertNotIn("dogwood", self.called)
+        self.assertIn("[dogwood] refreshed by another run since this run started; skipped", out)
+        code, out = self.main(["--full"], run_one=run_one)
+        self.assertIn("dogwood", self.called[4:])
+
+    def test_an_index_moved_into_a_protected_group_mid_run_is_refused_to_an_agent(self):
+        from fleetwatch import indexes
+        agent = indexes.Caller("delegated", sign="codex")
+        self.assertTrue(indexes.is_agent_caller(agent))
+
+        def run_one(reg, name, opts):
+            self.reg["indexes"]["dogwood"]["group"] = "ferpa"
+            return self.run_one(reg, name, opts)
+        code, out = self.main(run_one=run_one, caller=agent)
+        self.assertNotIn("dogwood", self.called)
+        self.assertIn("[dogwood] refused: its group is protected", out)
+
+    def test_a_group_settings_newly_protect_mid_run_is_refused_to_an_agent(self):
+        from fleetwatch import indexes
+        cfg = self.root / "config"
+        cfg.mkdir()
+
+        def run_one(reg, name, opts):
+            (cfg / "settings.toml").write_text('[groups]\nprotected = ["ferpa", "team"]\n')
+            return self.run_one(reg, name, opts)
+        code, out = self.main(run_one=run_one, caller=indexes.Caller("delegated", sign="codex"))
+        self.assertEqual(len(self.called), 1)
+        self.assertIn("refused: its group is protected", out)
+
+
 if __name__ == "__main__":
     unittest.main()

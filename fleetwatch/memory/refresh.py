@@ -29,8 +29,10 @@ zone, the heartbeat patterns, the rule packs and the protected groups come from 
 (fleetwatch.settings.indexer); an invalid settings.toml stops the run before any index is touched.
 Each index has an atomic mkdir lock that records its holder's process ID (broken at once when
 that process is gone, else when older than 60 minutes); one index failing
-never stops the others. Only one whole-registry run goes at a time (run_lock), and builds of
-one index file wait for each other (the engine's build_lock). The process exits if its
+never stops the others. A whole-registry run takes the index whose last refresh is oldest first.
+Only one whole-registry run goes at a time (run_lock); a scheduled run that finds one running
+refreshes the indexes it has not reached, from the end of its queue (at most one such helper,
+help_lock), and builds of one index file wait for each other (the engine's build_lock). The process exits if its
 resident memory passes 4 GB.
 """
 import argparse
@@ -1597,13 +1599,29 @@ def _main(argv):
                                                         SETTINGS.protected_groups) for name in names):
         sys.exit(3)
     if opts.index:
-        return _run_all(reg, names, opts)
+        return _run_all(reg, names, opts, caller=caller)
     with run_lock() as held:
         if not held:
-            print("a refresh run is already in progress; nothing started")
-            sys.exit(0)
+            return _help_running_run(reg, opts, caller)
         # Routing can write sticky session placements, so it runs under the run lock.
-        _run_all(reg, names, opts)
+        _run_all(reg, stalest_first(names), opts, caller=caller)
+
+
+def last_finished(name):
+    """When index `name`'s last refresh finished (ok or not), as epoch seconds; 0 when it never
+    ran or its record cannot be read."""
+    try:
+        info = json.loads((ROOT / name / "state" / "last_run.json").read_text())
+        return datetime.fromisoformat(str(info["finished"])).timestamp()
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return 0.0
+
+
+def stalest_first(names):
+    """`names` in the order a whole-registry run takes them: the index whose last refresh is
+    oldest first, one that never ran before any, ties in registry order. A run cut short, or
+    one so long that scheduled runs only help it, then still reaches the indexes waiting longest."""
+    return sorted(names, key=last_finished)
 
 
 @contextlib.contextmanager
@@ -1612,7 +1630,21 @@ def run_lock():
     lifetime. The kernel drops it when the process exits, however it exits (SIGTERM, the memory
     cap's os._exit, SIGKILL), so it needs no staleness rule and a run of any length keeps it.
     open() makes the descriptor non-inheritable, so a child build never holds it past the run."""
-    path = ROOT / "logs" / "refresh-run.lock"
+    with _flock("refresh-run.lock") as held:
+        yield held
+
+
+@contextlib.contextmanager
+def help_lock():
+    """One helping run at a time (_help_running_run): an flock on logs/refresh-help.lock, with
+    run_lock's lifetime rules."""
+    with _flock("refresh-help.lock") as held:
+        yield held
+
+
+@contextlib.contextmanager
+def _flock(name):
+    path = ROOT / "logs" / name
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a") as fh:
         try:
@@ -1648,12 +1680,80 @@ def _resolve_and_log_routing(reg, opts, names=None):
     return routing_s
 
 
-def _run_all(reg, names, opts):
+def read_run_marker():
+    """logs/refresh_run.json as a dict, or None when it is missing or unreadable."""
+    try:
+        doc = json.loads((ROOT / "logs" / "refresh_run.json").read_text())
+    except (OSError, ValueError):
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def _marker_left(marker):
+    """The index names a running whole-registry run has not reached yet, from its marker; []
+    when the marker shows no run under way."""
+    if not marker or marker.get("ended") is not None or not isinstance(marker.get("left"), list):
+        return []
+    return [n for n in marker["left"] if isinstance(n, str)]
+
+
+def _run_desc(marker, left):
+    """"started TIME, N indexes left" for a running run's marker, or None without a start time."""
+    try:
+        started = datetime.fromtimestamp(float(marker["started"]), PARSE_RULES.tz).isoformat(
+            timespec="seconds")
+    except (TypeError, KeyError, ValueError, OverflowError, OSError):
+        return None
+    return "started %s, %d index%s left" % (started, len(left), "" if len(left) == 1 else "es")
+
+
+def _busy_line(marker, left, helped):
+    """The line a scheduled run prints when it starts nothing."""
+    desc = _run_desc(marker, left)
+    if desc is None:
+        return "a refresh run is already in progress; nothing started"
+    return ("a refresh run is already in progress (%s%s); nothing started"
+            % (desc, ", and another run is already refreshing them" if helped else ""))
+
+
+def _help_running_run(reg, opts, caller=None):
+    """A whole-registry run that finds another one holding the run lock. It refreshes the
+    indexes that run has not reached, from the end of its queue, so one long run does not leave
+    every other index waiting for it; at most one such helper runs at a time (help_lock). Two
+    refreshes of one index never overlap: the index's own Lock refuses the second, and each run
+    passes over an index the other has reached (the marker's `left` list, refreshed_since)."""
+    marker = read_run_marker()
+    left = [n for n in _marker_left(marker) if n in reg["indexes"]]
+    with help_lock() as free:
+        if not left or not free:
+            print(_busy_line(marker, left, helped=bool(left) and not free))
+            sys.exit(0)
+        print("a refresh run is already in progress (%s); this run refreshes the indexes it has "
+              "not reached, from the end of its queue" % _run_desc(marker, left), flush=True)
+        _run_all(reg, list(reversed(left)), opts, caller=caller, helping=True)
+
+
+def protected_groups_now():
+    """The protected groups as the settings say now: those this process loaded, and those
+    settings.toml names at this moment (it may have changed during a long run)."""
+    try:
+        fresh = fleetwatch_settings.indexer().protected_groups
+    except Exception:
+        fresh = frozenset()
+    return frozenset(SETTINGS.protected_groups) | frozenset(fresh)
+
+
+def _run_all(reg, names, opts, caller=None, helping=False):
+    """Refresh `names` in order. A whole-registry run (no opts.index) writes the run marker and
+    passes over an index another run refreshed since it started; a helping run (`helping`) takes
+    only the indexes the running run's marker still lists as not reached."""
+    from fleetwatch import indexes
     t0, done = time.time(), []
-    mark = not opts.index
+    mark = not opts.index and not helping
+    agent = indexes.is_agent_caller(caller if caller is not None else indexes.classify_caller())
     print("=== run started %s (%d indexes)" % (now_iso(), len(names)), flush=True)
     if mark:
-        write_run_marker(t0, None, done)
+        write_run_marker(t0, None, done, left=names)
     try:
         routing_s = _resolve_and_log_routing(reg, opts, names)
     except BaseException as e:
@@ -1661,12 +1761,30 @@ def _run_all(reg, names, opts):
             write_run_marker(t0, time.time(), done, error=str(e) or type(e).__name__)
         raise
     if mark:
-        write_run_marker(t0, None, done, routing_s=routing_s)
+        write_run_marker(t0, None, done, routing_s=routing_s, left=names)
     failed, skipped = [], []
-    for name in names:
+    for i, name in enumerate(names):
+        if mark:
+            write_run_marker(t0, None, done, routing_s=routing_s, current=name, left=names[i + 1:])
+        if helping and name not in _marker_left(read_run_marker()):
+            print("[%s] the running refresh run has reached it; skipped" % name, flush=True)
+            skipped.append(name)
+            continue
+        if mark and not (getattr(opts, "full", False) or getattr(opts, "build", False)) \
+                and refreshed_since(name, t0):
+            print("[%s] refreshed by another run since this run started; skipped" % name, flush=True)
+            skipped.append(name)
+            continue
         entry = current_entry(reg, name)
         if entry is None:
             print("[%s] removed from the registry since this run started; skipped" % name, flush=True)
+            skipped.append(name)
+            continue
+        # The run was checked against the trust guard when it started; an index moved into a
+        # protected group since then is checked again before it is touched.
+        if agent and fleetwatch_settings.is_protected(entry.get("group"), protected_groups_now()):
+            print("[%s] refused: its group is protected and an agent started this run; skipped"
+                  % name, flush=True)
             skipped.append(name)
             continue
         res = run_one(dict(reg, indexes=dict(reg["indexes"], **{name: entry})), name, opts)
@@ -1679,8 +1797,6 @@ def _run_all(reg, names, opts):
         else:
             failed.append(name)
             record_streak(name, last_error(name))
-        if mark:
-            write_run_marker(t0, None, done, routing_s=routing_s)
     t_end = time.time()
     if mark:
         write_run_marker(t0, t_end, done, routing_s=routing_s)
@@ -1737,16 +1853,19 @@ def refreshed_since(name, t0):
         return False
 
 
-def write_run_marker(started, ended, finished, routing_s=None, error=None):
+def write_run_marker(started, ended, finished, routing_s=None, error=None, current=None, left=()):
     """logs/refresh_run.json: when the last `refresh --all` run started and ended (None while it runs),
-    how long routing took, the index names it finished, and an error if routing failed. Times and names
-    only (plus any routing error). The board reads it to tell a long run in progress from a stopped
-    schedule. Written atomically, so a reader never sees half a file."""
+    how long routing took, the index names it finished, the index it is refreshing (`current`), the
+    names it has not reached (`left`), and an error if routing failed. Times and names only (plus any
+    routing error). The board reads it to tell a long run in progress from a stopped schedule, and a
+    scheduled run that finds this one running reads `left`. Written atomically, so a reader never sees
+    half a file."""
     path = ROOT / "logs" / "refresh_run.json"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(path.name + ".tmp")
-        doc = dict(started=started, ended=ended, finished=list(finished), routing_s=routing_s)
+        doc = dict(started=started, ended=ended, finished=list(finished), routing_s=routing_s,
+                   current=current, left=list(left))
         if error is not None:
             doc["error"] = str(error)
         tmp.write_text(json.dumps(doc, indent=1))
