@@ -10,6 +10,7 @@ from .config import OTHER
 from .data import (ITEM_MARKER, LOCAL_TZ, address, ago, build_view, clean, date_label, day, dedup_key,
                    due_label, has_overdue, ident, items_of, plural, short_name, task_label, timeline_rows)
 from .index_health import problem_rows
+from . import settings_edit
 from .providers import format_counts
 from .resume import home_folder, left_off, short_folder, tags
 from .write_status import shown
@@ -18,15 +19,18 @@ RED = "bold red"
 DIM = "dim"
 BREAKDOWN_KINDS = ("prompt", "question", "overdue", "today", "todo")
 BREAKDOWN_MARKERS = {"prompt": "!", "question": "?", "overdue": "⏰", "today": "◷", "todo": "✎"}
-TAB_TITLES = ("Needs you", "Your to-dos", "Sessions", "Resume", "Indexes")
-SHORT_TITLES = ("Needs", "To-dos", "Sessions", "Resume", "Indexes")
-TINY_TITLES = ("Need", "Todo", "All", "Resume", "Idx")   # the labels must still fit 60 columns
+TAB_TITLES = ("Needs you", "Your to-dos", "Sessions", "Resume", "Indexes", "Settings")
+SHORT_TITLES = ("Needs", "To-dos", "Sessions", "Resume", "Indexes", "Settings")
+SHORTER_TITLES = SHORT_TITLES[:-1] + ("Set",)       # keeps the real names at 80 columns with large counts
+TINY_TITLES = ("Need", "Todo", "All", "Resume", "Idx", "Set")   # the labels must still fit 60 columns
 EMPTY = ("Nothing waiting on you", "No to-dos for you", "No sessions found",
-         "No custom-named session is parked or stopped", "No indexes are registered")
+         "No custom-named session is parked or stopped", "No indexes are registered",
+         "No option can be edited here")
 TODO_TAB = 1
 SESSIONS_TAB = 2
 RESUME_TAB = 3
 INDEXES_TAB = 4
+SETTINGS_TAB = 5
 
 # How the To-dos tab is grouped: by when it is due (the default), by project folder, or not at all.
 TODO_GROUPS = ("time", "folder", "none")
@@ -42,6 +46,7 @@ SORTS = (
     (("recent", "last activity"), ("name", "name")),
     (("recent", "last active"), ("name", "name")),
     (("name", "name"), ("problems", "problems first")),
+    (("listed", "listed order"),),
 )
 
 
@@ -106,6 +111,7 @@ class Node:
     head_forms: tuple = ()                         # candidate head Texts, widest first, picked to fit width
     todo: tuple = None                             # an item row: (hold keys, what), for snooze and done
     held: str = None                               # a hidden item shown on request: "snoozed" or "done"
+    setting: tuple = None                          # a Settings row: (section, key) of its option
 
     @property
     def expandable(self):
@@ -948,6 +954,29 @@ def persona_group(rows, now):
                          sid=r.get("sessionId"), tell=(address(r),), hang=2))
     head = _row_text([("Personas", "bold"), (" · %d" % len(kids), DIM)])
     return Node("needs-persona", head, children=kids, start_open=True, section=True)
+
+
+def settings_nodes(raw):
+    """One row per editable option: its label, the value settings.toml gives it (or "default"), and what it
+    does; opened, its key and its default. `raw` is the parsed file, or None when it does not parse."""
+    out = []
+    for opt in settings_edit.OPTIONS:
+        value, problem = (None, None) if raw is None else settings_edit.current(opt, raw)
+        head = Text(no_wrap=False)
+        head.append(opt.label, style="bold")
+        head.append("  ")
+        if raw is None:
+            head.append("unknown: settings.toml does not parse", style=RED)
+        elif value is None:
+            head.append("default", style=DIM)
+        else:
+            head.append(clean(value))
+            if problem:
+                head.append("  (not used: %s; the default applies)" % problem, style=RED)
+        head.append("\n" + opt.description, style=DIM)
+        body = [(Text("key: ", style=DIM), Text(opt.name)), (Text("default: ", style=DIM), Text(clean(opt.default)))]
+        out.append(Node(node_key("setting", opt.section, opt.key), head, body=body, setting=(opt.section, opt.key)))
+    return out
 
 
 def tab_counts(view, stale):

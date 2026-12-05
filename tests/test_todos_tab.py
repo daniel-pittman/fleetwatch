@@ -66,7 +66,7 @@ class OrderTests(World):
 
     def test_count_includes_all_undated_and_dated_items(self):
         self.assertEqual(views.tab_counts(self.view, self.stale)[1], 8)
-        self.assertEqual(len(views.TAB_TITLES), 5)
+        self.assertEqual(len(views.TAB_TITLES), 6)
         self.assertEqual(views.RESUME_TAB, 3)
 
     def test_build_tabs_has_three_node_lists(self):
