@@ -477,9 +477,10 @@ def read_records(sp):
 ON_MISSING = ("hold", "remove")
 
 
-def hold_records(sess, sid, scanner, sig, full, opts):
+def hold_records(sess, sid, scanner, sig, full, opts, tally=None):
     """The stored records of a session whose transcript is gone, scrubbed under the current
-    rules. When the stored signature is not `sig` (other scan rules or parse options) or
+    rules. `tally`, when given, counts under "dropped_new" the records this scan newly drops.
+    When the stored signature is not `sig` (other scan rules or parse options) or
     `full` is set, the stored text is scanned again and rewritten with `sig`; records
     scrubbed under other rules are never returned as they are. The raw transcript is gone,
     so parse options cannot be reapplied; only the scrub is."""
@@ -500,6 +501,9 @@ def hold_records(sess, sid, scanner, sig, full, opts):
     scanner.scan_records(recs)
     for i, why in dropped.items():
         recs[i].setdefault("dropped", why)
+    if tally is not None:
+        tally["dropped_new"] = tally.get("dropped_new", 0) + sum(
+            1 for i, r in enumerate(recs) if r.get("dropped") and i not in dropped)
     tmp = sp.with_suffix(".tmp")
     with open(tmp, "w") as fh:
         for r in recs:
@@ -582,6 +586,7 @@ def load_transcripts(project_dir, state_dir, scanner, full=False, triage=None,
     dirs = project_dir if isinstance(project_dir, (list, tuple)) else [project_dir]
     all_dirs_present = all(Path(d).is_dir() for d in dirs)
     held, removed = [], set()
+    tally = {}
     for p in sorted(sess.glob("*.jsonl")) + sorted(sess.glob("*.cursor.json")):
         sid = p.name.split(".")[0]
         if sid in sids:
@@ -589,7 +594,7 @@ def load_transcripts(project_dir, state_dir, scanner, full=False, triage=None,
         excluded = (sessions != "all" and sid not in sessions) or sid in skipped
         if not excluded and not (on_missing == "remove" and all_dirs_present):
             if p.name == sid + ".jsonl" and triage is None:
-                recs = hold_records(sess, sid, scanner, sig, full, opts)
+                recs = hold_records(sess, sid, scanner, sig, full, opts, tally)
                 if recs:
                     held.append((recs[0]["ts"], sid, recs))
             continue
@@ -619,6 +624,8 @@ def load_transcripts(project_dir, state_dir, scanner, full=False, triage=None,
         if recs:
             n_files += 1
             scanner.scan_records(recs, triage)
+            tally["dropped_new"] = tally.get("dropped_new", 0) + sum(
+                1 for r in recs if r.get("dropped"))
         n_new += len(recs)
         merged = old + recs
         if triage is None and (recs or (source.keep_empty and cur is not None
@@ -650,4 +657,5 @@ def load_transcripts(project_dir, state_dir, scanner, full=False, triage=None,
                     "identical to %s]" % exchange_id(r["session"], "EX", int(m.group(1)), opts,
                                                      source.id_stem(r["session"])), 1)
     return allrecs, skipped, dict(sessions=len(keep), new=n_new, files_reparsed=n_files,
-                                  removed=len(removed), held=len(held), **source.stats())
+                                  removed=len(removed), held=len(held),
+                                  dropped_new=tally.get("dropped_new", 0), **source.stats())

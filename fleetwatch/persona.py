@@ -49,6 +49,10 @@ class PersonaError(Exception):
     pass
 
 
+class _StatePathError(PersonaError):
+    pass
+
+
 @dataclass(frozen=True)
 class _PathProblem:
     path: str
@@ -225,19 +229,68 @@ def _trust_all(cfg):
 
 
 def _state_dir(name):
-    return os.path.join(settings.state_dir(), "persona", name)
+    return os.path.abspath(os.path.join(settings.state_dir(), "persona", name))
+
+
+def _check_state_entry(path, st, *, directory=False, ancestor=False):
+    if stat.S_ISLNK(st.st_mode):
+        cause = "symbolic link"
+    elif directory and not stat.S_ISDIR(st.st_mode):
+        cause = "not a directory"
+    elif not directory and not stat.S_ISREG(st.st_mode):
+        cause = "not a regular file"
+    elif st.st_uid != os.geteuid() and not (ancestor and st.st_uid == 0):
+        cause = "wrong owner"
+    elif st.st_mode & 0o022 and not (ancestor and st.st_mode & stat.S_ISVTX and st.st_mode & stat.S_IWOTH):
+        cause = "group or world writable"
+    else:
+        return
+    raise _StatePathError(f"{cause}: persona state path {path}")
+
+
+def _state_directory(path, create=False):
+    root = os.path.abspath(settings.state_dir())
+
+    def check(folder):
+        parent = os.path.dirname(folder)
+        if parent != folder:
+            check(parent)
+        try:
+            st = os.lstat(folder)
+        except FileNotFoundError:
+            if not create:
+                raise
+            with contextlib.suppress(FileExistsError):
+                os.mkdir(folder, 0o700)
+            st = os.lstat(folder)
+        managed = folder == root or folder.startswith(root + os.sep)
+        _check_state_entry(folder, st, directory=True, ancestor=not managed)
+
+    check(os.path.abspath(path))
 
 
 def _mkdir(path):
-    os.makedirs(path, mode=0o700, exist_ok=True)
-    os.chmod(path, 0o700)
+    _state_directory(path, create=True)
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        _check_state_entry(path, os.fstat(fd), directory=True)
+        os.fchmod(fd, 0o700)
+    finally:
+        os.close(fd)
 
 
 def _state_path(folder, mod, kind):
     return os.path.join(folder, mod["id"] + "." + kind + ".json")
 
 
+def _check_state_file(path):
+    _state_directory(os.path.dirname(path))
+    with contextlib.suppress(FileNotFoundError):
+        _check_state_entry(path, os.lstat(path))
+
+
 def _atomic(path, value):
+    _check_state_file(path)
     fd, temp = tempfile.mkstemp(prefix=".persona-", dir=os.path.dirname(path))
     try:
         os.fchmod(fd, 0o600)
@@ -252,26 +305,22 @@ def _atomic(path, value):
             os.unlink(temp)
 
 
-def _read_state_json(path, limit):
+def _read_state_json(path, limit=None):
     def open_regular(path, flags):
         return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
 
+    _check_state_file(path)
     with open(path, "rb", opener=open_regular) as fh:
-        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
-            raise ValueError("state file is not regular")
-        content = fh.read(limit + 1)
-    if len(content) > limit:
+        _check_state_entry(path, os.fstat(fh.fileno()))
+        content = fh.read() if limit is None else fh.read(limit + 1)
+    if limit is not None and len(content) > limit:
         raise ValueError("state file exceeds size limit")
     return json.loads(content.decode("utf-8"))
 
 
 def _load(path, pending=False, *, limit=None):
     try:
-        if limit is None:
-            with open(path, "r", encoding="utf-8") as fh:
-                value = json.load(fh)
-        else:
-            value = _read_state_json(path, limit)
+        value = _read_state_json(path, limit)
     except FileNotFoundError:
         return None
     except (OSError, ValueError, UnicodeError, RecursionError) as exc:
@@ -376,7 +425,7 @@ def board_health(now):
                 checked, failed, source = at, failures, "record"
         except FileNotFoundError:
             pass
-        except (OSError, ValueError, OverflowError, RecursionError):
+        except (PersonaError, OSError, ValueError, OverflowError, RecursionError):
             bad_record = True
         if source is None and folder is not None and modules is not None:
             checked, future = _newest_baseline(folder, modules, latest)
@@ -392,11 +441,7 @@ def _load_summaries(path, checked_at):
     # 500 summaries of 300 characters fit even when JSON escapes each character as a surrogate pair.
     limit = 2 * 1024 * 1024
     try:
-        with open(path, "rb") as fh:
-            content = fh.read(limit + 1)
-        if len(content) > limit:
-            return {}
-        value = json.loads(content.decode("utf-8"))
+        value = _read_state_json(path, limit)
     except (OSError, ValueError, RecursionError):
         return {}
     if not isinstance(value, dict) or value.get("checked_at") != checked_at:
@@ -570,9 +615,12 @@ def parse_output(data):
 def _locked(folder):
     _mkdir(os.path.dirname(folder))
     _mkdir(folder)
+    _check_state_file(os.path.join(folder, CHECK_RECORD))
     path = os.path.join(folder, "lock")
-    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    _check_state_file(path)
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     try:
+        _check_state_entry(path, os.fstat(fd))
         os.fchmod(fd, 0o600)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -581,6 +629,12 @@ def _locked(folder):
         yield
     finally:
         os.close(fd)
+
+
+def _discard_pending(path):
+    with contextlib.suppress(_StatePathError, OSError):
+        _check_state_file(path)
+        os.unlink(path)
 
 
 def cmd_check(cfg, out):
@@ -592,8 +646,9 @@ def cmd_check(cfg, out):
             path = _state_path(folder, mod, "baseline")
             try:
                 baselines[mod["id"]] = _load(path)
+            except _StatePathError as exc:
+                failures.append((mod["id"], str(exc)))
             except PersonaError:
-                baselines[mod["id"]] = None
                 failures.append((mod["id"], f"baseline unreadable; move {path} aside"))
         def read(mod):
             base = baselines[mod["id"]]
@@ -619,7 +674,11 @@ def cmd_check(cfg, out):
             items, mark = results[ident]
             base = baselines[ident]
             old = base["items"] if base else {}
-            old_summaries = _load_summaries(_state_path(folder, mod, "summaries"), base["checked_at"]) if base else {}
+            try:
+                old_summaries = _load_summaries(_state_path(folder, mod, "summaries"), base["checked_at"]) if base else {}
+            except _StatePathError as exc:
+                failures.append((ident, str(exc)))
+                continue
             fresh = {item: digest for item, digest, _ in items}
             for item, digest, summary in items:
                 if item not in old:
@@ -643,23 +702,24 @@ def cmd_check(cfg, out):
             summary_path = _state_path(folder, mod, "pending-summaries")
             try:
                 _atomic(summary_path, {"checked_at": pending["checked_at"], "items": summaries})
+            except _StatePathError as exc:
+                failures.append((ident, str(exc)))
+                continue
             except OSError:
-                with contextlib.suppress(OSError):
-                    os.unlink(summary_path)
+                _discard_pending(summary_path)
             try:
                 _atomic(_state_path(folder, mod, "pending"), pending)
-            except OSError as exc:
+            except (_StatePathError, OSError) as exc:
                 failures.append((ident, "cannot write pending: " + str(exc)))
-                changes = [change for change in changes if change[1] != ident]
         for ident, reason in failures:
             mod = {"id": ident}
-            with contextlib.suppress(FileNotFoundError):
-                os.unlink(_state_path(folder, mod, "pending"))
-            with contextlib.suppress(OSError):
-                os.unlink(_state_path(folder, mod, "pending-summaries"))
+            _discard_pending(_state_path(folder, mod, "pending"))
+            _discard_pending(_state_path(folder, mod, "pending-summaries"))
             emit(out, "FAIL", ident, "(" + clean(reason)[:120] + ")")
+        failed_modules = {ident for ident, _ in failures}
         for change in changes:
-            emit(out, *change)
+            if change[1] not in failed_modules:
+                emit(out, *change)
         if failures:
             _record_check(folder, "failed", failures)
             return 2
@@ -687,6 +747,9 @@ def cmd_commit(cfg, names, out):
             path = _state_path(folder, mod, "pending")
             try:
                 pending = _load(path, pending=True)
+                if pending is not None:
+                    for kind in ("baseline", "pending-summaries", "summaries"):
+                        _check_state_file(_state_path(folder, mod, kind))
             except PersonaError as exc:
                 emit(out, "FAIL", mod["id"], "(pending " + clean(exc)[:120] + ")")
                 failed = True
@@ -743,6 +806,10 @@ def cmd_show(name, out):
         try:
             base = _load(path)
             stamp = base["checked_at"] if base else "none"
+        except _StatePathError as exc:
+            fail(out, "state", exc)
+            stamp = "unreadable"
+            failed = True
         except PersonaError:
             stamp = "unreadable"
             failed = True
@@ -788,7 +855,7 @@ def main(argv, out=None, err=None):
             if args.action == "check" and ident is not None:
                 folder = _state_dir(cfg["name"])
                 with contextlib.suppress(PersonaError, OSError), _locked(folder):
-                    _record_check(folder, "failed", [("trust", reason)])
+                    _record_check(folder, "failed", [("trust", f"{reason.cause}: {reason.path}; {reason.remedy}")])
             return fail(out, "trust " + ident if ident else "trust", reason)
         old_int = signal.signal(signal.SIGINT, _interrupt)
         old_term = signal.signal(signal.SIGTERM, _interrupt)
@@ -797,6 +864,8 @@ def main(argv, out=None, err=None):
         finally:
             signal.signal(signal.SIGINT, old_int)
             signal.signal(signal.SIGTERM, old_term)
+    except _StatePathError as exc:
+        return fail(out, "state", exc)
     except PersonaError as exc:
         message = str(exc)
         if message.startswith("trust config "):

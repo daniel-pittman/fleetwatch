@@ -1,8 +1,8 @@
 """`fleetwatch resume`: find a custom-named main session by name and bring it back in its own folder.
 
-Transcripts are only read here. The one write under the projects folder is copying back a transcript
-that survives only in the archive. Everything in this module runs off the UI thread, because a first
-scan reads whole files.
+Transcripts are only read here. The writes under the projects folder are copying back a transcript
+that survives only in the archive, and the per-session resume locks in their own folder (LOCK_FOLDER).
+Everything in this module runs off the UI thread, because a first scan reads whole files.
 """
 import argparse
 import fcntl
@@ -13,10 +13,11 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import sys
 import time
 
-from . import config, data, find, iterm, park, prune, settings
+from . import config, data, find, iterm, park, prune
 
 SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 SESSION_FILE = re.compile(SESSION_ID.pattern + r"\.jsonl")
@@ -31,7 +32,16 @@ IN_USE_S = 60
 RETRY_MARGIN_S = 2
 MAX_RETRIES = 2
 MAX_WAIT_S = 180
-LOCK_FOLDER = "resume-locks"   # under fleetwatch's state folder: one lock file per session ID
+INTERRUPTED = 130         # the shell's code for a command stopped by Control-C; a refusal is 1 or 3
+# One lock file per session ID, in a folder at the root of the projects folder. The lock lives with the
+# transcripts, not in fleetwatch's state folder, so every fleetwatch that reaches a transcript shares one
+# lock for it whatever its own state or config folder. Claude Code writes each resumed session's transcript
+# under the projects folder, so a resume can always create it there; the archive copies only transcripts
+# and session folders, never this one.
+LOCK_FOLDER = ".fleetwatch-resume-locks"
+TAKEOVER_LOCK = ".takeover"   # in LOCK_FOLDER: one stale-lock takeover at a time (_take_over)
+# A takeover holds that lock for a stat and an unlink, so a longer wait means its holder is stopped or stuck.
+TAKEOVER_WAIT_S = 2
 HOLDER_SETTLE_S = 0.2     # far longer than a new holder takes between its flock and writing its pid
 MAX_EPOCH = 4e10          # year 3000; parked.json is hand-editable and date_label must not overflow
 LOOP_NOTE = "%s ran on a scheduled loop. A cron does not survive a session ending, so start its loop " \
@@ -451,9 +461,14 @@ def window_command(entry):
     as the hotkey profile does. The ID is the only data in the string, and the second fleetwatch repeats
     the gate and does the chdir and exec. A refusal waits for a key, or the window would vanish with
     the reason in it."""
-    inner = "%s resume %s --here || { echo Press Enter to close; read; }" % (
-        os.environ.get("FLEETWATCH_SELF_CMD", "fleetwatch"), shlex.quote(entry["sid"]))
+    inner = "%s || { echo Press Enter to close; read; }" % resume_here_line(entry)
     return shlex.join([os.environ.get("SHELL") or "/bin/bash", "-ilc", inner])
+
+
+def resume_here_line(entry):
+    """`fleetwatch resume <id> --here`: what a new window runs, and the line to paste when no window can be
+    opened. It goes through fleetwatch again, so it takes the session's lock and repeats the gate."""
+    return "%s resume %s --here" % (os.environ.get("FLEETWATCH_SELF_CMD", "fleetwatch"), shlex.quote(entry["sid"]))
 
 
 def _copy_new(src, dest):
@@ -499,8 +514,8 @@ def restore_from_archive(entry, paths):
     return dict(entry, path=dest, archived=False)
 
 
-def lock_path(sid):
-    return os.path.join(settings.state_dir(), LOCK_FOLDER, sid + ".lock")
+def lock_path(paths, sid):
+    return os.path.join(paths["projects"], LOCK_FOLDER, sid + ".lock")
 
 
 def reserve(entry, paths):
@@ -515,31 +530,53 @@ def reserve(entry, paths):
     sid = entry["sid"]
     if not isinstance(sid, str) or not SESSION_ID.fullmatch(sid):
         return None                     # the gate refuses it as missing; it never becomes part of a path
-    path = lock_path(sid)
+    path = lock_path(paths, sid)
+    # Fails open: a read-only or broken lock folder would otherwise stop every resume, and the race the
+    # lock closes needs two resumes of one session within seconds of each other.
+    folder = os.path.dirname(path)
     try:
-        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        untrusted = _untrusted_folder(folder)
     except OSError as exc:
-        # Fails open: a read-only or broken state folder would otherwise stop every resume, and the race
-        # the lock closes needs two resumes of one session within seconds of each other.
-        print("warning: resuming without a lock, as %s cannot be used: %s" % (
-            data.clean(os.path.dirname(path)), data.clean(exc)[:120]), file=sys.stderr)
-        return None
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
+        return _unlocked(folder, exc)
+    if untrusted:
+        return _unlocked(folder, untrusted)
+    taken_over = None
+    # A second try follows only a takeover, or a file that a takeover replaced under this one; two resumes
+    # over one stale lock then contend for the new file and one of them is refused.
+    for last in (False, True):
         try:
-            refusal = _busy(entry, paths, path, fd)
-        finally:
+            fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        except OSError as exc:
+            return _unlocked(path, exc)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid():
+                os.close(fd)
+                return _unlocked(path, "it is not a regular file of yours")
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            try:
+                why = _busy(entry, paths, path, fd)         # raises Blocked unless the holder has moved on
+                if last:
+                    raise _resuming(entry, path) from None
+                _take_over(fd, path)
+            finally:
+                os.close(fd)
+            taken_over = why
+            continue
+        except OSError as exc:
             os.close(fd)
-        if refusal is not None:
-            raise refusal from None
-        return None
-    except OSError as exc:
-        os.close(fd)
-        # Fails open for the same reason: a filesystem without flock support.
-        print("warning: resuming without a lock: %s" % data.clean(exc)[:120], file=sys.stderr)
-        return None
+            return _unlocked(path, exc)       # a filesystem without flock support
+        # A takeover unlinks only the file it judged stale, but this one may have been that file: opened just
+        # before the takeover and locked once its old holder let go. A lock on a file no longer at the path
+        # keeps no one out.
+        if not _same_file(fd, path):
+            os.close(fd)
+            if last:
+                raise _resuming(entry, path)
+            continue
+        break
     # The holder's pid lets a later resume tell a lock held for this session from one whose holder has
     # moved on. os.getpid() is also the claude's pid after exec_here. A failed write leaves the holder
     # unknown, which keeps the plain refusal.
@@ -548,7 +585,74 @@ def reserve(entry, paths):
         os.pwrite(fd, b"%d\n" % os.getpid(), 0)
     except OSError:
         pass
+    if taken_over:
+        print("warning: took over the resume lock %s: %s." % (data.clean(path), taken_over), file=sys.stderr)
     return fd
+
+
+def _same_file(fd, path):
+    """True when path still names the file open on fd."""
+    try:
+        a, b = os.fstat(fd), os.stat(path, follow_symlinks=False)
+    except OSError:
+        return False
+    return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
+
+
+def _take_over(fd, path):
+    """Unlink the stale lock file open on fd, if path still names it, so the next open makes a new one.
+
+    Takeovers run one at a time under the folder's takeover lock, and only a takeover ever unlinks, so the
+    check and the unlink cannot be split by another resume replacing the file. The lock is held for a stat
+    and an unlink, and closed before anything can inherit it; the wait for it is bounded (TAKEOVER_WAIT_S) so a
+    stopped holder cannot stall every later resume. A takeover that cannot run leaves the file in place, and
+    the second try is refused.
+    """
+    try:
+        guard = os.open(os.path.join(os.path.dirname(path), TAKEOVER_LOCK),
+                        os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    except OSError:
+        return
+    try:
+        end = time.monotonic() + TAKEOVER_WAIT_S
+        while True:
+            try:
+                fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= end:
+                    return
+                time.sleep(0.01)
+        if _same_file(fd, path):
+            os.unlink(path)
+    except OSError:
+        pass
+    finally:
+        os.close(guard)
+
+
+def _untrusted_folder(folder):
+    """Why an existing lock folder cannot be trusted, or None. Anyone who can write to it could swap a
+    session's lock file and let two resumes through, so it must be a real folder (not a link) that this
+    user owns and that no group or other user can write."""
+    st = os.lstat(folder)
+    if not stat.S_ISDIR(st.st_mode):
+        return "it is not a folder of its own"
+    if st.st_uid != os.geteuid():
+        return "another user owns it"
+    if st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        return "others can write to it"
+    return None
+
+
+def _unlocked(what, why):
+    """Say in one line that the resume goes ahead without a lock, naming the folder or file at fault in
+    full; only the reason is cut. Returns None, reserve's "no lock"."""
+    if isinstance(why, OSError):
+        why = why.strerror or str(why)
+    print("warning: resuming without a lock, as %s cannot be used: %s" % (
+        data.clean(what), data.clean(str(why))[:80]), file=sys.stderr)
+    return None
 
 
 def release(fd):
@@ -584,29 +688,33 @@ def _moved_on(pid, sid, records):
 
 
 def _busy(entry, paths, path, fd):
-    """The refusal when another process holds the session's lock, or None to resume without the lock.
+    """Why the holder of the session's busy lock has moved on, so the lock may be taken over. Raises the
+    refusal when it may still be resuming the session.
 
     A claude that fleetwatch started holds the lock for as long as it runs, so a session the registry shows
-    running gets that refusal and its jump. The lock follows the open file, not the session: a claude that
-    switches to another session keeps it, and so does a child that outlives the claude. Such a lock is
-    passed over with a warning, judged by the pid its holder recorded.
+    running gets that refusal and its jump; so do a background session and liveness that cannot be read,
+    each with its own message. The lock follows the open file, not the session: a claude that switches to
+    another session keeps it, and so does a child that outlives the claude. Such a lock is judged by the
+    pid its holder recorded.
     """
-    records = None
-    try:
-        records = _refuse_if_held(entry, paths)
-    except Blocked as b:
-        if b.kind in ("live", "background"):
-            return b
+    records = _refuse_if_held(entry, paths)
     pid = _holder_pid(fd)
-    why = None if records is None else _moved_on(pid, entry["sid"], records)
+    why = _moved_on(pid, entry["sid"], records)
     # A new holder writes its pid just after taking the lock, so the previous holder's pid can be read in
     # between. It counts only when it is still there a moment later.
     if why:
-        time.sleep(HOLDER_SETTLE_S)
+        _settle()
         if _holder_pid(fd) == pid:
-            print("warning: resuming without a lock, passing over %s: %s." % (data.clean(path), why),
-                  file=sys.stderr)
-            return None
+            return why
+    raise _resuming(entry, path)
+
+
+def _settle():
+    """The pause before a recorded pid counts as its holder's; tests replace it to act inside the pause."""
+    time.sleep(HOLDER_SETTLE_S)
+
+
+def _resuming(entry, path):
     return Blocked("resuming", "%s is being resumed in another window.\n(lock: %s; `lsof %s` shows what "
                                "holds it)" % (entry["name"], data.clean(path), shlex.quote(data.clean(path))))
 
@@ -647,11 +755,14 @@ def prepare(entry, paths):
     _refuse_if_held(entry, paths)
     if not entry["path"] or not SESSION_ID.fullmatch(entry["sid"]):
         raise Blocked("missing", "%s has no transcript in the projects folder or the archive." % name)
+    # A transcript that cannot be stat'ed has been removed or cannot be reached: there is nothing to resume and
+    # no age to judge. The `--here` wait widens the window for this from milliseconds to minutes.
     try:
         age = time.time() - os.stat(entry["path"]).st_mtime
-    except OSError:
-        age = None
-    if age is not None and age < IN_USE_S:
+    except OSError as exc:
+        raise Blocked("missing", "%s: its transcript %s can no longer be read (%s), so claude was not started." % (
+            name, data.clean(entry["path"]), data.clean(exc.strerror or exc)[:80])) from None
+    if age < IN_USE_S:
         raise Blocked("recent", "%s looks in use: its transcript was written in the last minute. Try again "
                                 "in a minute." % name)
     # A control byte would be acted on by a terminal when the fallback prints the line to paste, and a
@@ -773,11 +884,12 @@ def _retry_wait(entry):
 def prepare_waiting(entry, paths, here, out):
     """prepare(), and with `here` wait out a `recent` refusal and prepare again.
 
-    Only `--here` waits: that is the path a terminal's restored window takes, where the session quit
-    moments ago and its transcript settles on its own. Without it a person is at the keyboard and is
-    told at once. The gate runs in full on every try so the live-session check is read fresh. A
-    transcript still being written after the bound means something really is writing it, so the
-    refusal stands.
+    Every resume in this terminal waits: `--here`, which is what a restored window runs, where the session
+    quit moments ago and its transcript settles on its own, and Enter on the board's Resume tab, which
+    resumes in place through the same call, so a transcript written between the board's check and the
+    launch is waited out too. A resume that opens a new window does not wait; its person is told at once.
+    The gate runs in full on every try so the live-session check is read fresh. A transcript still being
+    written after the bound means something really is writing it, so the refusal stands.
     """
     waited = 0
     for attempt in range(MAX_RETRIES + 1):
@@ -807,7 +919,7 @@ def go(entry, paths, here, out=None):
             return exec_here(entry, out, hold)
     except KeyboardInterrupt:
         print("\nInterrupted; claude was not started.", file=out)
-        return 1
+        return INTERRUPTED
     except Blocked as b:
         # Freed before anything that can wait on a person, such as the jump prompt: if the session's
         # claude exits meanwhile, a resume in another window must not be refused for this one.
@@ -822,7 +934,7 @@ def go(entry, paths, here, out=None):
     # The lock is free again before the window opens: the fleetwatch in it takes it, then repeats the gate.
     ok, info = open_new_window(entry)
     if not ok:
-        print("could not reach iTerm2: %s\nRun this yourself:\n  %s" % (info, shell_line(entry)), file=out)
+        print("could not reach iTerm2: %s\nRun this yourself:\n  %s" % (info, resume_here_line(entry)), file=out)
         return 1
     print("Opened %s in a new iTerm window (window %s), in %s" % (
         data.clean(entry["name"]), data.clean(info), data.clean(entry["cwd"])), file=out)

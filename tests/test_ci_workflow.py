@@ -404,7 +404,8 @@ class LeakJobTests(unittest.TestCase):
         env = dict(os.environ, HOME=tmp.name, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
                    GIT_AUTHOR_NAME="Dev", GIT_COMMITTER_NAME="Dev",
                    GIT_AUTHOR_EMAIL="dev" + "@" + "example.com", GIT_COMMITTER_EMAIL="dev" + "@" + "example.com")
-        env.pop("FLEETWATCH_LEAK_TERMS", None)
+        for variable in ("FLEETWATCH_LEAK_TERMS", "FLEETWATCH_LEAK_EXTRA_TERMS"):
+            env.pop(variable, None)
 
         def git(*args, extra=None):
             return subprocess.run(["git", "-C", str(repo)] + list(args), check=True, env=dict(env, **(extra or {})),

@@ -72,6 +72,21 @@ class FinderApp(unittest.TestCase):
         await settle(pilot, lambda: app.loaded, "the sessions to load")
         await settle(pilot, lambda: isinstance(app.screen, fapp.FindScreen) and app.screen.shown, "the finder rows")
 
+    def test_the_board_finder_renders_the_whole_placeholder_in_a_narrow_window(self):
+        async def go():
+            for size in ((80, 24), (60, 24)):
+                with self.subTest(size=size):
+                    app = fapp.FleetwatchApp(self.w.snapshot, interval=3600, paths=self.w.paths)
+                    async with app.run_test(size=size) as pilot:
+                        await test_app.boot(app, pilot)
+                        await pilot.press("ctrl+k")
+                        await pilot.pause()
+                        query = app.screen.query_one("#query", Input)
+                        self.assertIn("Ctrl-T", query.placeholder)
+                        self.assertIn("Enter", query.placeholder)
+                        self.assertIn(query.placeholder, screen_text(app)[query.content_region.y])
+        asyncio.run(go())
+
     def test_opens_on_the_finder_before_anything_is_chosen(self):
         async def go():
             app = fapp.JumpApp(self.w.snapshot)
@@ -696,4 +711,24 @@ class RowCounts(unittest.TestCase):
                 self.assertTrue(any("?1" in r and "⏰1" in r for r in rows), shown)
                 self.assertFalse(any("Persona" in r and "overdue" in r for r in rows), shown)
                 self.assertEqual((note.region.y, note.region.height), (13, 2), shown)    # two rows, above the border
+        asyncio.run(go())
+
+    def test_wide_names_leave_the_compact_counts_and_status_visible_with_a_scrollbar(self):
+        many(self.w, 20)
+        name = "界" * 30 + " Atlas"
+        self.w.reg(name, "atlas", pid=test_app.standin.PARENT_PID, age=1)
+        self.w.status("atlas.json", session=name, sessionId="atlas", updated=test_app.standin.iso(-1),
+                      questions=["Ready?"], persona="Navigator",
+                      upcoming=[{"what": "Late note", "due": "2026-10-10", "kind": "deadline", "yours": True}])
+
+        async def go():
+            app = fapp.JumpApp(self.w.snapshot)
+            async with app.run_test(size=(80, 16)) as pilot:
+                await settle(pilot, lambda: app.loaded and len(app.screen.shown) == 23, "the sessions")
+                results = app.screen.query_one("#results")
+                self.assertTrue(results.show_vertical_scrollbar)
+                row = next(line for line in screen_text(app) if "界" in line)
+                for part in ("…", "?1", "⏰1", "1 question"):
+                    self.assertIn(part, row)
+                self.assertLessEqual(row_text(app, name).cell_len, results.scrollable_content_region.width - 2)
         asyncio.run(go())

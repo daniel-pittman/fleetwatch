@@ -1,13 +1,5 @@
 #!/usr/bin/env python3
-"""Closed pull requests of OWNER/REPO as persona-module items, read through `gh api` (REST) only.
-
-Reads `pulls?state=closed&sort=updated&direction=desc` page by page until `updated_at` passes the
-window start, keeping PRs whose `closed_at` falls in the window (`FLEETWATCH_SINCE` minus 3 hours,
-at least `--hours` default 24, at most 30 days), plus merge details and author write access.
-Item `closed-<n>`; key `merged:<merge_commit_sha[:12]>` or `closed:<closed_at>` (plus `window` past 30 days).
-HTTP 404 on collaborator permission means outside. HTTP 403 disables labels with a notice.
-Exits 2 with one stderr line on other errors or a listing that exceeds the item limit.
-"""
+"""Report recently closed pull requests of OWNER/REPO through `gh api` (REST)."""
 import argparse
 import datetime
 import json
@@ -55,27 +47,25 @@ def gh_get(path, permission_lookup=False):
 
 
 def parse_ts(val):
-    if not isinstance(val, str):
-        return None
     try:
-        return datetime.datetime.strptime(val, FMT).replace(tzinfo=datetime.timezone.utc)
-    except ValueError:
+        return datetime.datetime.strptime(val, FMT).replace(tzinfo=datetime.UTC)
+    except (TypeError, ValueError):
         return None
 
 
 def login(user):
     name = user.get("login") if isinstance(user, dict) else None
-    if not isinstance(name, str) or not name:
-        return "ghost"
-    return name[:-5] if name.endswith("[bot]") else name
+    return name.removesuffix("[bot]") if isinstance(name, str) and name else "ghost"
 
 
 def author(repo, user, cache):
     name = user.get("login") if isinstance(user, dict) else None
     if not isinstance(name, str) or not name:
-        return "ghost (outside)"
+        return "ghost" if cache is None else "ghost (outside)"
     if name.endswith("[bot]") or user.get("type") == "Bot":
-        return "%s (bot)" % (name[:-5] if name.endswith("[bot]") else name)
+        return "%s (bot)" % login(user)
+    if cache is None:
+        return name
     key = name.lower()
     if key not in cache:
         path = "repos/%s/collaborators/%s/permission" % (repo, urllib.parse.quote(name, safe=""))
@@ -87,59 +77,69 @@ def author(repo, user, cache):
     return name if cache[key] else "%s (outside)" % name
 
 
+def list_closed(repo, start, limit):
+    """Read one pass through the window. An overlapping page means the ordering moved."""
+    kept, seen, page = [], set(), 1
+    while True:
+        body = gh_get("repos/%s/pulls?state=closed&sort=updated&direction=desc&per_page=%d&page=%d"
+                      % (repo, PER_PAGE, page))
+        if not isinstance(body, list):
+            die("unexpected response shape: pulls")
+        for pr in body:
+            if not isinstance(pr, dict) or type(pr.get("number")) is not int:
+                die("malformed pull request entry")
+            number = pr["number"]
+            if number in seen:
+                return None
+            seen.add(number)
+            updated = parse_ts(pr.get("updated_at"))
+            if updated is None:
+                die("malformed updated_at in pull request entry")
+            if updated < start:
+                return kept
+            closed = parse_ts(pr.get("closed_at"))
+            if closed is None:
+                die("malformed closed_at in pull request entry")
+            if closed >= start:
+                kept.append(pr)
+                if len(kept) > limit:
+                    die("more than %d closed pull requests in the window" % MAX_PRS)
+        if len(body) < PER_PAGE:
+            return kept
+        page += 1
+
+
 def main(argv):
     ap = argparse.ArgumentParser(prog="gh_closed_prs.py")
     ap.add_argument("repo")
     ap.add_argument("--hours", type=int, default=24)
     args = ap.parse_args(argv)
-    parts = args.repo.split("/")
-    if not REPO_RE.match(args.repo) or "." in parts or ".." in parts or not 1 <= args.hours <= 720:
+    if not REPO_RE.match(args.repo) or {".", ".."}.intersection(args.repo.split("/")) or not 1 <= args.hours <= 720:
         print("usage: gh_closed_prs.py OWNER/REPO [--hours 1-720]", file=sys.stderr)
         return 2
-    now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
-    hours_start = now - datetime.timedelta(hours=args.hours)
+    now = datetime.datetime.now(datetime.UTC).replace(microsecond=0)
+    lookback = now - datetime.timedelta(hours=args.hours)
     cap = now - datetime.timedelta(days=30)
     since = os.environ.get("FLEETWATCH_SINCE", "")
     try:
-        since_start = datetime.datetime.strptime(since, FMT).replace(
-            tzinfo=datetime.timezone.utc) - datetime.timedelta(hours=3)
+        since_start = datetime.datetime.strptime(since, FMT).replace(tzinfo=datetime.UTC)
+        lookback = min(lookback, since_start - datetime.timedelta(hours=3))
     except (ValueError, OverflowError):
-        since_start = hours_start
-    lookback = min(hours_start, since_start)
+        pass
     start = max(lookback, cap)
     unread_start = lookback if lookback < cap else None
     limit = MAX_PRS - int(unread_start is not None)
-    kept, seen, page, stop = [], set(), 1, False
-    while not stop:
-        body = gh_get("repos/%s/pulls?state=closed&sort=updated&direction=desc&per_page=%d&page=%d"
-                      % (args.repo, PER_PAGE, page))
-        if not isinstance(body, list):
-            die("unexpected response shape: pulls")
-        for pr in body:
-            if not isinstance(pr, dict) or not isinstance(pr.get("number"), int) or isinstance(pr.get("number"), bool):
-                die("malformed pull request entry")
-            updated = parse_ts(pr.get("updated_at"))
-            if updated is None:
-                die("malformed updated_at in pull request entry")
-            if updated < start:
-                stop = True
-                break
-            closed = parse_ts(pr.get("closed_at"))
-            if closed is None:
-                die("malformed closed_at in pull request entry")
-            if closed >= start and pr["number"] not in seen:
-                seen.add(pr["number"])
-                kept.append(pr)
-                if len(kept) > limit:
-                    die("more than %d closed pull requests in the window" % MAX_PRS)
-        if len(body) < PER_PAGE:
+    for _ in range(3):
+        kept = list_closed(args.repo, start, limit)
+        if kept is not None:
             break
-        page += 1
+    else:
+        die("closed pull request pages kept overlapping; try again")
     items, perms = [], {}
     try:
         authors = [author(args.repo, pr.get("user"), perms) for pr in kept]
     except LabelsUnavailable:
-        authors = [login(pr.get("user")) for pr in kept]
+        authors = [author(args.repo, pr.get("user"), None) for pr in kept]
         items.append(LABELS_NOTICE)
         if len(kept) >= limit:
             die("no room in the 500-item limit for the author labels notice")

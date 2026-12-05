@@ -6,8 +6,11 @@
     build NAME                        rebuild the search engine's index only
     retag NAME [--all] | discover | triage NAME
     forget NAME SESSION_ID [--force]  remove one session from an index (records, tags, corpus)
-    add [--session NAME] --group G [--docs PATH ... --include GLOB ...]
-    docs add NAME --docs PATH [--include GLOB ...] [--label L]   add a docs folder to your index
+    add [--session NAME] --group G [--docs PATH ... --include GLOB ... --exclude GLOB ...]
+    docs add NAME --docs PATH [--include GLOB ...] [--exclude GLOB ...] [--label L]
+             [--allow-name FOLDER ...]   add a docs folder to your index, or widen one it lists
+    docs list [NAME] [--json]          each docs entry's folder, globs and last counts
+    docs remove NAME (--label L | --path DIR)   remove a docs entry from your index
     add --source codex|antigravity --group G [--path DIR] [--name INDEX]
     migrate NAME --from OLD_ROOT [--force]
     verify NAME [--baseline FILE] [--compare-old OLD_ROOT]
@@ -22,7 +25,9 @@ import argparse
 import json
 import os
 import re
+import shlex
 import sys
+import time
 from pathlib import Path
 
 import yaml
@@ -32,7 +37,13 @@ from .indexes import IndexesError, tilde
 
 USAGE = __doc__
 
-LABEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._ -]*")
+LABEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._ ()-]*")
+LABEL_BAD_RE = re.compile(r"[^A-Za-z0-9._ ()-]+")
+
+
+def clean_label(text):
+    """A label LABEL_RE accepts, made from `text` (a folder name or a refused label)."""
+    return re.sub(r"\.{2,}", ".", LABEL_BAD_RE.sub("-", str(text))).lstrip("._ ()-").rstrip() or "docs"
 
 TAGS_TEMPLATE = """\
 # Taxonomy for the tagger: what a session is about, and which areas and kinds an exchange has.
@@ -232,6 +243,9 @@ def cmd_add(reg, args):
                     help="a folder of reference documents to index (repeatable: one docs entry each)")
     ap.add_argument("--include", action="append",
                     help="glob under every --docs folder (repeatable; default **/*.md)")
+    ap.add_argument("--exclude", action="append",
+                    help="glob of files or folders under every --docs folder to leave out, "
+                         "applied after --include (repeatable)")
     ap.add_argument("--label", action="append",
                     help="label of a --docs folder (default docs for one folder, else the folder's "
                          "name); give one per --docs, in order")
@@ -283,7 +297,7 @@ def cmd_add(reg, args):
     if groups and a.group not in groups:
         return _fail("group %r is not declared in the registry (have: %s)"
                      % (a.group, ", ".join(sorted(groups))))
-    docs = _docs_entries(a.docs or [], a.include, a.label)
+    docs = _docs_entries(a.docs or [], a.include, a.label, exclude=a.exclude)
     if whole:
         entry = {"group": a.group,
                  "transcripts": {"source": a.source, "path": tilde(folder)}}
@@ -335,17 +349,52 @@ def cmd_add(reg, args):
     return 0
 
 
-def _docs_entries(paths, include, labels, single_label="docs"):
+def _check_globs(flag, globs):
+    """Refuse an empty, absolute or malformed glob given to `flag` (--include or --exclude)."""
+    from .memory import doc_corpus
+    for g in globs:
+        if not g or os.path.isabs(os.path.expanduser(g)) or not doc_corpus.normalize_glob(g):
+            raise IndexesError("%s glob %r is not allowed: a glob is relative to its --docs "
+                               "folder and not empty" % (flag, g))
+        # Python 3.13 and later accept "**x" and read it as "*", where 3.11 and 3.12 raise,
+        # so a "**" that is not a whole path part is refused here on every version.
+        if any("**" in part and part != "**" for part in g.split("/")):
+            raise IndexesError("%s glob %r is not valid ('**' must be a whole path part, as in "
+                               "'**/*.md')" % (flag, g))
+
+
+def _allow_items(names, approved_by):
+    """The `allow_names` items for --allow-name values, each recording who approved it. A name is
+    one folder name that holds a never-index word; anything else would waive nothing."""
+    from .memory import doc_corpus
+    out = []
+    for n in names or []:
+        if not n or "/" in n or "\\" in n or n in (".", ".."):
+            raise IndexesError("--allow-name %r is not one folder name" % n)
+        if not doc_corpus.folder_word(n):
+            raise IndexesError("--allow-name %r holds no never-index word, so there is nothing to "
+                               "allow; nothing was changed" % n)
+        out.append({"name": n, "approved_by": approved_by,
+                    "approved": time.strftime("%Y-%m-%d")})
+    return out
+
+
+def _docs_entries(paths, include, labels, single_label="docs", exclude=None, allow=None):
     """The registry `docs:` entries for `--docs` folders, each refused by docs_path_problem
     before anything is written. One folder is labeled `docs` unless told otherwise; several are
     labeled by folder name (`single_label=None` labels one by folder name too), and every label
-    and folder must be distinct."""
+    and folder must be distinct. `exclude` globs and `allow` (allow_names items) go on every
+    entry."""
+    from .memory import doc_corpus
     include = list(include or ["**/*.md"])
+    exclude = list(exclude or [])
+    allow = list(allow or [])
     labels = list(labels or [])
-    for g in include:
-        if not g or os.path.isabs(os.path.expanduser(g)):
-            raise IndexesError("--include glob %r is not allowed: a glob is relative to its --docs "
-                               "folder and not empty" % g)
+    _check_globs("--include", include)
+    _check_globs("--exclude", exclude)
+    # `./drafts` is saved as `drafts`: a `.` part would match no path the folder lists.
+    include = [doc_corpus.normalize_glob(g) for g in include]
+    exclude = [doc_corpus.normalize_glob(g) for g in exclude]
     if labels and len(labels) != len(paths):
         raise IndexesError("give one --label per --docs folder, or none (got %d labels for %d folders)"
                            % (len(labels), len(paths)))
@@ -353,16 +402,11 @@ def _docs_entries(paths, include, labels, single_label="docs"):
     for i, raw in enumerate(paths):
         folder = os.path.abspath(os.path.expanduser(raw))
         for g in include:
-            # Python 3.13 and later accept "**x" and read it as "*", where 3.11 and 3.12 raise,
-            # so a "**" that is not a whole path part is refused here on every version.
-            if any("**" in part and part != "**" for part in g.split("/")):
-                raise IndexesError("--include glob %r is not valid ('**' must be a whole path "
-                                   "part, as in '**/*.md')" % g)
             try:
                 next(iter(Path(folder).glob(g)), None)
             except (ValueError, NotImplementedError) as e:
                 raise IndexesError("--include glob %r is not valid (%s)" % (g, e))
-        why = indexes.docs_path_problem(folder, include)
+        why = indexes.docs_path_problem(folder, include, frozenset(a["name"] for a in allow))
         if why:
             raise Refused(why)
         given = bool(labels)
@@ -371,14 +415,22 @@ def _docs_entries(paths, include, labels, single_label="docs"):
         elif single_label and len(paths) == 1:
             label = single_label
         else:
-            label = re.sub(r"[^A-Za-z0-9._ -]+", "-", Path(folder).name).lstrip("._ -") or "docs"
+            label = clean_label(Path(folder).name)
         if not LABEL_RE.fullmatch(label) or ".." in label:
-            raise IndexesError("docs label %r is not allowed: a label becomes a folder name in the "
-                               "corpus, so use letters, digits, '.', '_', '-' and spaces, starting "
-                               "with a letter or digit, with no '..' or separator%s"
-                               % (label, "" if given else "; the folder's name gave this one, "
-                                  "so pass --label to name it"))
-        out.append({"label": label, "path": tilde(folder), "include": list(include)})
+            why = ("docs label %r is not allowed: a label becomes a folder name in the corpus, so "
+                   "use letters, digits, '.', '_', '-', parentheses and spaces, starting with a "
+                   "letter or digit, with no '..' or separator; %stry --label %s"
+                   % (label, "" if given else "the folder's name gave this one, so ",
+                      shlex.quote(clean_label(label))))
+            # Output filtered for the "N of M files match" line must still show the refusal.
+            print("docs %s: nothing was changed: %s" % (label, why))
+            raise IndexesError(why)
+        d = {"label": label, "path": tilde(folder), "include": list(include)}
+        if exclude:
+            d["exclude"] = list(exclude)
+        if allow:
+            d["allow_names"] = [dict(a) for a in allow]
+        out.append(d)
     seen_paths = [os.path.realpath(os.path.expanduser(d["path"])) for d in out]
     # Labels are compared without case: each is a corpus folder, one folder on macOS.
     if len(set(seen_paths)) != len(seen_paths) or len({d["label"].casefold() for d in out}) != len(out):
@@ -392,14 +444,16 @@ def _docs_label(d):
 
 
 def _docs_report_lines(entries):
-    """The glob warning and match count lines for docs entries."""
+    """The match count line for each docs entry, and a warning when files in its subfolders
+    match an include glob's file part but no include glob reaches them."""
+    from .memory import doc_corpus
     lines = []
     for d in entries:
-        warn = indexes.include_warning(os.path.expanduser(d["path"]), d.get("include") or ["**/*.md"])
-        if warn:
-            lines.append(warn)
-        matched, total = indexes.match_counts(d)
-        lines.append("docs %s: %d of %d files match" % (_docs_label(d), matched, total))
+        matched, total, excluded, uncovered = indexes.match_counts(d)
+        if uncovered:
+            lines.append("warning: docs %s: %s" % (_docs_label(d), doc_corpus.uncovered_text(uncovered)))
+        lines.append("docs %s: %d of %d files match%s" % (_docs_label(d), matched, total,
+                                                          " (%d excluded)" % excluded if excluded else ""))
     return lines
 
 
@@ -457,63 +511,119 @@ def _last_line(node):
     return end.line if end.column > 0 else end.line - 1
 
 
-def _docs_text(text, name, docs):
-    """`text` with `docs` appended to the docs list of index `name`, by inserting lines only, so
-    every comment and line of the file stays as written and in place. Returns None when the
-    entry is not in the block layout this can extend."""
+def _entry_node(text, name):
+    """The composed mapping node of index `name` in a registry.d file's text."""
     root = yaml.compose(text)
     ents = next(v for k, v in root.value if k.value == "indexes")
-    entry = next(v for k, v in ents.value if k.value == name)
-    if not isinstance(entry, yaml.MappingNode) or entry.flow_style or not entry.value:
-        return None
-    seq = next((v for k, v in entry.value if k.value == "docs"), None)
-    if seq is None:
-        col = entry.value[0][0].start_mark.column
-        block = yaml.safe_dump({"docs": docs}, sort_keys=False, default_flow_style=False)
-        after = _last_line(entry)
-    elif isinstance(seq, yaml.SequenceNode) and not seq.flow_style and seq.value:
-        col = seq.start_mark.column
-        block = yaml.safe_dump(docs, sort_keys=False, default_flow_style=False)
-        after = _last_line(seq)
-    else:
-        return None
+    return next(v for k, v in ents.value if k.value == name)
+
+
+def _indented(block, col):
+    return ["%s%s\n" % (" " * col, ln) if ln else "\n" for ln in block.splitlines()]
+
+
+def _lines(text):
     lines = text.splitlines(keepends=True)
     if lines and not lines[-1].endswith("\n"):
         lines[-1] += "\n"
-    add = ["%s%s\n" % (" " * col, ln) if ln else "\n" for ln in block.splitlines()]
-    return "".join(lines[:after + 1] + add + lines[after + 1:])
+    return lines
 
 
-def _include_text(text, name, pos, globs, have):
-    """`text` with `globs` added to the include list of docs entry number `pos` of index `name`,
-    by inserting lines only. `have` is the entry's effective globs: an entry with no `include`
-    key selects `**/*.md`, so the new key lists that default first. Returns None when the entry
-    or its include list is not in a block layout this can extend."""
-    root = yaml.compose(text)
-    ents = next(v for k, v in root.value if k.value == "indexes")
-    entry = next(v for k, v in ents.value if k.value == name)
+def _seq_add(lines, key, seq, values):
+    """`lines` with `values` appended to the sequence `seq` held under the mapping key node
+    `key`, by inserting or rewriting lines only; None when the sequence is not in a layout this
+    can extend. A block list grows below its last item. An empty list written inline
+    (`key: []`, as an older or migrated entry may hold it) or a key with no value becomes a block list in place,
+    keeping a trailing comment on that line."""
+    block = yaml.safe_dump(list(values), sort_keys=False, default_flow_style=False)
+    if isinstance(seq, yaml.SequenceNode) and not seq.flow_style and seq.value:
+        after = _last_line(seq)
+        return lines[:after + 1] + _indented(block, seq.start_mark.column) + lines[after + 1:]
+    empty_flow = isinstance(seq, yaml.SequenceNode) and seq.flow_style and not seq.value
+    empty_null = isinstance(seq, yaml.ScalarNode) and seq.tag.endswith(":null")
+    if not (empty_flow or empty_null) or seq.end_mark.line != key.start_mark.line:
+        return None
+    ln = key.start_mark.line
+    line = lines[ln]
+    cut = seq.start_mark.column if empty_flow else key.end_mark.column + 1
+    tail = line[seq.end_mark.column:].strip()
+    if tail and not tail.startswith("#"):
+        return None
+    head = line[:cut].rstrip()
+    if not head.endswith(":"):
+        return None
+    first = head + ("  " + tail if tail else "") + "\n"
+    return lines[:ln] + [first] + _indented(block, key.start_mark.column) + lines[ln + 1:]
+
+
+def _map_add(lines, mapping, key, values):
+    """`lines` with `key: values` added as a block after the last line of the block mapping
+    node `mapping`, at its keys' column; None for a flow or empty mapping."""
+    if not isinstance(mapping, yaml.MappingNode) or mapping.flow_style or not mapping.value:
+        return None
+    block = yaml.safe_dump({key: list(values)}, sort_keys=False, default_flow_style=False)
+    after = _last_line(mapping)
+    return lines[:after + 1] + _indented(block, mapping.value[0][0].start_mark.column) + lines[after + 1:]
+
+
+def _key_add(lines, mapping, key, values):
+    """Append `values` to list `key` of `mapping`, adding the key when it is missing."""
+    found = next(((k, v) for k, v in mapping.value if k.value == key), None)
+    if found is None:
+        return _map_add(lines, mapping, key, values)
+    return _seq_add(lines, found[0], found[1], values)
+
+
+def _docs_text(text, name, docs):
+    """`text` with `docs` appended to the docs list of index `name`, by inserting lines only, so
+    every comment and line of the file stays as written and in place. Returns None when the
+    entry is not in a layout this can extend."""
+    entry = _entry_node(text, name)
+    if not isinstance(entry, yaml.MappingNode) or entry.flow_style or not entry.value:
+        return None
+    out = _key_add(_lines(text), entry, "docs", docs)
+    return None if out is None else "".join(out)
+
+
+def _item_text(text, name, pos, key, values, have=None):
+    """`text` with `values` added to list `key` (include, exclude, allow_names) of docs entry
+    number `pos` of index `name`, by inserting lines only. `have` is the key's effective list
+    when the key is missing (an entry with no `include` selects `**/*.md`, so a new key lists
+    that default first). Returns None when the entry or list is not in a layout this can
+    extend."""
+    entry = _entry_node(text, name)
     seq = next((v for k, v in entry.value if k.value == "docs"), None)
     if (not isinstance(seq, yaml.SequenceNode) or seq.flow_style or pos >= len(seq.value)
             or not isinstance(seq.value[pos], yaml.MappingNode) or seq.value[pos].flow_style):
         return None
     item = seq.value[pos]
-    inc = next((v for k, v in item.value if k.value == "include"), None)
-    if inc is None:
-        col = item.value[0][0].start_mark.column
-        block = yaml.safe_dump({"include": list(have) + list(globs)}, sort_keys=False,
-                               default_flow_style=False)
-        after = _last_line(item)
-    elif isinstance(inc, yaml.SequenceNode) and not inc.flow_style and inc.value:
-        col = inc.start_mark.column
-        block = yaml.safe_dump(list(globs), sort_keys=False, default_flow_style=False)
-        after = _last_line(inc)
-    else:
+    if not any(k.value == key for k, _v in item.value):
+        values = list(have or []) + list(values)
+    out = _key_add(_lines(text), item, key, values)
+    return None if out is None else "".join(out)
+
+
+def _remove_text(text, name, pos):
+    """`text` without docs entry number `pos` of index `name`, by deleting its lines only (the
+    `docs:` key goes too when it was the last entry). Returns None when the docs list is not a
+    block list whose entries each start on their own `- ` line."""
+    entry = _entry_node(text, name)
+    found = next(((k, v) for k, v in entry.value if k.value == "docs"), None)
+    if found is None:
         return None
-    lines = text.splitlines(keepends=True)
-    if lines and not lines[-1].endswith("\n"):
-        lines[-1] += "\n"
-    add = ["%s%s\n" % (" " * col, ln) for ln in block.splitlines()]
-    return "".join(lines[:after + 1] + add + lines[after + 1:])
+    key, seq = found
+    if (not isinstance(seq, yaml.SequenceNode) or seq.flow_style or pos >= len(seq.value)
+            or not isinstance(seq.value[pos], yaml.MappingNode) or seq.value[pos].flow_style):
+        return None
+    lines = _lines(text)
+    item = seq.value[pos]
+    if not lines[item.start_mark.line][:item.start_mark.column].strip().startswith("-"):
+        return None
+    if len(seq.value) == 1:
+        start, end = key.start_mark.line, _last_line(seq)
+    else:
+        start, end = item.start_mark.line, _last_line(item)
+    return "".join(lines[:start] + lines[end + 1:])
 
 
 def _lock(folder):
@@ -521,7 +631,7 @@ def _lock(folder):
     truncated, so a lock file linked to another file cannot change that file."""
     import fcntl
     import stat
-    path = folder / ".docs-add.lock"
+    path = folder / indexes.refresh().REGISTRY_LOCK_NAME
     try:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     except OSError as e:
@@ -535,13 +645,41 @@ def _lock(folder):
     return lock
 
 
-def _append_docs(name, docs):
+def _backup(entry_file, text):
+    """Keep the registry.d file's text before a change as `<file>.bak` beside it (the newest
+    change only; `*.yaml` never matches it, so the registry never loads it). Returns the path."""
+    from . import config
+    bak = entry_file.with_name(entry_file.name + ".bak")
+    config.atomic_write(str(bak), text)
+    return bak
+
+
+WIDEN_KEYS = (("include", "include glob"), ("exclude", "exclude glob"), ("allow_names", "allowed name"))
+
+
+def _widen_values(have, d, key):
+    """(new values of list `key` for an entry `have`, values already there) from docs entry `d`.
+    allow_names compare by name."""
+    now = have.get(key) or (["**/*.md"] if key == "include" else [])
+    ident = (lambda v: v.get("name") if isinstance(v, dict) else v) if key == "allow_names" else (lambda v: v)
+    there = {ident(v) for v in now}
+    new, dup = [], []
+    for v in d.get(key) or []:
+        (dup if ident(v) in there else new).append(v)
+        there.add(ident(v))
+    return now, new, dup
+
+
+def _append_docs(name, docs, include_given=True):
     """Append docs entries to index `name` in its registry.d file, under a lock and through a
-    temp file. The file must hold only that entry; the new entries are inserted as lines, so
-    every comment stays where it was. A folder the index already lists gets the new include globs
-    appended to its entry, and a glob already there refuses the whole change; so does a new
-    entry whose label matches one already there (labels compared without case). Returns the file,
-    the summary lines, and the report lines (all formatted before the write)."""
+    temp file, keeping the file's previous text as a backup. The file must hold only that entry;
+    the new entries are inserted as lines, so every comment stays where it was. A folder the
+    index already lists gets the new include and exclude globs and allowed names appended to its
+    entry; a value already there is reported and left as it is, and when nothing is new the file
+    is not written. A new entry whose label matches one already there (labels compared without
+    case) refuses the whole change. With `include_given` false (no
+    --include), a listed folder keeps its include globs. Returns the file, the summary lines,
+    and the report lines (all formatted before the write)."""
     import copy
     from . import config
     entry_file = _entry_file(name)
@@ -555,31 +693,41 @@ def _append_docs(name, docs):
                                % (name, entry_file.name))
         real = [os.path.realpath(os.path.expanduser(str(d.get("path")))) for d in have]
         labels = {_docs_label(d).casefold() for d in have}
-        widen, fresh, widened_labels = {}, [], {}
+        widen, fresh, widened_labels, already = {}, [], {}, []
         for d in docs:
             where = os.path.realpath(os.path.expanduser(d["path"]))
             if where in real:
                 pos = real.index(where)
-                now = have[pos].get("include") or ["**/*.md"]
-                for g in d["include"]:
-                    if g in now:
-                        raise IndexesError("index %s already has the include glob %r for %s; nothing "
-                                           "was changed" % (name, g, d["path"]))
-                widen[pos] = widen.get(pos, []) + list(d["include"])
-                widened_labels[id(d)] = _docs_label(have[pos])
+                for key, what in WIDEN_KEYS:
+                    if key == "include" and not include_given:
+                        continue
+                    _now, new, dup = _widen_values(have[pos], d, key)
+                    already += ["index %s already has the %s %r for %s"
+                                % (name, what, v.get("name") if isinstance(v, dict) else v, d["path"])
+                                for v in dup]
+                    if new:
+                        widen.setdefault(pos, {}).setdefault(key, []).extend(new)
+                if pos not in widen and not any(d["path"] in line for line in already):
+                    already.append("index %s already lists %s as docs entry %s"
+                                   % (name, d["path"], _docs_label(have[pos])))
+                widened_labels[id(d)] = (_docs_label(have[pos]), pos)
                 continue
             if d["label"].casefold() in labels:
                 raise IndexesError("index %s already has a docs entry labeled %r; pass --label "
                                    "to name this one differently. Nothing was changed"
                                    % (name, d["label"]))
             fresh.append(d)
+        if not widen and not fresh:
+            report = _docs_report_lines([have[p] for _l, p in widened_labels.values()])
+            return entry_file, already + ["nothing was changed"], report
         want = copy.deepcopy(part)
         grown = copy.deepcopy(have)
         new = text
-        for pos, globs in widen.items():
-            effective = list(have[pos].get("include") or ["**/*.md"])
-            grown[pos]["include"] = effective + globs
-            new = _include_text(new, name, pos, globs, effective) if new is not None else None
+        for pos, keys in widen.items():
+            for key, values in keys.items():
+                effective = _widen_values(have[pos], {}, key)[0]
+                grown[pos][key] = list(effective) + list(values)
+                new = _item_text(new, name, pos, key, values, effective) if new is not None else None
         if fresh and new is not None:
             new = _docs_text(new, name, fresh)
         want["indexes"][name]["docs"] = grown + fresh
@@ -588,69 +736,256 @@ def _append_docs(name, docs):
                                "line by line, so nothing was changed; edit its docs list by hand"
                                % (name, entry_file.name))
         specs = [grown[p] for p in widen] + fresh
-        summary = [
-            ("widened docs entry %s (%s) of index %s with %s"
-             % (widened_labels[id(d)], d["path"], name, ", ".join(d["include"])))
-            if id(d) in widened_labels else
-            ("added docs entry %s (%s) to index %s" % (d["label"], d["path"], name))
-            for d in docs
-        ]
+        summary = []
+        for d in docs:
+            if id(d) not in widened_labels:
+                summary.append("added docs entry %s (%s) to index %s" % (d["label"], d["path"], name))
+                continue
+            label, pos = widened_labels[id(d)]
+            added = widen.get(pos, {})
+            summary.append("widened docs entry %s (%s) of index %s with %s" % (
+                label, d["path"], name, ", ".join(
+                    list(added.get("include", [])) + ["exclude %s" % g for g in added.get("exclude", [])]
+                    + ["allowed name %s" % a["name"] for a in added.get("allow_names", [])])
+                or "nothing new"))
         report = _docs_report_lines(specs)
+        bak = _backup(entry_file, text)
         config.atomic_write(str(entry_file), new)
-    return entry_file, summary, report
+    return entry_file, already + summary + ["backup of the previous entry: %s" % tilde(bak)], report
 
 
-def cmd_docs(reg, args):
-    """`index docs add NAME --docs PATH`: a docs entry for an index the caller owns. Applies the
-    refusals `index add` applies (direct caller, the trust guard, the never-index folders, a
-    protected group's scanner rules) and the ownership rule `forget` applies."""
-    if not args or args[0] != "add":
-        return _fail("usage: fleetwatch index docs add NAME --docs PATH [--include GLOB ...] "
-                     "[--label L]")
-    _require_direct_caller("docs add")
-    ap = argparse.ArgumentParser(prog="fleetwatch index docs add")
-    ap.add_argument("name")
-    ap.add_argument("--docs", action="append", required=True, help="a folder of documents")
-    ap.add_argument("--include", action="append",
-                    help="glob under the folder (repeatable; default **/*.md)")
-    ap.add_argument("--label", action="append", help="label of the folder (default: its name)")
-    a = ap.parse_args(args[1:])
+DOCS_USAGE = ("usage: fleetwatch index docs add NAME --docs PATH [--include GLOB ...] "
+              "[--exclude GLOB ...] [--label L] [--allow-name FOLDER ...]\n"
+              "       fleetwatch index docs list [NAME] [--json]\n"
+              "       fleetwatch index docs remove NAME (--label L | --path DIR)")
+
+
+def _changeable(reg, name, action):
+    """The registry entry of index `name` when the caller may change its docs entries: a valid,
+    registered name the trust guard lets the caller read, owned by the caller (owner_refusal),
+    a session index with a privacy block, in a declared group whose protection checks pass."""
     r = indexes.refresh()
-    name = a.name
     why = r.index_name_problem(name)
     if why:
         raise IndexesError(why)
     if name not in reg["indexes"]:
         raise IndexesError("no index %r in the registry (see `fleetwatch index list`)" % name)
     _guard(reg, name)
-    why = r.owner_refusal(reg, name, "add docs to")
+    why = r.owner_refusal(reg, name, action)
     if why:
         raise Refused(why)
     entry = reg["indexes"][name]
     if entry.get("kind") == "plain" or not (entry.get("privacy") or {}).get("allowlist"):
-        raise IndexesError("index %s has no docs entries to extend (it is a plain index or has no "
+        raise IndexesError("index %s has no docs entries to change (it is a plain index or has no "
                            "privacy block)" % name)
     group = entry.get("group")
     if group not in (reg.get("groups") or {}):
         raise IndexesError("index %s is in group %r, which is not declared in the registry, so its "
                            "protection cannot be checked; fix the group first" % (name, group))
+    return entry
+
+
+def _find_docs(have, label=None, path=None):
+    """Position of the docs entry with this label (compared without case) or folder (compared
+    by real path) in the docs list `have`; IndexesError when none or several match."""
+    if label is not None:
+        hits = [i for i, d in enumerate(have) if _docs_label(d).casefold() == label.casefold()]
+        what = "labeled %r" % label
+    else:
+        where = os.path.realpath(os.path.expanduser(path))
+        hits = [i for i, d in enumerate(have)
+                if os.path.realpath(os.path.expanduser(str(d.get("path")))) == where]
+        what = "for the folder %s" % tilde(where)
+    if len(hits) != 1:
+        raise IndexesError("%s docs entr%s %s; nothing was changed (see `fleetwatch index docs "
+                           "list`)" % ("no" if not hits else "%d" % len(hits),
+                                       "y" if len(hits) < 2 else "ies", what))
+    return hits[0]
+
+
+def _remove_docs(name, label=None, path=None):
+    """Remove one docs entry of index `name` from its registry.d file, under the docs lock and
+    through a temp file, keeping the previous text as a backup. Returns (file, removed entry,
+    backup path)."""
+    import copy
+    from . import config
+    entry_file = _entry_file(name)
+    with _lock(entry_file.parent):
+        text = entry_file.read_text()
+        part = _lone_entry(text, name, entry_file.name)
+        have = part["indexes"][name].get("docs") or []
+        if not isinstance(have, list) or not all(isinstance(d, dict) for d in have):
+            raise IndexesError("the docs list of %s in %s is not a list of entries; edit it by hand"
+                               % (name, entry_file.name))
+        pos = _find_docs(have, label, path)
+        want = copy.deepcopy(part)
+        rest = [d for i, d in enumerate(have) if i != pos]
+        if rest:
+            want["indexes"][name]["docs"] = rest
+        else:
+            del want["indexes"][name]["docs"]
+        new = _remove_text(text, name, pos)
+        if new is None or yaml.safe_load(new) != want:
+            raise IndexesError("the entry for %s in %s is not in a layout this command can change "
+                               "line by line, so nothing was changed; edit its docs list by hand"
+                               % (name, entry_file.name))
+        bak = _backup(entry_file, text)
+        config.atomic_write(str(entry_file), new)
+    return entry_file, have[pos], bak
+
+
+def cmd_docs_remove(reg, args):
+    """`index docs remove NAME (--label L | --path DIR)`: remove a docs entry from an index the
+    caller owns, with the refusals and ownership rule `docs add` applies."""
+    _require_direct_caller("docs remove")
+    ap = argparse.ArgumentParser(prog="fleetwatch index docs remove")
+    ap.add_argument("name")
+    which = ap.add_mutually_exclusive_group(required=True)
+    which.add_argument("--label", help="the label of the docs entry to remove")
+    which.add_argument("--path", help="the folder of the docs entry to remove")
+    a = ap.parse_args(args)
+    _changeable(reg, a.name, "remove docs from")
+    entry_file, gone, bak = _remove_docs(a.name, a.label, a.path)
+    print("removed docs entry %s (%s) from index %s" % (_docs_label(gone), gone.get("path"), a.name))
+    print("registry entry: %s" % tilde(entry_file))
+    print("backup of the previous entry: %s" % tilde(bak))
+    print("its documents leave the index at the next refresh, counted under \"%s\""
+          % _removed_entry_reason())
+    print("next: fleetwatch index refresh %s" % a.name)
+    return 0
+
+
+def _removed_entry_reason():
+    from .memory import doc_corpus
+    return doc_corpus.REMOVED_ENTRY
+
+
+def _last_run(name):
+    try:
+        return json.loads((indexes.refresh().ROOT / name / "state" / "last_run.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def cmd_docs_list(reg, args):
+    """`index docs list [NAME] [--json]`: each docs entry's label, folder, globs, allowed names
+    and the counts its last refresh recorded. A named index is read under the trust guard; with
+    no NAME, the calling session's own index."""
+    from .memory import doc_corpus
+    ap = argparse.ArgumentParser(prog="fleetwatch index docs list")
+    ap.add_argument("name", nargs="?")
+    ap.add_argument("--json", action="store_true")
+    a = ap.parse_args(args)
+    name = _own_or(a.name, reg)
+    if name not in reg["indexes"]:
+        raise IndexesError("no index %r in the registry (see `fleetwatch index list`)" % name)
+    entry = reg["indexes"][name]
+    run = _last_run(name)
+    stats = run.get("doc_entries") or {}
+    rows = []
+    for d in entry.get("docs") or []:
+        if not isinstance(d, dict):
+            continue
+        st = stats.get(doc_corpus.entry_key(d.get("path", ""))) if d.get("path") else None
+        rows.append({"label": _docs_label(d), "path": d.get("path"),
+                     "include": list(d.get("include") or ["**/*.md"]),
+                     "exclude": list(d.get("exclude") or []),
+                     "allow_names": [dict(x) for x in d.get("allow_names") or [] if isinstance(x, dict)],
+                     "last_run": None if st is None else dict(st, finished=run.get("finished"))})
+    defaults = sorted(doc_corpus.SKIP_DIRS) + ["dot-folders"]
+    if a.json:
+        print(json.dumps({"index": name, "default_excludes": defaults, "entries": rows}, indent=1))
+        return 0
+    if not rows:
+        print("index %s has no docs entries" % name)
+        return 0
+    print("docs entries of index %s (every entry also leaves out %s)" % (name, ", ".join(defaults)))
+    for row in rows:
+        print("%s  %s" % (row["label"], row["path"]))
+        print("    include: %s" % " ".join(shlex.quote(g) for g in row["include"]))
+        if row["exclude"]:
+            print("    exclude: %s" % " ".join(shlex.quote(g) for g in row["exclude"]))
+        ignored = set(doc_corpus.ignored_allow_names({"allow_names": row["allow_names"]}))
+        for x in row["allow_names"]:
+            if x.get("name") in ignored:
+                print("    allowed name ignored: %s (approved by %s, not the owner, so it waives "
+                      "nothing)" % (x.get("name"), x.get("approved_by")))
+                continue
+            print("    allowed name: %s (approved by %s%s)" % (
+                x.get("name"), x.get("approved_by") or "the owner, by hand",
+                ", %s" % x["approved"] if x.get("approved") else ""))
+        st = row["last_run"]
+        if st is None:
+            print("    last refresh: no counts yet (refresh the index to count its files)")
+            continue
+        print("    last refresh (%s): %d matched%s%s" % (
+            st.get("finished") or "?", st.get("matched", 0),
+            ", %d excluded" % st["excluded"] if st.get("excluded") else "",
+            ", %d skipped by the never-index rule" % st["never_index"] if st.get("never_index") else ""))
+        if st.get("missing"):
+            print("    warning: the folder is missing")
+        elif st.get("uncovered"):
+            print("    warning: %s" % doc_corpus.uncovered_text(st["uncovered"]))
+    return 0
+
+
+def cmd_docs(reg, args):
+    """`index docs add | list | remove`. `add NAME --docs PATH`: a docs entry for an index the
+    caller owns. Applies the refusals `index add` applies (direct caller, the trust guard, the
+    never-index folders, a protected group's scanner rules) and the ownership rule `forget`
+    applies."""
+    if args and args[0] == "list":
+        return cmd_docs_list(reg, args[1:])
+    if args and args[0] == "remove":
+        return cmd_docs_remove(reg, args[1:])
+    if not args or args[0] != "add":
+        return _fail(DOCS_USAGE)
+    _require_direct_caller("docs add")
+    ap = argparse.ArgumentParser(prog="fleetwatch index docs add")
+    ap.add_argument("name")
+    ap.add_argument("--docs", action="append", required=True, help="a folder of documents")
+    ap.add_argument("--include", action="append",
+                    help="glob under the folder (repeatable; default **/*.md)")
+    ap.add_argument("--exclude", action="append",
+                    help="glob of files or folders to leave out, applied after --include "
+                         "(repeatable)")
+    ap.add_argument("--label", action="append", help="label of the folder (default: its name)")
+    ap.add_argument("--allow-name", action="append", metavar="FOLDER",
+                    help="a folder name holding a never-index word whose contents are not "
+                         "private; recorded with who approved it (repeatable; not for a "
+                         "protected group)")
+    a = ap.parse_args(args[1:])
+    r = indexes.refresh()
+    name = a.name
+    entry = _changeable(reg, name, "add docs to")
+    group = entry.get("group")
     if indexes.is_protected(group, r.SETTINGS.protected_groups):
+        if a.allow_name:
+            raise IndexesError("a %s index cannot take --allow-name: a protected index never waives "
+                               "the never-index words" % group)
         from .memory.privacy_scan import RuleSet, Scanner
         try:
             deny = entry["privacy"].get("denylist")
             scanner = Scanner(Path(r.CONFIG_ROOT) / entry["privacy"]["allowlist"],
                               Path(r.CONFIG_ROOT) / deny if deny else None,
                               RuleSet(r.SETTINGS.rule_packs))
-            problems = r.protection_problems(group, scanner, doc_options=entry.get("doc_options"))
+            problems = r.protection_problems(group, scanner, doc_options=entry.get("doc_options"),
+                                             docs=entry.get("docs"))
         except Exception as e:
             problems = ["its scanner could not be loaded (%s)" % e]
         if problems:
             raise IndexesError("a %s index cannot take a docs entry: %s" % (group, "; ".join(problems)))
-    docs = _docs_entries(a.docs, a.include, a.label, single_label=None)
+    from .memory import doc_corpus
+    if a.allow_name and indexes.classify_caller().kind != "owner":
+        raise Refused("refused: an allowed name waives a privacy guard, so only the owner can add "
+                      "one: run this command yourself in a terminal outside any Claude session")
+    allow = _allow_items(a.allow_name, doc_corpus.OWNER_APPROVER)
+    docs = _docs_entries(a.docs, a.include, a.label, single_label=None, exclude=a.exclude,
+                         allow=allow)
     for d in docs:
         if not os.path.isdir(os.path.expanduser(d["path"])):
             raise IndexesError("the docs folder %s does not exist" % d["path"])
-    entry_file, summary, report = _append_docs(name, docs)
+    entry_file, summary, report = _append_docs(name, docs, include_given=bool(a.include))
     for line in summary:
         print(line)
     print("registry entry: %s" % tilde(entry_file))

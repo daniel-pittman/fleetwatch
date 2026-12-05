@@ -410,7 +410,8 @@ def verify(name, baseline=None, compare_old=None, out=None):
                               r.CONFIG_ROOT / priv["denylist"] if priv.get("denylist") else None,
                               RuleSet(r.SETTINGS.rule_packs))
             problems = r.protection_problems(entry.get("group"), scanner,
-                                             doc_options=entry.get("doc_options"))
+                                             doc_options=entry.get("doc_options"),
+                                             docs=entry.get("docs"))
             say("protection", "ok" if not problems else "REFUSED: " + "; ".join(problems))
             bad += bool(problems)
             tc = session_tagger.TagConfig(yaml.safe_load((r.CONFIG_ROOT / entry["tags"]).read_text()),

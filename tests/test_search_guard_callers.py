@@ -107,6 +107,28 @@ class CallerGuardTests(unittest.TestCase):
         node.process_args = lambda pid: "node /opt/claude/cli.js" if pid == 500 else None
         self.assertEqual(self.caller(node).kind, "session")
 
+    def test_claude_ancestor_without_a_usable_record_is_untrusted_even_with_a_tty(self):
+        records = {"missing": None, "unparsable": "{not json", "nameless": '{"sessionId": "x-id"}',
+                   "blank name": '{"name": "  ", "sessionId": "x-id"}',
+                   "no id": '{"name": "Owner"}', "not an object": "[1, 2]"}
+        for label, text in records.items():
+            with self.subTest(record=label):
+                path = Path(self.paths["sessions"]) / "500.json"
+                path.unlink(missing_ok=True)
+                if text is not None:
+                    path.write_text(text)
+                caller = self.caller(Tree({600: 500, 500: 1}, {500: "/opt/bin/claude"}), tty=True)
+                self.assertEqual(caller.kind, "untrusted")
+                self.assertEqual(caller.sign, "Claude process with no readable session record")
+                self.assertIn("Claude process with no readable session record",
+                              self.refusal(caller, "private"))
+
+    def test_a_claude_ancestor_with_a_record_higher_up_still_resolves_to_that_session(self):
+        (Path(self.paths["sessions"]) / "500.json").write_text(json.dumps(
+            {"name": "Owner", "sessionId": "owner-id"}))
+        tree = Tree({600: 550, 550: 500, 500: 1}, {550: "/opt/bin/claude", 500: "/opt/bin/claude"})
+        self.assertEqual(self.caller(tree).kind, "session")
+
     def test_versioned_claude_and_hosted_claude_never_downgrade(self):
         (Path(self.paths["sessions"]) / "600.json").write_text(json.dumps(
             {"name": "Owner", "sessionId": "owner-id"}))

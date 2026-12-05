@@ -3,8 +3,9 @@
 
 Item `pr-<n>`; key: head sha, derived review decision, each reviewer's latest state, comment count.
 The comment count is the `comments` field of `pulls/<n>` (the pull request's conversation comments).
-Summaries label `(bot)` and `(outside)` authors via cached `collaborators/<login>/permission`
-lookups (HTTP 404 means outside; HTTP 403 disables labels with a notice); labels stay out of the key.
+Summaries recognize `(bot)` authors from the PR and label `(outside)` authors via cached
+`collaborators/<login>/permission` lookups. HTTP 404 means outside. HTTP 403 disables permission
+labels with a notice. Labels stay out of the key.
 Exits 2 with one stderr line on other errors or an incomplete listing.
 """
 import hashlib
@@ -76,9 +77,11 @@ def login(user):
 def author(repo, user, cache):
     name = user.get("login") if isinstance(user, dict) else None
     if not isinstance(name, str) or not name:
-        return "ghost (outside)"
+        return "ghost" if cache is None else "ghost (outside)"
     if name.endswith("[bot]") or user.get("type") == "Bot":
-        return "%s (bot)" % (name[:-5] if name.endswith("[bot]") else name)
+        return "%s (bot)" % login(user)
+    if cache is None:
+        return name
     key = name.lower()
     if key not in cache:
         path = "repos/%s/collaborators/%s/permission" % (repo, urllib.parse.quote(name, safe=""))
@@ -118,7 +121,7 @@ def main(argv):
     try:
         authors = [author(repo, pr.get("user"), perms) for pr in prs]
     except LabelsUnavailable:
-        authors = [login(pr.get("user")) for pr in prs]
+        authors = [author(repo, pr.get("user"), None) for pr in prs]
         items.append(LABELS_NOTICE)
     for pr, who_authored in zip(prs, authors):
         n = pr["number"]

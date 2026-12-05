@@ -15,11 +15,13 @@ pip install ruff
 The `search` extra installs sentence-transformers and torch. Tests do not need it:
 they build their indexes with the TF-IDF backend and never download a model.
 
-The document-format check also runs `pandoc`, LibreOffice's `soffice` and `tesseract`
-(`brew install pandoc tesseract poppler && brew install --cask libreoffice`, or the
-`pandoc tesseract-ocr poppler-utils libreoffice-*` packages on Debian and Ubuntu). Without
-them that one check is reported as skipped, naming each missing program; CI installs them
-and fails if any is missing.
+The document-format check uses `pandoc`, `tesseract` and a stand-in for `soffice`. Install
+`pandoc tesseract poppler` with Homebrew or `pandoc tesseract-ocr poppler-utils` on Debian
+and Ubuntu. The check reports any missing required program and skips when one is absent.
+CI sets `FLEETWATCH_REQUIRE_DOC_TOOLS=1` so missing required programs fail the check.
+
+To exercise real LibreOffice conversions, install LibreOffice and make sure `soffice` is on
+`PATH`. Then run `FLEETWATCH_TEST_REAL_SOFFICE=1 python -m unittest tests.test_indexer_checks.IndexerChecks.test_doc_formats`.
 
 ## Before you open a pull request
 
@@ -79,7 +81,7 @@ only: made-up people, projects and session names, paths under a placeholder user
 (`/Users/alex/...`), and `example.com` addresses. Never paste a real session name,
 transcript text, home directory, email address, cloud-drive path or token.
 
-`tests/test_no_leaks.py` fails the suite when a tracked file holds a home path, an
+`tests/test_leak_check.py` fails the suite when a tracked file holds a home path, an
 email address outside `example.*` or `noreply`, a cloud-drive path fragment, or a
 key or token shape. To add your own names to the check without putting them in the
 repository, write them one per line in a text file outside the repo and point
@@ -94,10 +96,28 @@ messages, added lines and author and committer addresses of the commits you are 
 ln -sf ../../scripts/pre-push .git/hooks/pre-push
 ```
 
+### Private term lists
+
 `scripts/leak_check.py` reads the private list from `FLEETWATCH_LEAK_TERMS`, or from
 `~/.config/fleetwatch-leak-terms.txt` when that file exists, in every mode. The list stays
 on your machine: CI never sees it and applies the public rules only. The script scans the
 repository of the current folder, or the one `--root PATH` names.
+
+Write one entry per line. `#` starts a comment. Plain entries match substrings
+case-insensitively. Prefix an entry with `word:` to require non-word characters or the
+start or end of the line around the term. For example, `word: pebble` matches `Pebble`
+and `(pebble)`, while a plain `pebble` entry also matches `pebbles`.
+
+Add `allow example-org/widget: pebble` to exempt `pebble` in `example-org/widget`.
+The exemption applies to both plain and `word:` entries for that term. Use
+`--text body.md --repo example-org/widget` to identify the target when scanning a
+body. Tracked-file, `--messages`, and `--history` scans use the checkout's `origin`
+remote. The term applies as usual when the target is another repository or is unknown.
+
+Set `FLEETWATCH_LEAK_EXTRA_TERMS` to add files in the same format. Separate paths
+with `os.pathsep`, which is `:` on macOS and Linux and `;` on Windows. The variable
+defaults to an empty list of files. The script warns once for each missing extra file
+and continues scanning with the available sources.
 
 ## What runs on a pull request
 

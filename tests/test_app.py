@@ -116,6 +116,38 @@ class PruneModalTests(unittest.TestCase):
     def dialog_text(self, app):
         return "\n".join(str(w.render()) for w in app.screen.query("Static"))
 
+    def test_refresh_footer_callback_after_exit_and_unmount(self):
+        async def go():
+            app = self.app()
+            async with app.run_test(size=(120, 40)) as pilot:
+                await boot(app, pilot)
+                footer = app.query_one("#footer")
+                callback = app.lists[0].on_move
+                before = app.footer_plain
+                refreshes = app.refreshes
+                app.exit()
+                with mock.patch.object(footer, "update") as update:
+                    callback()
+                    app.apply(self.w.snapshot())
+                    update.assert_not_called()
+            callback()
+            self.assertEqual(before, app.footer_plain)
+            self.assertEqual(refreshes, app.refreshes)
+        run(go())
+
+    def test_refresh_footer_callback_with_unmounted_footer(self):
+        async def go():
+            app = self.app()
+            async with app.run_test(size=(120, 40)) as pilot:
+                await boot(app, pilot)
+                await app.query_one("#footer").remove()
+                before = app.footer_plain
+                callback = app.lists[0].on_move
+                callback()
+            callback()
+            self.assertEqual(before, app.footer_plain)
+        run(go())
+
     def test_the_dialog_lists_only_unnamed_sessions_and_keeps_the_others_apart(self):
         self.add_named_and_unknown()
 
@@ -232,13 +264,13 @@ class AppTests(unittest.TestCase):
             async with app.run_test(size=(100, 30)) as pilot:
                 await boot(app, pilot)
                 self.assertEqual(app.active, 0)
-                for key, want in (("2", 1), ("3", 2), ("4", 3), ("5", 4), ("1", 0)):
+                for key, want in (("2", 1), ("3", 2), ("4", 3), ("5", 4), ("6", 5), ("1", 0)):
                     await pilot.press(key)
                     self.assertEqual(app.active, want)
                 await pilot.press("tab")
                 self.assertEqual(app.active, 1)
                 await pilot.press("shift+tab", "shift+tab")
-                self.assertEqual(app.active, 4)
+                self.assertEqual(app.active, 5)
                 await pilot.press("tab")
                 self.assertEqual(app.active, 0)
                 tabs = app.query_one(fapp.TabBar)

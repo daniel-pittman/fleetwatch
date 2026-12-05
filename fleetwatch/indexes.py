@@ -101,6 +101,17 @@ def is_agent_caller(caller):
         word in (caller.sign or "").lower() for word in ("codex", "agy", "antigravity", "agent"))
 
 
+def _usable_record(path):
+    """True when a Claude session record names the session and carries its id."""
+    try:
+        record = data.load_json(path)
+    except (OSError, ValueError):
+        return False
+    return (isinstance(record, dict) and isinstance(record.get("name"), str)
+            and bool(record["name"].strip()) and isinstance(record.get("sessionId"), str)
+            and bool(record["sessionId"]))
+
+
 def classify_caller(paths=None, ppids=None, start_pid=None, environ=None, stdin=None):
     """Identify a Claude session, its delegated agent, an owner, or an untrusted caller."""
     paths = paths or data.default_paths()
@@ -114,6 +125,7 @@ def classify_caller(paths=None, ppids=None, start_pid=None, environ=None, stdin=
     session = None
     session_pid = None
     agent_seen = False
+    claude_without_record = False
     while isinstance(pid, int) and pid > 1 and pid not in seen and len(seen) < 512:
         seen.add(pid)
         process_name = getattr(ppids, "process_name", None)
@@ -145,11 +157,17 @@ def classify_caller(paths=None, ppids=None, start_pid=None, environ=None, stdin=
                     record["sessionId"]:
                 session = (data.clean(record["name"]).strip(), record["sessionId"])
                 session_pid = pid
+        if session is None and claude_process and not _usable_record(path):
+            claude_without_record = True
         pid = ppids.get(pid)
     if session is not None:
         if agent_seen or (session_pid != first_pid and sign):
             return Caller("delegated", session, sign)
         return Caller("session", session)
+    if claude_without_record:
+        # A Claude process whose session record cannot be read must never fall through to the
+        # owner: an agent can obtain a tty and pass owner-only checks.
+        return Caller("untrusted", sign="Claude process with no readable session record")
     if sign:
         return Caller("untrusted", sign=sign)
     if getattr(ppids, "process_unreadable", False) or getattr(ppids, "unreadable", False):
@@ -398,10 +416,25 @@ def search_config(loc, settings=None):
         raise IndexesError("index %r has no search_config.yaml and is not a session index, so "
                            "no search config can be generated for it" % loc.name)
     settings = settings or refresh().SETTINGS
-    cfg = session_config(loc.name, loc.entry, settings)
+    gen = session_config(loc.name, loc.entry, settings)
+    cfg = dict(gen)
     cfg.update(copy.deepcopy(load_overrides(loc.cfg_dir)))
+    # An overridden `roots` list (the folder migration writes one from an old config that had
+    # no documents) must still reach the docs corpus once the entry has docs entries, or every
+    # document is converted and none is searchable.
+    if loc.entry.get("docs") and not any(docs_root(r) for r in cfg.get("roots") or []):
+        cfg["roots"] = list(cfg.get("roots") or []) + [r for r in gen["roots"] if docs_root(r)]
     cfg["corpus_root"] = str(loc.data_dir)
     return cfg
+
+
+DOCS_CORPUS = "corpus/docs"
+
+
+def docs_root(root):
+    """Whether a search_config root reads the docs corpus (corpus/docs)."""
+    path = str((root or {}).get("path") or "") if isinstance(root, dict) else ""
+    return os.path.normpath(path) == DOCS_CORPUS
 
 
 # ------------------------------------------------------------- transcript folders
@@ -426,11 +459,14 @@ def slug(text):
 
 # ------------------------------------------------------------------ docs entries
 
-# A docs entry never points at identity, roster, grade or instructor-only folders. The word
+# A docs entry never points at identity, roster, grade, instructor-only, attendance or sign-in
+# folders, except a folder name the entry's owner approved in `allow_names`. The word
 # list and the match live in doc_corpus (NEVER_INDEX_WORDS, never_index_hit), which also
 # applies them to the docs folder and every file below it on each refresh; the scanner's
 # `private_paths` (rule packs) are applied as well. Both `index add --docs` and `index docs add`
 # call docs_path_problem.
+
+NEVER_INDEX_TEXT = "identity, roster, grade, instructor-only, attendance and sign-in folders"
 
 CLASS_RE = re.compile(r"\[(!?)(\]?[^\]]*)\]")
 CLASS_EXPANSION_CAP = 256
@@ -469,10 +505,11 @@ def _expand_classes(glob):
     return [o + glob[pos:] for o in out], None
 
 
-def docs_path_problem(path, include=()):
+def docs_path_problem(path, include=(), allow=()):
     """Why a docs entry may not select `path` (a folder) with these include globs, or None.
-    The folder is checked as given and as it resolves, and each glob joined to it. Refuses when
-    it cannot decide: a rule pack that fails to load is a refusal."""
+    The folder is checked as given and as it resolves, and each glob joined to it; folder names
+    in `allow` (an entry's approved allow_names) skip the word test, never a rule pack's
+    private_paths. Refuses when it cannot decide: a rule pack that fails to load is a refusal."""
     from .memory import doc_corpus
     given = os.path.abspath(os.path.expanduser(str(path)))
     checks = [(given, Path(given).parts, False),
@@ -489,39 +526,15 @@ def docs_path_problem(path, include=()):
     except Exception as e:
         return "refused: the privacy rules could not be loaded to check %s (%s)" % (tilde(given), e)
     for text, parts, is_file in checks:
-        hit = doc_corpus.never_index_hit(parts, rx, is_file=is_file)
+        hit = doc_corpus.never_index_hit(parts, rx, is_file=is_file, allow=allow)
         if hit:
-            return ("refused: %r names %r; identity, roster, grade and instructor-only folders "
-                    "are never indexed" % (text, hit))
+            return ("refused: %r names %r; %s are never indexed" % (text, hit, NEVER_INDEX_TEXT))
     return None
 
 
-def subfolders(folder):
-    """Folders directly under `folder` that a docs glob can reach (no dot-folders, no
-    SKIP_DIRS)."""
-    from .memory import doc_corpus
-    try:
-        return sorted(p.name for p in Path(folder).iterdir()
-                      if p.is_dir() and not p.name.startswith(".") and p.name not in doc_corpus.SKIP_DIRS)
-    except OSError:
-        return []
-
-
-def include_warning(folder, include):
-    """A warning when no include glob contains `**/` and the folder has subfolders, else None."""
-    if any("**/" in g for g in include):
-        return None
-    subs = subfolders(folder)
-    if not subs:
-        return None
-    return ("warning: no --include glob contains '**/' and %s has %d subfolder%s (%s), so the "
-            "documents inside them are not indexed. Add --include '**/*.md' (or the extension "
-            "you need)." % (tilde(folder), len(subs), "" if len(subs) == 1 else "s",
-                            ", ".join(subs[:3]) + (", ..." if len(subs) > 3 else "")))
-
-
 def match_counts(spec):
-    """(documents the docs entry selects, supported files in its folder) for one docs spec."""
+    """(documents the docs entry selects, supported files in its folder, files its exclude
+    globs leave out, doc_corpus.uncovered() counts) for one docs spec."""
     from .memory import doc_corpus
     base = Path(os.path.expanduser(spec["path"]))
     exts = doc_corpus.supported_exts(doc_corpus.DEFAULT_OPTS)
@@ -535,5 +548,5 @@ def match_counts(spec):
         rx = RuleSet(refresh().SETTINGS.rule_packs).private_path_re
     except Exception:
         rx = None
-    matched = sum(1 for _ in doc_corpus.discover(spec, private_path_re=rx))
-    return matched, total
+    _got, st = doc_corpus.discover_entry(spec, private_path_re=rx)
+    return st["matched"], total, st["excluded"], st["uncovered"]

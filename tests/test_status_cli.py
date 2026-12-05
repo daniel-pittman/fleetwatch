@@ -119,6 +119,79 @@ class StatusCLI(unittest.TestCase):
                 self.assertEqual((result.returncode, result.stdout, result.stderr), (1, "", message))
                 self.assertEqual(self.target.read_bytes(), before)
 
+    def test_a_dated_item_of_any_kind_replaces_a_reminder(self):
+        for kind in ("checkin", "deadline", "deploy", "meeting", "milestone", "todo"):
+            with self.subTest(kind=kind):
+                self.store(remind=["Check the guest list"])
+                item = {"what": "Check the guest list", "kind": kind, "due": "2026-12-10"}
+                result = self.cli("write-status", payload={"upcoming": [item]})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                doc = json.loads(self.target.read_text())
+                self.assertEqual([(x["what"], x["kind"], x["due"]) for x in doc["upcoming"]],
+                                 [("Check the guest list", kind, "2026-12-10")])
+                self.assertNotIn("remind", doc)
+
+    def test_a_dated_item_without_a_kind_replaces_a_reminder(self):
+        self.store(remind=["Check the guest list"])
+        item = {"what": "Check the guest list", "due": "2026-12-10"}
+        result = self.cli("write-status", payload={"upcoming": [item]})
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_blank_reminders_never_block_an_unrelated_write(self):
+        for blank in (["  "], [""], ["\t", " ", ""]):
+            with self.subTest(blank=blank):
+                self.store(remind=blank)
+                result = self.cli("write-status", payload={"working_on": "Planning"})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("protected item", result.stderr)
+                self.assertEqual(json.loads(self.target.read_text())["working_on"], "Planning")
+
+    def test_a_blank_reminder_does_not_hide_a_real_one(self):
+        self.store(remind=["  ", "Check the guest list"])
+        result = self.cli("write-status", payload={"working_on": "Planning"})
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("refusing to drop protected item 'Check the guest list'", result.stderr)
+
+    @staticmethod
+    def suggested_drop(stderr):
+        """The --drop argument a refusal tells the caller to use."""
+        line = next(x for x in stderr.splitlines() if "use --drop" in x)
+        return shlex.split(line.split("use --drop ", 1)[1].split(" or ")[0])[0]
+
+    def test_drop_text_shared_by_an_upcoming_item_and_a_reminder_drops_what_the_write_removes(self):
+        venue = {"what": "Pick venue", "due": "2026-12-10", "id": "abcd1234"}
+        for payload, kept in (({"upcoming": []}, ([], None)),
+                              ({"upcoming": [venue], "remind": []}, ([venue["id"]], [])),
+                              ({"upcoming": [], "remind": ["Pick venue"]}, ([], ["Pick venue"]))):
+            with self.subTest(payload=payload):
+                self.store(venue, remind=["Pick venue"])
+                result = self.cli("write-status", "--drop", "Pick venue", payload=payload)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                doc = json.loads(self.target.read_text())
+                self.assertEqual([x["id"] for x in doc["upcoming"]], kept[0])
+                self.assertEqual(doc.get("remind"), kept[1])
+
+    def test_every_suggested_drop_command_works_for_a_shared_text(self):
+        venue = {"what": "Pick venue", "due": "2026-12-10", "id": "abcd1234"}
+        self.store(venue, remind=["Pick venue"])
+        drops, result = [], self.cli("write-status", payload={"upcoming": []})
+        while result.returncode == 2 and len(drops) < 3:
+            self.assertIn("refusing to drop protected item", result.stderr)
+            drops += ["--drop", self.suggested_drop(result.stderr)]
+            result = self.cli("write-status", *drops, payload={"upcoming": []})
+        self.assertEqual(result.returncode, 0, "%s after %s" % (result.stderr, drops))
+        doc = json.loads(self.target.read_text())
+        self.assertEqual(doc["upcoming"], [])
+        self.assertNotIn("remind", doc)
+
+    def test_drop_text_matching_two_upcoming_items_still_lists_candidates(self):
+        first = {"what": "Pick venue", "due": "2026-12-10", "id": "abcd1234"}
+        second = {"what": "Pick venue", "due": "2026-12-11", "id": "ef567890"}
+        self.store(first, second, remind=["Pick venue"])
+        result = self.cli("write-status", "--drop", "Pick venue", payload={"upcoming": [], "remind": []})
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("matches 3 items; candidates: abcd1234 Pick venue; ef567890 Pick venue", result.stderr)
+
     def test_write_warns_once_per_carried_reminder(self):
         reminders = ["Pick a venue", "Pick a venue"]
         self.store(remind=reminders)

@@ -49,6 +49,9 @@ class Review(unittest.TestCase):
     def jump_app(self):
         return fapp.JumpApp(self.w.snapshot, paths=self.w.paths)
 
+    def board(self):
+        return fapp.FleetwatchApp(self.w.snapshot, interval=3600, paths=self.w.paths)
+
     async def pick(self, app, pilot, query="robin"):
         await settle(pilot, lambda: app.loaded and app.screen.shown, "the finder rows")
         for ch in query:
@@ -60,6 +63,106 @@ class Review(unittest.TestCase):
 
 
 class FinderKey(Review):
+    def review_notice(self, app):
+        return self.note(app) if isinstance(app, fapp.JumpApp) else app.status_text
+
+    async def open_finder(self, app, pilot):
+        if isinstance(app, fapp.FleetwatchApp):
+            await boot(app, pilot)
+            await pilot.press("ctrl+k")
+        await settle(pilot, lambda: isinstance(app.screen, fapp.FindScreen) and app.screen.shown, "the finder rows")
+
+    def test_ctrl_t_refuses_a_displaced_highlight_once_then_works_without_an_arrow_key(self):
+        refusal = "the highlighted row changed; check it, then press Ctrl-T again"
+
+        async def displace(app, pilot):
+            await self.open_finder(app, pilot)
+            screen = app.screen
+            listed = screen.query_one("#results")
+            listed.highlighted = next(i for i, row in enumerate(screen.shown) if row["name"] == "Stuck Session")
+            self.w.drop(sid="s1", fname="stuck.json")
+            self.w.reg("Atlas", "atlas", age=1, pid=test_app.standin.PARENT_PID)
+            if isinstance(app, fapp.JumpApp):
+                app.reload()
+            else:
+                app.refresh_now()
+            await settle(pilot, lambda: screen.highlighted_entry()["name"] == "Atlas", "the replacement row")
+            return screen
+
+        async def go(app, then):
+            async with app.run_test(size=(100, 30)) as pilot:
+                screen = await displace(app, pilot)
+                await pilot.press("ctrl+t")
+                self.assertEqual(self.review_notice(app), refusal)
+                self.assertEqual(self.events, [])
+                self.assertFalse(screen.displaced)
+                await then(pilot)
+                await settle(pilot, lambda: len(self.events) == 2, "the send and jump")
+                self.assertEqual(self.events, [("send", "atlas", send.DEFAULT_REVIEW_MESSAGE), ("jump", TTY)])
+
+        async def again(pilot):
+            await pilot.press("ctrl+t")
+
+        async def arrow(pilot):
+            await pilot.press("down", "up", "ctrl+t")
+
+        for build in (self.jump_app, self.board):
+            for name, then in (("a second Ctrl-T", again), ("an arrow key", arrow)):
+                with self.subTest(surface=build.__name__, then=name):
+                    self.events.clear()
+                    self.w.close()
+                    self.w = World()
+                    self.addCleanup(self.w.close)
+                    asyncio.run(go(build(), then))
+
+    def test_typing_clears_a_displaced_highlight_before_any_refusal(self):
+        async def go(app):
+            async with app.run_test(size=(100, 30)) as pilot:
+                await self.open_finder(app, pilot)
+                screen = app.screen
+                listed = screen.query_one("#results")
+                listed.highlighted = next(i for i, row in enumerate(screen.shown) if row["name"] == "Stuck Session")
+                self.w.drop(sid="s1", fname="stuck.json")
+                self.w.reg("Atlas", "atlas", age=1, pid=test_app.standin.PARENT_PID)
+                if isinstance(app, fapp.JumpApp):
+                    app.reload()
+                else:
+                    app.refresh_now()
+                await settle(pilot, lambda: screen.displaced, "the displaced highlight")
+                for ch in "atl":
+                    await pilot.press(ch)
+                await settle(pilot, lambda: [e["name"] for e in screen.shown] == ["Atlas"], "the filter")
+                self.assertFalse(screen.displaced)
+                await pilot.press("ctrl+t")
+                await settle(pilot, lambda: len(self.events) == 2, "the send and jump")
+                self.assertEqual(self.events[0], ("send", "atlas", send.DEFAULT_REVIEW_MESSAGE))
+
+        for build in (self.jump_app, self.board):
+            with self.subTest(surface=build.__name__):
+                self.events.clear()
+                self.w.close()
+                self.w = World()
+                self.addCleanup(self.w.close)
+                asyncio.run(go(build()))
+
+    def test_demo_ctrl_t_names_the_session_and_leaves_the_finder_open(self):
+        async def go(app):
+            async with app.run_test(size=(100, 30)) as pilot:
+                await self.open_finder(app, pilot)
+                for ch in "robin":
+                    await pilot.press(ch)
+                await settle(pilot, lambda: [e["name"] for e in app.screen.shown] == ["Stuck Session"], "the filter")
+                screen = app.screen
+                await pilot.press("ctrl+t")
+                self.assertIs(app.screen, screen)
+                self.assertEqual(self.review_notice(app), "demo: Ctrl-T would send to Stuck Session")
+                self.assertEqual(self.events, [])
+
+        with mock.patch.dict(os.environ, {"FLEETWATCH_DEMO": "1"}):
+            for build in (self.jump_app, self.board):
+                with self.subTest(surface=build.__name__):
+                    asyncio.run(go(build()))
+
     def test_ctrl_t_sends_the_message_to_the_highlighted_session_then_jumps_and_exits(self):
         async def go():
             app = self.jump_app()
@@ -101,6 +204,12 @@ class FinderKey(Review):
                 self.assertIn("using the default", warning)
         self.settings('[jump]\nreview_message = "ok"\n')
         self.assertEqual(send.review_message(), ("ok", None))
+
+    def test_a_settings_syntax_error_is_reported_when_using_the_default(self):
+        self.assertEqual(send.review_message(), (send.DEFAULT_REVIEW_MESSAGE, None))
+        self.settings('[jump]\nreview_message = "Unclosed\n')
+        self.assertEqual(send.review_message(), (send.DEFAULT_REVIEW_MESSAGE,
+                         "settings.toml could not be read (TOMLDecodeError); using the default"))
 
     def test_the_finder_says_so_when_the_setting_is_invalid_and_sends_the_default(self):
         self.refusal = REFUSAL                    # a refusal keeps the window open so the note can be read
@@ -247,9 +356,6 @@ class InFlight(Review):
         with mock.patch.object(send, "deliver", broken_then_fine), \
                 mock.patch.object(threading, "excepthook", lambda args: None):
             asyncio.run(go())
-
-    def board(self):
-        return fapp.FleetwatchApp(self.w.snapshot, interval=3600, paths=self.w.paths)
 
     def test_a_second_press_in_the_boards_finder_delivers_nothing_more(self):
         gate = Gate(self)
@@ -400,9 +506,6 @@ class Note(Review):
 
 
 class BoardKey(Review):
-    def board(self):
-        return fapp.FleetwatchApp(self.w.snapshot, interval=3600, paths=self.w.paths)
-
     async def to_stuck_row(self, app, pilot):
         app.current.set_all(True)
         app.current.move_to(app.current._order[0])

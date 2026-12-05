@@ -75,7 +75,10 @@ def check_text(text):
 def review_message(raw=None):
     """(text, warning): the `[jump] review_message` setting, read each time, else the default. A value that
     is not one sendable line of text gives the default and a warning that names the key and the problem."""
-    raw = settings.load() if raw is None else raw
+    if raw is None:
+        raw, error = settings.load_with_error()
+        if error is not None:
+            return DEFAULT_REVIEW_MESSAGE, "settings.toml could not be read (%s); using the default" % type(error).__name__
     table = raw.get("jump")
     if not isinstance(table, dict) or "review_message" not in table:
         return DEFAULT_REVIEW_MESSAGE, None
@@ -192,8 +195,13 @@ def fresh_state(paths, pid, sid):
     return states.pop() if len(states) == 1 else ""
 
 
-def state_problem(name, paths, pid, sid):
+STATE_CHANGED = "the session state changed; pick again"
+
+
+def state_problem(name, paths, pid, sid, expected_state=None):
     state = fresh_state(paths, pid, sid)
+    if expected_state is not None and state != expected_state:
+        return STATE_CHANGED
     if state is None:
         return "%s is no longer registered as running" % name
     if state is AMBIGUOUS:
@@ -207,14 +215,14 @@ def state_problem(name, paths, pid, sid):
     return None
 
 
-def deliver(name, pid, sid, tty, text, paths):
+def deliver(name, pid, sid, tty, text, paths, *, expected_state=None):
     """(ok, reason). Types text into the tab of session `sid`, then sends the return, each only while
     the registry says that session is process `pid` and that process's Claude Code holds terminal `tty`
     alone and is not at a prompt. The prompt state is read last, just before each write. When the check
     between the two writes fails, the text stays typed in the box and the reason starts with TYPED.
 
     `sid` is required: a session that cannot be named by its ID is never typed into. `name` is only for
-    the wording of a refusal."""
+    the wording of a refusal. A picker can also require the registry state it showed before typing."""
     name = data.clean(name)
     problem = check_text(text)
     if problem:
@@ -223,7 +231,7 @@ def deliver(name, pid, sid, tty, text, paths):
         return False, "cannot tell which session this is"
     if not iterm.valid_tty(tty):
         return False, "not a terminal device"
-    problem = terminal_problem(name, pid, tty) or state_problem(name, paths, pid, sid)
+    problem = terminal_problem(name, pid, tty) or state_problem(name, paths, pid, sid, expected_state)
     if problem:
         return False, problem
     ok, reason = iterm.type_into_tty(tty, text)

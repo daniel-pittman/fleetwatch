@@ -319,6 +319,63 @@ class FailedBuild(unittest.TestCase):
     setUp = Reconcile.setUp
     refresh = Reconcile.refresh
 
+    def interrupted_after_a_rule_change(self, change):
+        ix, _ = self.refresh()
+        self.assertTrue(ix.index_file.exists())
+        change()
+        self.add_note()
+        with self.assertRaises(RuntimeError):
+            self.refresh(fail=True)
+        return ix
+
+    def add_note(self):
+        """An additive change: a new document, no removal."""
+        notes = self.a.parent / "notes"
+        notes.mkdir(exist_ok=True)
+        (notes / "note.md").write_text("# Note\n\nA note about the lapwing survey.\n")
+        self.entry["docs"] = [{"label": "notes", "path": str(notes), "include": ["**/*.md"]}]
+
+    def test_an_interrupted_additive_build_under_a_new_allowlist_drops_the_old_database(self):
+        def change():
+            (refresh.CONFIG_ROOT / "demo" / "allow.yaml").write_text(
+                "version: 1\nperson_names: false\nemails: [x@example.org]\n")
+        ix = self.interrupted_after_a_rule_change(change)
+        self.assertFalse(ix.index_file.exists())
+        self.assertTrue((ix.state / "build-pending").exists())
+
+    def test_an_interrupted_additive_build_under_a_new_withhold_pattern_drops_the_old_database(self):
+        ix = self.interrupted_after_a_rule_change(
+            lambda: self.entry["transcripts"].update(withhold_patterns=["seed tray"]))
+        self.assertFalse(ix.index_file.exists())
+
+    def test_an_interrupted_additive_build_under_a_new_column_denylist_drops_the_old_database(self):
+        self.addCleanup(setattr, refresh, "COLUMN_DENYLIST", refresh.COLUMN_DENYLIST)
+        ix = self.interrupted_after_a_rule_change(
+            lambda: setattr(refresh, "COLUMN_DENYLIST", ["salary"]))
+        self.assertFalse(ix.index_file.exists())
+
+    def test_an_interrupted_additive_build_under_the_same_rules_keeps_the_database(self):
+        ix, _ = self.refresh()
+        stored = ix.state / "sessions" / (SIDS[1] + ".jsonl")
+        recs = [json.loads(x) for x in stored.read_text().splitlines()]
+        recs[0]["dropped"] = "anon-id-pairing"        # an exchange an earlier run dropped
+        stored.write_text("".join(json.dumps(r) + "\n" for r in recs))
+        ix, _ = self.refresh()                          # reconciles the corpus and builds
+        self.assertTrue(ix.index_file.exists())
+        self.add_note()
+        with self.assertRaises(RuntimeError):
+            self.refresh(fail=True)
+        self.assertTrue(ix.index_file.exists())
+        self.assertTrue((ix.state / "build-pending").exists())
+
+    def test_a_database_with_no_recorded_rules_is_dropped_by_an_interrupted_build(self):
+        ix, _ = self.refresh()
+        ix.build_rules_file().unlink()
+        self.add_note()
+        with self.assertRaises(RuntimeError):
+            self.refresh(fail=True)
+        self.assertFalse(ix.index_file.exists())
+
     def test_a_failed_build_is_retried_on_the_next_unchanged_run(self):
         with self.assertRaises(RuntimeError):
             self.refresh(fail=True)
