@@ -59,6 +59,20 @@ class GroupCountsCase(unittest.TestCase):
 
 
 class BreakdownAndExactTextTests(GroupCountsCase):
+    def test_top_and_group_headers_count_parent_and_stuck_helper(self):
+        self.write_groups('[[group]]\nname = "widget"\npaths = ["/Users/alex/widget"]\n')
+        self.reg("Builder", "s1", "/Users/alex/widget", status="waiting", age=300, pid=standin.PARENT_PID)
+        self.reg("wt-helper-1", "s2", "/Users/alex/widget", status="waiting", age=120, pid=standin.CHILD_PID)
+
+        async def go():
+            app = self.app()
+            async with app.run_test(size=(140, 30)) as pilot:
+                await boot(app, pilot)
+                await pilot.press("G")
+                self.assertIn("2 stuck", app.snapshot.header.plain)
+                self.assertEqual(self.lines_for_key(app.lists[0], "grp:0:widget"), ["▾ widget · 2 prompts"])
+        run(go())
+
     def test_sessions_counts_distinguish_live_sessions_with_the_same_name(self):
         self.reg("Deploy", "s1", "/Users/alex/widget", status="busy", pid=os.getpid())
         self.reg("Deploy", "s2", "/Users/alex/widget", pid=os.getpid())
