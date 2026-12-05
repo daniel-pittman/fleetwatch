@@ -138,10 +138,11 @@ class LongRun(RunMarkerCase):
 
     def test_a_non_finite_marker_is_unreadable_and_keeps_the_base_threshold(self):
         now = time.time()
-        for fields in (dict(started="nan", ended=now - 300, finished=[]),
-                       dict(started=now - 1200, ended="nan", finished=[]),
-                       dict(started="inf", ended=now - 300, finished=[]),
-                       dict(started=now - 1200, ended="-inf", finished=[])):
+        done, began = now - 65 * 60, now - 87 * 60
+        for fields in (dict(started="nan", ended=done, finished=["gamma"]),
+                       dict(started=began, ended="nan", finished=["gamma"]),
+                       dict(started="inf", ended=done, finished=["gamma"]),
+                       dict(started=began, ended="-inf", finished=["gamma"])):
             self.raw_marker(**fields)
             self.own("gamma", 65 * 60)
             rows = {h.name: h for h in self.tree.load(scheduled=True).rows}
@@ -150,7 +151,7 @@ class LongRun(RunMarkerCase):
 
     def test_the_threshold_text_survives_a_nan_marker(self):
         from fleetwatch import views
-        self.raw_marker(started="nan", ended=time.time() - 300, finished=[])
+        self.raw_marker(started="nan", ended=time.time() - 300, finished=["gamma"])
         rows = {h.name: h for h in self.tree.load(scheduled=True).rows}
         text = views._age_text(rows["gamma"].stale_after)
         self.assertEqual(text, "60m")
