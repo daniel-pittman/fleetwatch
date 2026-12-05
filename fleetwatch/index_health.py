@@ -9,6 +9,7 @@ so it runs once per index and is cached until the allowlist, the denylist or the
 import contextlib
 import io
 import json
+import math
 import os
 import sys
 import time
@@ -290,6 +291,7 @@ class Run:
     ended: float = None            # None while the run is going (or when it died)
     finished: tuple = ()           # the index names the run finished
     live: bool = False             # still going: no end yet and the marker was written within the lock window
+    failed: bool = False           # the run stopped on a routing error, so its length says nothing about the schedule
 
 
 def _run_marker(root, lock_stale_s):
@@ -298,11 +300,14 @@ def _run_marker(root, lock_stale_s):
         info = json.loads(Path(path).read_text(encoding="utf-8"))
         started = float(info["started"])
         ended = None if info.get("ended") is None else float(info["ended"])
+        if not math.isfinite(started) or (ended is not None and not math.isfinite(ended)):
+            return None
         names = tuple(n for n in (info.get("finished") or ()) if isinstance(n, str))
         touched = os.stat(path).st_mtime
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
-    return Run(started, ended, names, ended is None and time.time() - touched < lock_stale_s)
+    return Run(started, ended, names, ended is None and time.time() - touched < lock_stale_s,
+               info.get("error") is not None)
 
 
 def _row(mod, name, entry, root, scheduled, interval_s, cache, run_active=False, run=None, limits=None):
@@ -330,12 +335,13 @@ def _row(mod, name, entry, root, scheduled, interval_s, cache, run_active=False,
     files = _corpus_files(root, name, _mtime(path), cache) if state != "never" else None
     lock = _lock_age(root, name)
     refresh_state = "refreshing" if lock is not None and lock < mod.LOCK_STALE_S else ""
-    # The next run starts one interval after the previous one ENDS, so an index is refreshed about one
-    # run duration later than the schedule alone says; the last run's length is added, capped at the base.
+    # An index late in a long `refresh --all` run is refreshed up to one run length later than the schedule
+    # alone says, on launchd and on systemd alike, so that run's length is added, capped at the base. Only
+    # an index the run finished gets it, and a run that failed in routing says nothing about the schedule.
     stale_after = NO_SCHEDULE_STALE_S
     if scheduled:
         base = interval_s * STALE_FACTOR
-        took = run.ended - run.started if run is not None and run.ended is not None else 0
+        took = run.ended - run.started if run is not None and run.ended is not None and not run.failed and name in run.finished else 0
         stale_after = base + min(max(took, 0), base)
     # A run that finished this index vouches for it until it ended; a run that skipped it does not.
     covered = run.ended if run is not None and run.ended is not None and name in run.finished else None
