@@ -562,6 +562,23 @@ class RetryTests(Tree):
         self.assertIn("still running", out)
         ex.assert_not_called()
 
+    def test_a_wait_past_the_bound_is_never_started(self):
+        # Two ordinary waits cannot reach the bound; a transcript time in the future is what makes it bind.
+        self.transcript("From The Future", mtime=time.time() + 600)
+        code, out, sleeps, ex = self.run_go("From The Future")
+        self.assertEqual(code, 1)
+        self.assertEqual(sleeps, [])
+        self.assertIn("Try again in a minute", out)
+        ex.assert_not_called()
+
+    def test_retry_wait_is_none_for_a_transcript_it_cannot_read(self):
+        _, path = self.transcript("Unreadable", mtime=time.time() - 30)
+        e = next(e for e in self.entries() if e["name"] == "Unreadable")
+        self.assertAlmostEqual(resume._retry_wait(e), resume.IN_USE_S + resume.RETRY_MARGIN_S - 30, delta=2)
+        os.remove(path)
+        self.assertIsNone(resume._retry_wait(e))
+        self.assertIsNone(resume._retry_wait(dict(e, path=None)))
+
     def test_a_transcript_deleted_during_the_wait_is_refused(self):
         _, path = self.transcript("Deleted Meanwhile", mtime=time.time() - 30)
         code, out, sleeps, ex = self.run_go("Deleted Meanwhile", sleeper=lambda seconds: os.remove(path))
