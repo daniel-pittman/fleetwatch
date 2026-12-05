@@ -23,7 +23,7 @@ from pathlib import Path
 import yaml
 
 from . import data, write_status
-from .settings import is_protected
+from .settings import is_protected, tilde  # noqa: F401  (re-exported: the index commands import it from here)
 
 DATA_ITEMS = ("corpus", "index", "state", "scan-report.md", "logs")
 OVERRIDES = "search_overrides.yaml"
@@ -445,12 +445,6 @@ def session_folders(projects_dir, sid):
     from . import resume
     return sorted({os.path.dirname(p) for p, s, _sz, _mt in resume._transcripts(str(projects_dir))
                    if s == sid})
-
-
-def tilde(path):
-    home = os.path.expanduser("~")
-    path = str(path)
-    return "~" + path[len(home):] if path == home or path.startswith(home + os.sep) else path
 
 
 def slug(text):

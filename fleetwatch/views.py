@@ -971,6 +971,8 @@ def settings_nodes(raw, inline=()):
             head.append("unknown: settings.toml does not parse", style=RED)
         elif value is None:
             head.append("default", style=DIM)
+            if (opt.section, opt.key) in inline:
+                head.append("  (%s)" % settings_edit.inline_reason(opt.key, opt.section), style=RED)
         else:
             head.append(clean(value))
             if problem:

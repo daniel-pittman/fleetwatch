@@ -146,8 +146,20 @@ def _parse(text):
         raise SettingsError("settings.toml does not parse: %s" % exc) from None
 
 
-def inline_reason(key):
+def inline_reason(key, table=None):
+    """Why an inline table blocks an edit. `table` names the section when the key is not in it yet: the
+    table is what is inline then, and the key is not set anywhere."""
+    if table is not None:
+        return "the [%s] table is inline; edit settings.toml by hand" % table
     return "%s is set inside an inline table; edit settings.toml by hand" % key
+
+
+def inline_status(key, table=None):
+    """inline_reason for the board's one-line status, short enough that "Nothing changed" shows at 80
+    columns for the longest key."""
+    if table is not None:
+        return "the [%s] table is inline; edit it by hand. Nothing changed." % table
+    return "%s is in an inline table; edit it by hand. Nothing changed." % key
 
 
 def held_inline(text, section, key):
@@ -182,7 +194,8 @@ def edit_text(text, section, key, value):
     except (IndexError, ValueError):
         inline = False      # a form the structure reader does not know: _splice refuses it below
     if inline:
-        raise SettingsError(inline_reason(key))
+        table = old.get(section)
+        raise SettingsError(inline_reason(key, None if isinstance(table, dict) and key in table else section))
     try:
         new = _splice(text, section, key, value)
     except (IndexError, ValueError) as exc:     # a form the structure reader does not know: never guess

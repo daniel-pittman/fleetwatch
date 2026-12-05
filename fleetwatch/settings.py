@@ -100,6 +100,15 @@ def settings_path():
     return os.path.join(config_dir(), "settings.toml")
 
 
+def tilde(path):
+    """A path as messages show it, with the home folder written ~."""
+    home = os.path.expanduser("~")
+    text = str(path)
+    if home in ("", "/") or not (text == home or text.startswith(home + os.sep)):
+        return text
+    return "~" + text[len(home):]
+
+
 def load(path=None):
     """The parsed settings.toml as a dict; {} when it is missing or not valid TOML."""
     return load_with_error(path)[0]

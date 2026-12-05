@@ -169,8 +169,44 @@ class SettingsTab(unittest.TestCase):
         self.assertIn(reason, " ".join(shown.split()))
         for opened, status in said:
             self.assertFalse(opened)
-            self.assertIn(reason, status)
+            self.assertIn("review_message is in an inline table", status)
+            self.assertTrue(status.endswith("Nothing changed."), status)
         self.assertEqual(self.text(), inline)
+
+    def test_an_inline_table_without_the_key_is_named_and_its_status_fits_80_columns(self):
+        inline = "jump = { other = 1 }\n"
+        self.put(inline)
+
+        async def steps(app, pilot):
+            await settle(pilot, lambda: "table is inline" in " ".join(self.tab_text(app).split()), "the reason")
+            said = []
+            for key in ("enter", "r"):
+                await pilot.press(key)
+                await pilot.pause()
+                said.append(app.status_text)
+            return " ".join(self.tab_text(app).split()), said
+        shown, said = self.run_app(steps, size=(80, 24))
+        self.assertIn("the [jump] table is inline; edit settings.toml by hand", shown)
+        self.assertNotIn("set inside", shown)
+        for status in said:
+            self.assertEqual(status, "the [jump] table is inline; edit it by hand. Nothing changed.")
+            self.assertLessEqual(len(status), 80 - 2)
+        self.assertEqual(self.text(), inline)
+
+    def test_the_path_line_uses_the_shared_home_folder_helper(self):
+        async def steps(app, pilot):
+            return str(app.query_one("#sort%d" % views.SETTINGS_TAB).render())
+        with mock.patch.object(fapp.settings, "tilde", lambda path: "HOMEFORM/" + os.path.basename(path)):
+            note = self.run_app(steps)
+        self.assertIn("Saved in HOMEFORM/settings.toml", note)
+
+    def test_the_path_line_shows_the_home_folder_as_a_tilde(self):
+        async def steps(app, pilot):
+            return str(app.query_one("#sort%d" % views.SETTINGS_TAB).render())
+        home = os.path.dirname(self.config.name)
+        with mock.patch.dict(os.environ, {"HOME": home, "FLEETWATCH_CONFIG_DIR": os.path.join(home, "cfg")}):
+            note = self.run_app(steps)
+        self.assertIn("Saved in ~/cfg/settings.toml", note)
 
     def test_an_unparsable_file_is_shown_and_never_written(self):
         broken = "[jump\nreview_message = 1\n"

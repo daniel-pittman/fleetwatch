@@ -1916,10 +1916,7 @@ class FleetwatchApp(ReviewGate, App):
         names the file. Cheap enough for every refresh, which is how a hand edit shows up here."""
         path = settings.settings_path()
         raw, error = settings_edit.read(path)
-        shown = path
-        home = os.path.expanduser("~")
-        if home not in ("", "/") and (path == home or path.startswith(home + os.sep)):
-            shown = "~" + path[len(home):]
+        shown = settings.tilde(path)
         # One line. The path gets the room the words leave and loses its leading folders first, so the
         # file name and the words both show; a long parse error is what gets cut.
         if error:
@@ -1952,7 +1949,8 @@ class FleetwatchApp(ReviewGate, App):
             self.say("%s; fix it by hand, nothing was saved" % error)
             return None
         if (opt.section, opt.key) in settings_edit.inline_options():
-            self.say("%s; nothing was changed" % settings_edit.inline_reason(opt.key))
+            self.say(settings_edit.inline_status(opt.key, None if settings_edit.current(opt, raw)[0] is not None
+                                                 else opt.section))
             return None
         return opt, raw
 

@@ -185,13 +185,29 @@ class Refusing(Workspace):
 
     def test_edit_reset_and_save_all_refuse_a_key_in_an_inline_table_with_the_reason(self):
         reason = "review_message is set inside an inline table; edit settings.toml by hand"
-        for text in ('jump = { review_message = "a" }\n', 'timezone = "UTC"\njump = { review_message = "a", x = 1 }\n',
-                     "jump = {}\n"):
+        for text in ('jump = { review_message = "a" }\n', 'timezone = "UTC"\njump = { review_message = "a", x = 1 }\n'):
             with self.subTest(text=text):
                 self.put(text)
                 for action in (lambda: self.save("b"), lambda: se.reset(OPT, self.path)):
                     self.assertEqual(self.assert_untouched(text, action), reason)
                 self.assertEqual(se.inline_options(self.path), {("jump", "review_message")})
+
+    def test_an_inline_table_without_the_key_is_named_as_the_inline_one(self):
+        # The key is not set anywhere, so the refusal must not say it is "set inside" the table.
+        reason = "the [jump] table is inline; edit settings.toml by hand"
+        for text in ("jump = {}\n", "jump = { other = 1 }\n"):
+            with self.subTest(text=text):
+                self.put(text)
+                for action in (lambda: self.save("b"), lambda: se.reset(OPT, self.path)):
+                    self.assertEqual(self.assert_untouched(text, action), reason)
+                self.assertEqual(se.inline_options(self.path), {("jump", "review_message")})
+
+    def test_the_status_wording_fits_80_columns_for_every_option(self):
+        for opt in se.OPTIONS:
+            for table in (None, opt.section):
+                text = se.inline_status(opt.key, table)
+                self.assertTrue(text.endswith("Nothing changed."), text)
+                self.assertLessEqual(len(text), 76, text)
 
     def test_a_key_on_its_own_line_is_not_held_inline(self):
         for text in ('[jump]\nreview_message = "a"\n', 'jump.review_message = "a"\n', "[jump]\n", ""):
