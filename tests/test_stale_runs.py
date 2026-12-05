@@ -163,6 +163,14 @@ class LongRun(RunMarkerCase):
         self.own("gamma", 65 * 60)
         self.assertTrue(self.stale("gamma"))
 
+    def test_a_run_that_failed_in_routing_adds_nothing(self):
+        now = time.time()
+        self.own("alpha", 3 * H)
+        self.raw_marker(started=now - 87 * 60, ended=now - 65 * 60, finished=["alpha"], error="routing failed")
+        rows = {h.name: h for h in self.tree.load(scheduled=True).rows}
+        self.assertEqual(rows["alpha"].stale_after, 3600)
+        self.assertTrue(self.stale("alpha"))      # 65 > 60, though 65 < 60 + 22 for a completed run
+
     def test_a_failed_index_is_still_failed(self):
         self.marker(3 * H, None, ["alpha"])
         rows = {h.name: h for h in self.tree.load(scheduled=True).rows}
