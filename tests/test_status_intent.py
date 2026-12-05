@@ -815,6 +815,117 @@ class StatusIntent(Tree):
                                      "keep a session's own task in its notes\n")
                     self.assertFalse(os.path.exists(self.target))
 
+class StatusEdit(Tree):
+    """`todo edit` and `question edit` change one item in place and keep its ID."""
+
+    command, write_status, doc, raw = (StatusIntent.command, StatusIntent.write_status,
+                                       StatusIntent.doc, StatusIntent.raw)
+
+    def setUp(self):
+        super().setUp()
+        self.reg("My Session", "sid-9", pid=300)
+        self.target = os.path.join(self.paths["status"], "my-session.json")
+        self.ppids = {500: 400, 400: 300, 300: 1}
+        self.command("todo", "add", "Example item", "--due", "2026-12-04")
+        self.command("todo", "add", "Other item", "--due", "2026-12-20", "--kind", "meeting")
+        self.command("question", "add", "Which form?")
+        self.command("question", "add", "Other question?")
+        self.todo = self.doc()["upcoming"][0]
+        self.other_todo = self.doc()["upcoming"][1]
+        self.question = self.doc()["questions"][0]
+        self.other_question = self.doc()["questions"][1]
+
+    def test_edit_due_keeps_id_and_prints_change(self):
+        code, out, err = self.command("todo", "edit", self.todo["id"], "--due", "2026-12-11")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out, "changed %s: due 2026-12-04 -> 2026-12-11\n" % self.todo["id"])
+        self.assertEqual(self.doc()["upcoming"][0], dict(self.todo, due="2026-12-11"))
+
+    def test_edit_text_and_kind(self):
+        code, out, _ = self.command("todo", "edit", self.todo["id"], "--text", "Renamed item")
+        self.assertEqual(code, 0)
+        self.assertIn("text", out)
+        self.assertEqual(self.doc()["upcoming"][0], dict(self.todo, what="Renamed item"))
+        self.assertEqual(self.command("todo", "edit", self.todo["id"], "--kind", "meeting")[0], 0)
+        self.assertEqual(self.doc()["upcoming"][0]["kind"], "meeting")
+
+    def test_edit_all_three_at_once(self):
+        code, out, _ = self.command("todo", "edit", self.todo["id"], "--due", "2026-12-11",
+                                    "--text", "Renamed item", "--kind", "meeting")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.doc()["upcoming"][0],
+                         {"id": self.todo["id"], "what": "Renamed item", "due": "2026-12-11", "kind": "meeting"})
+        for part in ("due 2026-12-04 -> 2026-12-11", "kind todo -> meeting", "text"):
+            self.assertIn(part, out)
+
+    def test_edit_leaves_other_items_untouched(self):
+        self.command("working-on", "Keep this")
+        self.command("todo", "edit", self.todo["id"], "--due", "2026-12-11")
+        self.command("question", "edit", self.question["id"], "--text", "Which other form?")
+        doc = self.doc()
+        self.assertEqual(doc["upcoming"][1], self.other_todo)
+        self.assertEqual(doc["questions"][1], self.other_question)
+        self.assertEqual(doc["working_on"], "Keep this")
+
+    def test_edit_accepts_a_later_due_date_and_matches_by_prefix(self):
+        code, _, err = self.command("todo", "edit", self.todo["id"][:4], "--due", "2027-06-01")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(self.doc()["upcoming"][0]["due"], "2027-06-01")
+
+    def test_invalid_date_or_kind_changes_nothing(self):
+        before = self.raw()
+        code, _, err = self.command("todo", "edit", self.todo["id"], "--due", "next week")
+        self.assertNotEqual(code, 0)
+        add_err = self.command("todo", "add", "x", "--due", "next week")[2]
+        self.assertEqual(err.replace("Example item", "x"), add_err)
+        with mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit) as raised:
+            self.command("todo", "edit", self.todo["id"], "--kind", "bogus")
+        self.assertNotEqual(raised.exception.code, 0)
+        self.assertEqual(self.raw(), before)
+
+    def test_unknown_id_exits_nonzero_and_changes_nothing(self):
+        before = self.raw()
+        code, _, err = self.command("todo", "edit", "zzzzzzzz", "--due", "2026-12-11")
+        self.assertNotEqual(code, 0)
+        self.assertIn("no match", err)
+        code, _, _ = self.command("question", "edit", "zzzzzzzz", "--text", "New?")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(self.raw(), before)
+
+    def test_edit_that_changes_nothing_says_so(self):
+        before = self.raw()
+        code, out, _ = self.command("todo", "edit", self.todo["id"], "--due", "2026-12-04",
+                                    "--text", "Example item")
+        self.assertEqual(code, 0)
+        self.assertIn("nothing to change", out)
+        self.assertEqual(self.raw(), before)
+        code, out, _ = self.command("question", "edit", self.question["id"], "--text", "Which form?")
+        self.assertEqual(code, 0)
+        self.assertIn("nothing to change", out)
+        self.assertEqual(self.raw(), before)
+
+    def test_edit_needs_a_field(self):
+        before = self.raw()
+        self.assertNotEqual(self.command("todo", "edit", self.todo["id"])[0], 0)
+        self.assertEqual(self.raw(), before)
+
+    def test_todo_edit_cannot_clear_the_due_date(self):
+        before = self.raw()
+        self.assertNotEqual(self.command("todo", "edit", self.todo["id"], "--due", "")[0], 0)
+        self.assertEqual(self.raw(), before)
+
+    def test_question_edit_keeps_id_and_since(self):
+        doc = self.doc()
+        doc["questions"][0]["since"] = "2026-11-01T09:00:00-07:00"
+        with open(self.target, "w") as fh:
+            json.dump(doc, fh)
+        stored = self.doc()["questions"][0]
+        code, out, _ = self.command("question", "edit", stored["id"], "--text", "New wording?")
+        self.assertEqual(code, 0)
+        self.assertIn("changed %s" % stored["id"], out)
+        self.assertEqual(self.doc()["questions"][0], dict(stored, q="New wording?"))
+        self.assertEqual(self.doc()["questions"][0]["since"], "2026-11-01T09:00:00-07:00")
+
 
 class StatusDocs(unittest.TestCase):
     readme = Path(__file__).resolve().parents[1] / "README.md"
