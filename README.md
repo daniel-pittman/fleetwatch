@@ -167,7 +167,7 @@ The board loads the memory layers only for the `search` and `index` commands, so
     fleetwatch iterm install | status | uninstall
     fleetwatch --demo [--once]
 
-Live by default on a terminal: a Textual app with six tabs along the bottom, redrawn every 5 seconds (`--interval`) without moving the cursor, expanded rows or scroll position. Piped output, `--once` and `--json` print one snapshot with no escape codes and carry the full data.
+Live by default on a terminal: a Textual app with six tabs along the bottom, redrawn every 5 seconds (`--interval`, or `[board] interval` in `settings.toml`) without moving the cursor, expanded rows or scroll position. Piped output, `--once` and `--json` print one snapshot with no escape codes and carry the full data.
 
 Tabs (switch with `1` to `6`, Tab, Shift-Tab or the mouse; each label but Settings carries a count):
 
@@ -184,7 +184,7 @@ Mouse: a single click selects a row, a double click does what Enter does (a sect
 
 The hint line at the bottom of each tab names that tab's main keys, Ctrl-K and Ctrl-T included, and drops the least important first on a narrow terminal; `?` lists every key.
 
-Keys: up/down or `j`/`k` move, PgUp/PgDn and the wheel scroll, Enter (or `g`) jumps to the row's session in iTerm2 (an item shared by several sessions first asks which one), `t` types a message into the Claude Code prompt of the session the row is about (see Send a message to a session), Ctrl-T sends that session the review message and jumps to it, Space toggles a row open or closed (right arrow opens, left arrow closes), `e` and `c` open and close every row in the tab, `z` flips between all open and all closed, `s` changes the tab's sort order, `G` groups every tab by project folder (on Your to-dos it cycles by day, by project folder and no groups), `m` moves the highlighted session to another group, `/` finds a row on the current tab and Ctrl-K finds a live session from any tab (see Find a row), `P` prunes finished sessions' status files (see Prune), `p` parks the highlighted session and `u` unparks it, `S` snoozes and `x` marks done the highlighted to-do (and on a to-do `u` shows or hides the snoozed and done items instead, see Snooze and done), `i` shows a Resume row's details, `r` refreshes now, on the Settings tab Enter edits the highlighted option, `r` resets it and `p` previews it (see The Settings tab), `y` copies a command on the Indexes tab (the row's next step, or a search command for a healthy index), `?` shows help, `q` or Ctrl-C quits. In the hotkey window, Control-Shift-F hides the window and `q` quits fleetwatch (Ctrl-C quits too, and the next hotkey press opens a fresh window). Closing the board's window ends it, and so do SIGTERM and SIGHUP.
+Keys: up/down or `j`/`k` move, PgUp/PgDn and the wheel scroll, Enter (or `g`) jumps to the row's session in iTerm2 (an item shared by several sessions first asks which one), `t` types a message into the Claude Code prompt of the session the row is about (see Send a message to a session), Ctrl-T sends that session the review message and jumps to it, Space toggles a row open or closed (right arrow opens, left arrow closes), `e` and `c` open and close every row in the tab, `z` flips between all open and all closed, `s` changes the tab's sort order, `G` groups every tab by project folder (on Your to-dos it cycles by day, by project folder and no groups), `m` moves the highlighted session to another group, `/` finds a row on the current tab and Ctrl-K finds a live session from any tab (see Find a row), `P` prunes finished sessions' status files (see Prune), `p` parks the highlighted session and `u` unparks it, `S` snoozes and `x` marks done the highlighted to-do (and on a to-do `u` shows or hides the snoozed and done items instead, see Snooze and done), `i` shows a Resume row's details, `r` refreshes now, on the Settings tab Enter edits the highlighted option, `r` resets it, `R` resets every option the tab manages and `p` previews it (see The Settings tab), `y` copies a command on the Indexes tab (the row's next step, or a search command for a healthy index), `?` shows help, `q` or Ctrl-C quits. In the hotkey window, Control-Shift-F hides the window and `q` quits fleetwatch (Ctrl-C quits too, and the next hotkey press opens a fresh window). Closing the board's window ends it, and so do SIGTERM and SIGHUP.
 
 `?` opens the key list reflowed to the terminal: it wraps each description under its key and scrolls (arrows, `j`/`k`, PgUp/PgDn, Home/End), so every line is reachable at 80 by 24. Esc, `q` or `?` closes it.
 
@@ -352,15 +352,27 @@ Tab 5 shows the health of every registered index, grouped by trust group, withou
 
 ### The Settings tab
 
-Tab 6 lists the options the board can change for you, so you need not find the file, the section and the key. Each row shows the option's name, the value `settings.toml` gives it (or `default`) and a line on what it does; Space opens the row to show its key and its default. The line under the list names the file, `Saved in ~/.config/fleetwatch/settings.toml; edit other options there`. Today the tab lists one option, the review message Ctrl-T types (`[jump] review_message`).
+Tab 6 lists the options the board can change for you, so you need not find the file, the section and the key. Each row shows the option's name, the value `settings.toml` gives it (or `default`) and a line on what it does; Space opens the row to show its key and its default. A `*` before an option's name marks a value that differs from its default; the tab's label carries no count. The line under the list names the file, `Saved in ~/.config/fleetwatch/settings.toml; edit other options there`. The tab lists these options:
 
-- **Enter** opens a one-line box holding the current value. It checks the value as you type and shows why one is refused (a line break, a tab or another control character, an empty value, more than 2,000 characters); a pasted line break is refused outright. Enter saves only a valid value, and Esc leaves the file alone. Saving the default while the key is unset writes nothing, so a later release's better default still reaches you.
+| Option | Key | Default | What it does |
+| --- | --- | --- | --- |
+| Review message | `[jump] review_message` | the review prompt | one line Ctrl-T types into a session before jumping to it |
+| Opening tab | `[board] start_tab` | `needs` | the tab the board opens on: `needs`, `todos`, `sessions`, `resume`, `indexes` or `settings`; read when the board starts |
+| Refresh interval | `[board] interval` | `5` | seconds between refreshes, 1 to 3600; read on every refresh; the `--interval` flag wins |
+| To-do look-ahead | `[board] horizon_days` | `21` | how many days ahead the COMING UP list reaches before it folds later items into "N more" (`--once` and `--json`; the tabs list every dated item), 21 to 3650; read on every refresh; the `--horizon` flag wins |
+| Name suffixes | `[board] name_suffixes` | none | words cut from the end of session names; display only (see Settings) |
+
+- **Enter** opens a box holding the current value. It checks the value as you type and shows why one is refused (for the review message: a line break, a tab or another control character, an empty value, more than 2,000 characters; for a number: not a whole number or out of range); a pasted line break is refused outright. Enter saves only a valid value, and Esc leaves the file alone. Saving the default while the key is unset writes nothing, so a later release's better default still reaches you, and the option shows no star.
+- **Enter on Name suffixes** opens a small editor with one word per line. Each word must be nonempty and hold no space or control character; blank lines are ignored. Under the words, the editor previews a few session names on the board as the words would trim them. Ctrl-S saves a valid list and Esc leaves the file alone. A list whose array holds comments is refused, so an edit never drops them; edit it by hand.
 - **r** resets the option: after you confirm, the key is removed from the file and the default applies.
-- **p** previews exactly the text Ctrl-T types, as the file stands now, with the warning Ctrl-T would give for a value it cannot use.
+- **R** resets everything: it names every option it will remove, asks, then removes those keys in one verified write. Keys the tab does not manage, comments, blank lines and order stay. A key held in an inline table is left alone and named.
+- **p** previews the option: for the review message, exactly the text Ctrl-T types, as the file stands now, with the warning Ctrl-T would give for a value it cannot use; for name suffixes, some session names on the board with the saved words cut.
 
 The tab writes only the one key. Every comment, blank line, other key and the order of the file stay as they were; a key that is missing goes at the end of its table, and a missing table at the end of the file. The tab refuses to write a file that does not parse, says why under the list, and writes nothing until you fix it by hand. Before it saves, it parses the edited text again and writes only when every other setting is unchanged and the key holds exactly the new value. The write is atomic (a temporary file in the same folder, synced, then renamed over the old one), keeps the file's permissions, follows a symlinked `settings.toml` to the real file, and is refused when another program saved the file in the meantime. The tab reads the file again at every refresh, so a hand edit shows up on the next poll, and Ctrl-T reads it at every press.
 
-Paths, trust and protected groups, routing, the programs fleetwatch runs and other settings that guard what it reads, writes or shares never appear on the tab: change those in the file.
+A key inside an inline table (`jump = { review_message = "..." }`) is never edited; the tab says so, and when the key is not set it says the table is inline.
+
+Paths, trust and protected groups, routing, the programs fleetwatch runs and other settings that guard what it reads, writes or shares never appear on the tab: change those in the file. So do `timezone` and `owner_name`, which change how transcripts are stored and indexed.
 
 ### Resume and park
 
@@ -1063,7 +1075,16 @@ owner_name = "Your Name"      # optional
 
 `timezone` sets the zone every date is shown in. A date-only `due` (`2026-10-28`) means midnight at the start of that day in this zone. A bad value falls back to the system zone.
 
-The timeline names each item's session in a short column. If your session names share a trailing word, list it and the column drops it (whole words, at the end of the name, one per name); an edit applies at the next draw, and a value that is not a list of words is ignored:
+The board's own preferences live in `[board]` and can also be set on the Settings tab (6). Each is read on every refresh unless noted, and an invalid value is ignored, so the board still draws:
+
+```toml
+[board]
+start_tab = "needs"    # needs, todos, sessions, resume, indexes or settings; read when the board starts
+interval = 5           # seconds between refreshes, 1 to 3600; --interval overrides it
+horizon_days = 21      # how far ahead the COMING UP list of --once and --json reaches, 21 to 3650; --horizon overrides it
+```
+
+The timeline names each item's session in a short column. If your session names share a trailing word, list it and the column drops it (whole words, at the end of the name, one per name, none containing a space); an edit applies at the next draw, and a value that is not a list is ignored, as is any entry that is not a single word:
 
 ```toml
 [board]

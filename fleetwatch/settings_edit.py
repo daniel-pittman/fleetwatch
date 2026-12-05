@@ -105,8 +105,9 @@ OPTIONS = (
            % (settings.MIN_BOARD_INTERVAL_S, settings.MAX_BOARD_INTERVAL_S),
            settings.DEFAULT_BOARD_INTERVAL_S, settings.check_interval, type=int),
     Option("board", "horizon_days", "To-do look-ahead (days)",
-           "how many days ahead upcoming items reach on Needs you and Your to-dos, %d to %d; the --horizon "
-           "flag overrides it" % (settings.MIN_HORIZON_DAYS, settings.MAX_HORIZON_DAYS),
+           "how many days ahead the COMING UP list reaches before it collapses later items into \"N more\" "
+           "(fleetwatch --once and --json), %d to %d; the --horizon flag overrides it"
+           % (settings.MIN_HORIZON_DAYS, settings.MAX_HORIZON_DAYS),
            settings.DEFAULT_HORIZON_DAYS, settings.check_horizon_days, type=int),
     Option("board", "name_suffixes", "Name suffixes",
            "words cut from the end of session names on the board; display only; one word per line",

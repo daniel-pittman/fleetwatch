@@ -18,8 +18,10 @@ it, because a guess could scrub less than you asked for or rename every stored e
                                       # indexes or settings; default needs; read at start
     interval = 5                      # seconds between board refreshes, 1 to 3600; default 5; the
                                       # --interval flag overrides it; read on every refresh
-    horizon_days = 21                 # how many days ahead upcoming items reach on Needs you and Your
-                                      # to-dos, 21 to 3650; default 21; the --horizon flag overrides it
+    horizon_days = 21                 # how many days ahead the COMING UP list reaches before it folds
+                                      # later items into "N more" (`fleetwatch --once`, `--json`; the
+                                      # board's tabs list every dated item), 21 to 3650; default 21; the
+                                      # --horizon flag overrides it
 
     [iterm]
     jump_window = false               # skip the second hotkey profile (Control-Shift-D, `fleetwatch
@@ -192,7 +194,7 @@ def board_interval(raw=None):
 
 
 def horizon_days(raw=None):
-    """Days ahead that upcoming items reach: `[board] horizon_days`, else 21."""
+    """Days ahead the COMING UP list reaches: `[board] horizon_days`, else 21."""
     value = _board(raw).get("horizon_days")
     return DEFAULT_HORIZON_DAYS if check_horizon_days(value) else value
 
