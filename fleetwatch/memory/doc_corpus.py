@@ -1363,6 +1363,8 @@ def _held_documents(specs, entries_stats, stored, files, scanner, was_missing, m
     first-seen time in `missing_now` and its hold in its counts. A document is matched to its
     entry by the first folder of its corpus path, the entry's label as scrub_names spells it, and
     is held only when no entry whose folder is present has that label."""
+    if not any((entries_stats.get(entry_key(s["path"])) or {}).get("missing") for s in specs):
+        return {}
     hold_s = DEFAULT_MISSING_HOLD_S if hold_s is None else hold_s
     now = time.time()
     spelled = scrub_names(scanner, {spec_label(s) for s in specs})
