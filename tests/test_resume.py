@@ -881,7 +881,11 @@ class CommandLine(StandIns):
         r = self.fleetwatch("resume", s)
         self.assertEqual(r.returncode, 1)
         self.assertIn("could not reach iTerm2", r.stdout)
-        self.assertIn(shlex.quote(folder), r.stdout)
+        # The line to paste is fleetwatch again, so it takes the lock and runs the gate; a raw
+        # `claude --resume` would skip both.
+        self.assertEqual(r.stdout.splitlines()[-1].strip(), "fleetwatch resume %s --here" % s)
+        self.assertNotIn("--resume", r.stdout)
+        self.assertNotIn(folder, r.stdout)
         self.extra = {"FLEETWATCH_CLAUDE_CMD": "no-such-claude-here"}
         r = self.fleetwatch("resume", s, "--here")
         self.assertEqual(r.returncode, 1)

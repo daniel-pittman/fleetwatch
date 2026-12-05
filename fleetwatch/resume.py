@@ -452,9 +452,14 @@ def window_command(entry):
     as the hotkey profile does. The ID is the only data in the string, and the second fleetwatch repeats
     the gate and does the chdir and exec. A refusal waits for a key, or the window would vanish with
     the reason in it."""
-    inner = "%s resume %s --here || { echo Press Enter to close; read; }" % (
-        os.environ.get("FLEETWATCH_SELF_CMD", "fleetwatch"), shlex.quote(entry["sid"]))
+    inner = "%s || { echo Press Enter to close; read; }" % resume_here_line(entry)
     return shlex.join([os.environ.get("SHELL") or "/bin/bash", "-ilc", inner])
+
+
+def resume_here_line(entry):
+    """`fleetwatch resume <id> --here`: what a new window runs, and the line to paste when no window can be
+    opened. It goes through fleetwatch again, so it takes the session's lock and repeats the gate."""
+    return "%s resume %s --here" % (os.environ.get("FLEETWATCH_SELF_CMD", "fleetwatch"), shlex.quote(entry["sid"]))
 
 
 def _copy_new(src, dest):
@@ -827,7 +832,7 @@ def go(entry, paths, here, out=None):
     # The lock is free again before the window opens: the fleetwatch in it takes it, then repeats the gate.
     ok, info = open_new_window(entry)
     if not ok:
-        print("could not reach iTerm2: %s\nRun this yourself:\n  %s" % (info, shell_line(entry)), file=out)
+        print("could not reach iTerm2: %s\nRun this yourself:\n  %s" % (info, resume_here_line(entry)), file=out)
         return 1
     print("Opened %s in a new iTerm window (window %s), in %s" % (
         data.clean(entry["name"]), data.clean(info), data.clean(entry["cwd"])), file=out)
