@@ -28,8 +28,11 @@ class Option:
     default: Any
     validator: Callable[[Any], Any]     # None when a value may be saved, else the reason it may not
     type: type = str
-    preview: Callable[[], tuple] = None   # () -> (what the setting does now, a warning or None)
+    preview: Callable[..., tuple] = None   # () -> (what the setting does now, a warning or None)
     preview_note: str = ""
+    preview_names: bool = False         # the preview takes the session names on the board
+    normalize: Callable[[Any], Any] = None   # the one spelling saved and compared: start_tab's lower case
+    default_text: str = None            # how the default reads when its value is empty, such as "none"
 
     @property
     def name(self):
@@ -37,9 +40,49 @@ class Option:
 
     def check(self, value):
         """None when value may be saved, else the reason it may not."""
-        if not isinstance(value, self.type):
-            return "is not text" if self.type is str else "is not a %s" % self.type.__name__
+        if self.type is int and isinstance(value, bool) or not isinstance(value, self.type):
+            return "is not text" if self.type is str else "is not a %s" % {
+                int: "whole number", list: "list"}.get(self.type, self.type.__name__)
         return self.validator(value)
+
+    def canon(self, value):
+        """value as it is saved and compared: text trimmed, a list's words trimmed, then `normalize`."""
+        if isinstance(value, str):
+            value = value.strip()
+        elif isinstance(value, list):
+            value = [w.strip() if isinstance(w, str) else w for w in value]
+        return self.normalize(value) if self.normalize and self.check(value) is None else value
+
+    def parse(self, text):
+        """(value, None) for the box's text, or (None, the reason it is not a value). A list takes one entry
+        per line, blank lines ignored."""
+        if self.type is int:
+            try:
+                return int(text.strip()), None
+            except ValueError:
+                return None, "is not a whole number"
+        if self.type is list:
+            return [w.strip() for w in text.split("\n") if w.strip()], None
+        return self.canon(text), None
+
+    def problem(self, text):
+        """The reason the box's text may not be saved, else None."""
+        value, reason = self.parse(text)
+        return reason or self.check(value)
+
+    def text(self, value):
+        """value as the box holds it: a list one entry per line."""
+        return "\n".join(value) if isinstance(value, list) else str(value)
+
+    def shown(self, value):
+        """value as the tab shows it."""
+        if isinstance(value, list):
+            return ", ".join(value) if value else (self.default_text or "none")
+        return str(value)
+
+    def differs(self, value):
+        """Whether a set value, once read the way the board reads it, is not the default."""
+        return self.canon(value) != self.canon(self.default)
 
 
 # The options the Settings tab lists and may write, in the order it lists them. An option joins only with
@@ -54,6 +97,21 @@ OPTIONS = (
            "what Ctrl-T types into a session's prompt before jumping to it; one line",
            send.DEFAULT_REVIEW_MESSAGE, send.check_text, preview=send.review_message,
            preview_note="Ctrl-T types this into the session's prompt, then presses Return:"),
+    Option("board", "start_tab", "Opening tab",
+           "the tab the board opens on: %s; read when the board starts" % ", ".join(settings.BOARD_TABS),
+           settings.DEFAULT_START_TAB, settings.check_start_tab, normalize=lambda v: v.casefold()),
+    Option("board", "interval", "Refresh interval (seconds)",
+           "seconds between refreshes, %d to %d; the --interval flag overrides it"
+           % (settings.MIN_BOARD_INTERVAL_S, settings.MAX_BOARD_INTERVAL_S),
+           settings.DEFAULT_BOARD_INTERVAL_S, settings.check_interval, type=int),
+    Option("board", "horizon_days", "To-do look-ahead (days)",
+           "how many days ahead upcoming items reach on Needs you and Your to-dos, %d to %d; the --horizon "
+           "flag overrides it" % (settings.MIN_HORIZON_DAYS, settings.MAX_HORIZON_DAYS),
+           settings.DEFAULT_HORIZON_DAYS, settings.check_horizon_days, type=int),
+    Option("board", "name_suffixes", "Name suffixes",
+           "words cut from the end of session names on the board; display only; one word per line",
+           [], settings.check_name_suffixes, type=list, preview_names=True,
+           preview_note="How session names on the board look with the saved words:"),
 )
 FILE_ONLY = frozenset({"paths", "groups", "routing", "send", "archive", "bulletin", "scanner", "docs",
                        "tagger", "transcripts", "iterm"})
@@ -93,9 +151,22 @@ def current(opt, raw):
     return value, opt.check(value.strip() if isinstance(value, str) else value)
 
 
+def changed(opt, raw):
+    """Whether the file sets the option to a usable value other than its default; an unset key, an unusable
+    value (the default applies) and a value equal to the default are not changes."""
+    value, problem = current(opt, raw)
+    return value is not None and problem is None and opt.differs(value)
+
+
+def set_options(raw):
+    """The options whose key the file holds, usable or not, in the tab's order."""
+    return [o for o in OPTIONS if current(o, raw)[0] is not None]
+
+
 def set_value(opt, value, path=None):
     """Write `value` to the option's key. True when the file changed. Raises SettingsError, writing
     nothing, when the value is not valid or the file cannot be edited safely."""
+    value = opt.canon(value)
     reason = opt.check(value)
     if reason:
         raise SettingsError("not saved: %s" % reason)
@@ -105,6 +176,29 @@ def set_value(opt, value, path=None):
 def reset(opt, path=None):
     """Remove the option's key so its default applies. True when the file changed."""
     return _rewrite(_path(path), lambda text: edit_text(text, opt.section, opt.key, REMOVE))
+
+
+def reset_all(path=None):
+    """Remove every key the tab manages, in one write; every other line stays as it is. Returns
+    (the options removed, the options left because an inline table holds them). Raises SettingsError,
+    writing nothing, when any removal is refused."""
+    done, left = [], []
+
+    def edit(text):
+        done.clear()
+        left.clear()
+        for opt in OPTIONS:
+            if _inline(text, opt):
+                if opt.key in _parse(text)[opt.section]:
+                    left.append(opt)
+                continue
+            new = edit_text(text, opt.section, opt.key, REMOVE)
+            if new != text:
+                done.append(opt)
+            text = new
+        return text
+    _rewrite(_path(path), edit)
+    return list(done), list(left)
 
 
 # ---- the text edit
@@ -126,6 +220,15 @@ def toml_string(value):
         else:
             out.append(c)
     return '"%s"' % "".join(out)
+
+
+def toml_value(value):
+    """value as TOML: a string, a whole number or a list of those."""
+    if isinstance(value, list):
+        return "[%s]" % ", ".join(toml_value(v) for v in value)
+    if isinstance(value, int) and not isinstance(value, bool):
+        return str(value)
+    return toml_string(value)
 
 
 def _toml_key(name):
@@ -172,6 +275,13 @@ def held_inline(text, section, key):
             and any(s.kind == "kv" and s.path == (section,) for s in stmts))
 
 
+def _inline(text, opt):
+    try:
+        return held_inline(text, opt.section, opt.key)
+    except (IndexError, ValueError):
+        return False        # a form the structure reader does not know: edit_text refuses it below
+
+
 def inline_options(path=None):
     """The (section, key) of every option held inside an inline table in settings.toml; empty when the file
     is missing or unreadable (read() reports that)."""
@@ -213,8 +323,11 @@ def _splice(text, section, key, value):
     if value is REMOVE:
         return text if hit is None else text[:hit.start] + text[hit.end:]
     if hit is not None:
-        return text[:hit.vstart] + toml_string(value) + text[hit.vend:]
-    line = "%s = %s%s" % (_toml_key(key), toml_string(value), nl)
+        if _holds_comment(text[hit.vstart:hit.vend]):
+            raise SettingsError("%s holds comments inside its value, which an edit would lose; edit "
+                                "settings.toml by hand" % key)
+        return text[:hit.vstart] + toml_value(value) + text[hit.vend:]
+    line = "%s = %s%s" % (_toml_key(key), toml_value(value), nl)
     at = next((i for i, s in enumerate(stmts) if s.kind == "table" and s.path == (section,)), None)
     if at is not None:
         # The end of the table: after its last key, so the comments that lead the next table stay with it.
@@ -233,6 +346,20 @@ def _splice(text, section, key, value):
     body = text if not text or text.endswith("\n") else text + nl
     gap = nl if body.strip() else ""
     return body + gap + "[%s]%s" % (_toml_key(section), nl) + line
+
+
+def _holds_comment(value_text):
+    """Whether a value's text has a comment inside it (an array that spans lines)."""
+    i = 0
+    while i < len(value_text):
+        c = value_text[i]
+        if c in "\"'":
+            i = _string_end(value_text, i)
+            continue
+        if c == "#":
+            return True
+        i += 1
+    return False
 
 
 def _verify(old, new_text, section, key, value):

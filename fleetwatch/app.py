@@ -18,7 +18,7 @@ from textual.geometry import Size
 from textual.screen import ModalScreen
 from textual.scroll_view import ScrollView
 from textual.strip import Strip
-from textual.widgets import ContentSwitcher, Input, OptionList, Static
+from textual.widgets import ContentSwitcher, Input, OptionList, Static, TextArea
 from textual.widgets.option_list import Option
 
 from . import (config, data, find, hangup, holds, index_health, iterm, park, persona, prune, radar, resume,
@@ -75,6 +75,7 @@ HELP_KEYS = [
     ("p", "park the highlighted session with a note; on the Settings tab (6), preview"),
     ("i", "on the Resume tab: details of the row (session ID, full folder, transcript)"),
     ("r", "refresh now; on the Settings tab (6), reset the highlighted option to its default"),
+    ("R", "on the Settings tab (6): reset every option the tab manages, after naming them and asking"),
     ("?", "show or hide this help"),
     ("q, Ctrl-C", "quit"),
 ]
@@ -97,10 +98,14 @@ HELP_RESUME = [
     ("i", "details: session ID, full folder, transcript"),
 ]
 HELP_SETTINGS = [
-    ("Enter", "edit the highlighted option in a one-line box that checks the value as you type and never "
-              "saves an invalid one; Ctrl-T uses the new value from its next press"),
+    ("Enter", "edit the highlighted option in a box that checks the value as you type and never saves an "
+              "invalid one; a list (name suffixes) takes one word per line, Ctrl-S saves and Esc cancels"),
     ("r", "reset: remove the option from settings.toml so its default applies (asks first)"),
-    ("p", "preview: exactly the text Ctrl-T types, as the settings stand now"),
+    ("R", "reset all: remove every option the tab manages after naming them (asks first); other lines of "
+          "settings.toml, comments and order stay as they are"),
+    ("p", "preview: what the option does now; Ctrl-T types exactly the review message, and name suffixes "
+          "show some session names on the board"),
+    ("*", "beside an option whose value differs from its default"),
 ]
 HELP_HOTKEY = [("Ctrl-Shift-F", "hides this window; q quits fleetwatch; a resume always opens a new window")]
 HELP_COLUMN = 26
@@ -166,7 +171,7 @@ RESUME_DROP = ("⌃⇧F", "s", "z", "␣", "u", "i", "p", "⌃K")
 INDEX_HINTS = [("⏎", "go to owner"), ("y", "copy"), ("⌃K", "find session"), ("␣", "details"), ("z", "fold all"),
                ("s", "sort"), ("?", "help"), ("q", "quit"), ("⌃⇧F", "hide")]
 INDEX_DROP = ("⌃⇧F", "s", "z", "␣", "⌃K")
-SETTINGS_HINTS = [("⏎", "edit"), ("r", "reset"), ("p", "preview"), ("⌃K", "find session"), ("?", "help"),
+SETTINGS_HINTS = [("⏎", "edit"), ("r", "reset"), ("R", "reset all"), ("p", "preview"), ("⌃K", "find session"), ("?", "help"),
                   ("q", "quit"), ("⌃⇧F", "hide")]
 SETTINGS_DROP = ("⌃⇧F", "⌃K")
 
@@ -392,9 +397,10 @@ def gather(paths, window_s, horizon):
     """Collect everything one refresh needs; runs in a worker thread."""
     sections, stale, now, warnings, records = data.collect_full(window_s, True, paths)
     groups, cfg_warning = config.load_groups()
-    settings, prune_warning = config.load_prune()
+    prune_settings, prune_warning = config.load_prune()
     warnings += [prune_warning] if prune_warning else []
-    plan = prune.make_plan(paths, now, records, settings)
+    plan = prune.make_plan(paths, now, records, prune_settings)
+    horizon = settings.horizon_days() if horizon is None else horizon     # a --horizon flag is not None
     return Snapshot(sections, stale, now, warnings, horizon, iterm.jump_context(), groups, cfg_warning, plan,
                     resume.held_map(records), index_health.load(), watches.board_rows(now), persona.board_health(now))
 
@@ -1443,19 +1449,87 @@ class SettingEditScreen(ModalScreen):
 
     def on_input_changed(self, event):
         event.stop()
-        self.problem(self.opt.check(event.value.strip()))
+        self.problem(self.opt.problem(event.value))
 
     def on_input_submitted(self, event):
         event.stop()
-        value = event.value.strip()
-        reason = self.opt.check(value)
+        reason = self.opt.problem(event.value)
         if reason:
             self.problem(reason)
             return
         try:
-            result = self.save(value)
+            result = self.save(event.value)
         except SettingRefused as exc:
             self.problem(str(exc))
+            return
+        self.dismiss(result)
+
+    def action_cancel(self):
+        self.dismiss(None)
+
+
+class SettingListScreen(ModalScreen):
+    """Edit a list option, one entry per line, with a preview of the session names on the board as the
+    entries would trim them. Ctrl-S saves a valid list, Esc cancels. `save(text)` and its results are the
+    same as SettingEditScreen's; `names` are the session names to preview."""
+
+    DEFAULT_CSS = """
+    SettingListScreen { align: center middle; }
+    SettingListScreen #editor { width: 90; max-width: 96%; height: auto; border: round $primary;
+                                padding: 0 1; background: $surface; }
+    SettingListScreen TextArea { height: 5; margin-top: 1; }
+    """
+    BINDINGS = [Binding("escape", "cancel", show=False, priority=True),
+                Binding("ctrl+s", "save", show=False, priority=True)]
+
+    def __init__(self, opt, text, save, names):
+        super().__init__()
+        self.opt, self.text, self.save, self.names = opt, text, save, names
+
+    def compose(self):
+        with Vertical(id="editor"):
+            yield Static(Text("Edit: %s" % self.opt.label, style="bold", no_wrap=True, overflow="ellipsis"))
+            yield Static(Text(self.opt.description, style="dim"))
+            yield TextArea(self.text, id="words", show_line_numbers=False)
+            yield Static("", id="problem")
+            yield Static("", id="names")
+            yield Static(Text("Ctrl-S saves to settings.toml, Esc cancels. %s." % self.opt.name, style="dim"))
+
+    def on_mount(self):
+        self.query_one("#words", TextArea).focus()
+        self.refresh_notes()
+
+    def refresh_notes(self):
+        text = self.query_one("#words", TextArea).text
+        reason = self.opt.problem(text)
+        self.query_one("#problem", Static).update(Text(reason or "", style="bold"))
+        body = Text()
+        if reason:
+            body.append("No preview until every word is valid.", style="dim")
+        else:
+            body.append("On the board now:\n", style="dim")
+            lines = views.name_preview(self.names, self.opt.parse(text)[0])
+            for before, after, trimmed in lines:
+                body.append("  %s" % before)
+                body.append("  ->  %s\n" % after if trimmed else "  (no change)\n", style="" if trimmed else "dim")
+            if not lines:
+                body.append("  no sessions on the board to preview", style="dim")
+        self.query_one("#names", Static).update(body)
+
+    def on_text_area_changed(self, event):
+        event.stop()
+        self.refresh_notes()
+
+    def action_save(self):
+        text = self.query_one("#words", TextArea).text
+        reason = self.opt.problem(text)
+        if reason:
+            self.query_one("#problem", Static).update(Text(reason, style="bold"))
+            return
+        try:
+            result = self.save(text)
+        except SettingRefused as exc:
+            self.query_one("#problem", Static).update(Text(str(exc), style="bold"))
             return
         self.dismiss(result)
 
@@ -1570,12 +1644,15 @@ class FleetwatchApp(ReviewGate, App):
         Binding("i", "details", show=False),
         Binding("o", "new_window", show=False),
         Binding("r", "refresh_now", show=False),
+        Binding("R", "reset_all", show=False),
         Binding("question_mark", "help", show=False),
         Binding("q", "quit", show=False),
         Binding("ctrl+c", "quit_now", show=False, priority=True),
     ]
 
     def __init__(self, loader, interval=data.DEFAULT_INTERVAL_S, state_path=None, paths=None, **kw):
+        """`interval` is the refresh period in seconds, which stays fixed; None follows settings.toml's
+        [board] interval, read again on every refresh."""
         if os.environ.get("NO_COLOR") == "":
             del os.environ["NO_COLOR"]           # no-color.org: an empty value means color on; Textual reads it as off
         super().__init__(ansi_color=True, **kw)
@@ -1588,7 +1665,9 @@ class FleetwatchApp(ReviewGate, App):
         self.resuming = False
         self.index_owner_states = {}          # index name -> "running" or "resume", from index_owners()
         self.opened_at = {}                   # sessionId -> when a window was opened for it
-        self.interval = interval
+        self.pinned_interval = interval is not None
+        self.interval = interval if self.pinned_interval else settings.board_interval()
+        self.poll_timer = None
         self.snapshot = None
         self.active = 0
         self.status_text = None
@@ -1717,10 +1796,13 @@ class FleetwatchApp(ReviewGate, App):
         self.query_one(TabBar).update_tabs(self.tab_counts(), 0)
         self.lists[0].focus()
         self.event_loop = asyncio.get_running_loop()
+        first = settings.start_tab()
+        if first:
+            self.show_tab(first)
         if self._state_warning:
             self.say(self._state_warning)
         self.refresh_now()
-        self.set_interval(self.interval, self.refresh_now)
+        self.poll_timer = self.set_interval(self.interval, self.refresh_now)
         self.set_interval(1.0, self._expire_status)
         self.set_interval(RESCAN_SECONDS, self.scan_resume)
 
@@ -1738,7 +1820,19 @@ class FleetwatchApp(ReviewGate, App):
             return
         self.refresh_now()
 
+    def follow_interval(self):
+        """Move the refresh timer to settings.toml's [board] interval when that changed; a period given on
+        the command line stays."""
+        if self.pinned_interval or self.poll_timer is None:
+            return
+        wanted = settings.board_interval()
+        if wanted != self.interval:
+            self.interval = wanted
+            self.poll_timer.stop()
+            self.poll_timer = self.set_interval(wanted, self.refresh_now)
+
     def refresh_now(self):
+        self.follow_interval()
         if self.loading:
             return
         self.loading = True
@@ -1954,19 +2048,25 @@ class FleetwatchApp(ReviewGate, App):
             return None
         return opt, raw
 
+    def board_names(self):
+        """The session names on the board now, for previewing name suffixes."""
+        snap = self.snapshot
+        return [x["name"] for x in snap.view["rows"]] if snap is not None else []
+
     def edit_setting(self):
         found = self.setting_row("Enter")
         if found is None:
             return
         opt, raw = found
         value, problem = settings_edit.current(opt, raw)
-        start = value.strip() if isinstance(value, str) and not problem else opt.default
+        start = opt.text(opt.canon(value) if value is not None and not problem else opt.default)
 
         def save(text):
-            if value is None and text == opt.default:
+            new = opt.parse(text)[0]
+            if value is None and opt.canon(new) == opt.canon(opt.default):
                 return "default"            # pinning today's default would hide a better one later
             try:
-                return "saved" if settings_edit.set_value(opt, text) else "unchanged"
+                return "saved" if settings_edit.set_value(opt, new) else "unchanged"
             except settings_edit.SettingsError as exc:
                 raise SettingRefused(str(exc)) from None
 
@@ -1974,10 +2074,14 @@ class FleetwatchApp(ReviewGate, App):
             if result is None:
                 return
             self.rebuild_settings()
+            self.follow_interval()
             self.say({"saved": "saved %s to settings.toml" % opt.name,
                       "unchanged": "%s is unchanged" % opt.name,
                       "default": "that is the default; nothing was saved"}[result])
-        self.push_screen(SettingEditScreen(opt, start, save), done)
+        if opt.type is list:
+            self.push_screen(SettingListScreen(opt, start, save, self.board_names()), done)
+        else:
+            self.push_screen(SettingEditScreen(opt, start, save), done)
 
     def reset_setting(self):
         found = self.setting_row("r")
@@ -1997,15 +2101,64 @@ class FleetwatchApp(ReviewGate, App):
                 self.say(str(exc))
                 return
             self.rebuild_settings()
+            self.follow_interval()
             self.say("reset %s; the default applies" % opt.name)
         self.push_screen(ConfirmScreen("Reset %s to its default?" % opt.label,
                                        "This removes %s from settings.toml." % opt.name), done)
 
+    def action_reset_all(self):
+        if self.active != views.SETTINGS_TAB:
+            self.say("R resets every option on the Settings tab (6)")
+            return
+        raw, error = settings_edit.read()
+        if error:
+            self.rebuild_settings()
+            self.say("%s; fix it by hand, nothing was saved" % error)
+            return
+        inline = settings_edit.inline_options()
+        held = [o for o in settings_edit.set_options(raw) if (o.section, o.key) in inline]
+        options = [o for o in settings_edit.set_options(raw) if o not in held]
+        if not options:
+            self.say("every option is already the default" if not held else settings_edit.inline_status(held[0].key))
+            return
+
+        def done(yes):
+            if not yes:
+                return
+            try:
+                removed, left = settings_edit.reset_all()
+            except settings_edit.SettingsError as exc:
+                self.say(str(exc))
+                return
+            self.rebuild_settings()
+            self.follow_interval()
+            self.say("reset %d option%s; the defaults apply%s" % (
+                len(removed), "" if len(removed) == 1 else "s",
+                "; left %s, held in an inline table" % ", ".join(o.key for o in left) if left else ""))
+        detail = "This removes %s from settings.toml. Nothing else in the file changes." % ", ".join(
+            o.name for o in options)
+        if held:
+            detail += " Left alone, held in an inline table: %s." % ", ".join(o.name for o in held)
+        self.push_screen(ConfirmScreen("Reset %d option%s to the default?" % (
+            len(options), "" if len(options) == 1 else "s"), detail), done)
+
     def preview_setting(self):
         node = self.current.current()
         opt = settings_edit.option(*node.setting) if node is not None and node.setting else None
-        if opt is None or opt.preview is None:
+        if opt is None or opt.preview is None and not opt.preview_names:
             self.say("p previews the highlighted option on the Settings tab (6)")
+            return
+        if opt.preview_names:
+            raw, _ = settings_edit.read()
+            words = settings.name_suffixes(raw or {})
+            body = Text(opt.preview_note + "\n\n", style="dim")
+            lines = views.name_preview(self.board_names(), words, limit=10)
+            for before, after, trimmed in lines:
+                body.append("  %s" % before)
+                body.append("  ->  %s\n" % after if trimmed else "  (no change)\n", style="" if trimmed else "dim")
+            if not lines:
+                body.append("  no sessions on the board to preview", style="dim")
+            self.push_screen(PreviewScreen(body))
             return
         text, warning = opt.preview()
         body = Text(opt.preview_note + "\n\n", style="dim")
@@ -2822,7 +2975,7 @@ class FleetwatchApp(ReviewGate, App):
         self.exit()
 
 
-def gather_jump(paths, window_s, horizon, state_path=None):
+def gather_jump(paths, window_s, horizon=None, state_path=None):
     """What the live-session finder needs and nothing else: the registry's records, the groups, the saved
     holds (so its counts are the board's) and the iTerm2 tab map. No indexes, watches, persona health,
     held map or prune plan, and nothing is written, the holds included."""
@@ -2831,6 +2984,7 @@ def gather_jump(paths, window_s, horizon, state_path=None):
     records = data.build_records(paths, now, warnings)
     sections, stale = data.classify(records, now, window_s, True)
     groups, cfg_warning = config.load_groups()
+    horizon = settings.horizon_days() if horizon is None else horizon
     snap = Snapshot(sections, stale, now, warnings, horizon, iterm.jump_context(), groups, cfg_warning)
     state, _ = config.load_state(state_path)
     snap.derive(holds.Holds(state.get("holds")))
@@ -2999,7 +3153,7 @@ def request_exit(app):
         loop.call_soon_threadsafe(app.exit)
 
 
-def run_jump(paths, window_s=None, horizon=data.DEFAULT_HORIZON_DAYS):
+def run_jump(paths, window_s=None, horizon=None):
     """Run the jump finder; returns when a session was jumped to or the person left."""
     window_s = window_s or data.parse_window("24h")
     app = JumpApp(lambda: gather_jump(paths, window_s, horizon), paths=paths)

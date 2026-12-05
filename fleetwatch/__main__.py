@@ -1,7 +1,7 @@
 import argparse
 import sys
 
-from . import data, migrate
+from . import data, migrate, settings
 
 
 def build_parser():
@@ -32,14 +32,16 @@ def build_parser():
                "  search, index       session memory (need the search and memory extras)")
     p.add_argument("--window", type=data.parse_window, default=data.parse_window("24h"),
                    help="activity window, e.g. 90m, 6h, 3d (default 24h)")
-    p.add_argument("--horizon", type=data.parse_horizon, default=data.DEFAULT_HORIZON_DAYS,
-                   help="COMING UP window, e.g. 30d or 90d (default %dd)" % data.DEFAULT_HORIZON_DAYS)
+    p.add_argument("--horizon", type=data.parse_horizon, default=None,
+                   help="COMING UP window, e.g. 30d or 90d (default: settings.toml [board] horizon_days, "
+                        "else %dd)" % data.DEFAULT_HORIZON_DAYS)
     p.add_argument("--all", action="store_true", help="include stale records, helpers and orphans")
     p.add_argument("--json", action="store_true", help="emit one JSON snapshot")
     p.add_argument("--once", action="store_true", help="print one snapshot and exit")
     p.add_argument("--groups", action="store_true", help="with --once, add a BY GROUP block")
-    p.add_argument("--interval", type=float, default=data.DEFAULT_INTERVAL_S, metavar="SECONDS",
-                   help="live refresh period (default %gs)" % data.DEFAULT_INTERVAL_S)
+    p.add_argument("--interval", type=float, default=None, metavar="SECONDS",
+                   help="live refresh period (default: settings.toml [board] interval, else %gs)"
+                        % data.DEFAULT_INTERVAL_S)
     p.add_argument("--watch", nargs="?", const=-1, type=float, metavar="SECONDS",
                    help="alias for live mode; optional refresh period")
     p.add_argument("--command", help="override the `claude agents --json` command")
@@ -130,7 +132,8 @@ def main(argv=None):
     args = build_parser().parse_args(argv)
     if args.watch is not None and args.watch > 0:
         args.interval = args.watch
-    args.interval = max(args.interval, 1.0)
+    if args.interval is not None:
+        args.interval = max(args.interval, 1.0)
     demo_dir = None
     if args.demo:
         from . import demo
@@ -144,7 +147,8 @@ def main(argv=None):
     interactive = sys.stdout.isatty() and sys.stdin.isatty()
     if args.once or args.json or not interactive:
         from .render_text import snapshot
-        print(snapshot(args.window, args.all, args.horizon, args.json, paths, args.groups))
+        horizon = settings.horizon_days() if args.horizon is None else args.horizon
+        print(snapshot(args.window, args.all, horizon, args.json, paths, args.groups))
         return 0
     from .app import run
     chosen = run(paths, args.window, args.horizon, args.interval)

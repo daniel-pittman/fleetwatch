@@ -28,7 +28,9 @@ TAB_KEY = str(views.SETTINGS_TAB + 1)
 COMMENTED = '# alex\'s settings\ntimezone = "UTC"   # keep me\n\n[jump]\n# the message\n'
 
 
-class SettingsTab(unittest.TestCase):
+class SettingsBase(unittest.TestCase):
+    """A temp config folder, the stand-in fleet, and the board run in Textual's test driver."""
+
     def setUp(self):
         self.w = World()
         self.addCleanup(self.w.close)
@@ -65,6 +67,8 @@ class SettingsTab(unittest.TestCase):
     def problem(app):
         return str(app.screen.query_one("#problem").render())
 
+
+class SettingsTab(SettingsBase):
     def test_the_tab_lists_the_option_its_value_and_the_file(self):
         async def steps(app, pilot):
             return self.tab_text(app), str(app.query_one("#sort%d" % views.SETTINGS_TAB).render()), app.footer_plain
@@ -234,6 +238,263 @@ class SettingsTab(unittest.TestCase):
             await settle(pilot, lambda: "from an editor" in self.tab_text(app), "the file's value")
             return True
         self.assertTrue(self.run_app(steps))
+
+
+class SettingsBoardOptions(SettingsBase):
+    """Stars, reset all, the board preferences and the name suffix editor on the real tab."""
+
+    @staticmethod
+    async def goto(app, pilot, key, section="board"):
+        for _ in range(8):
+            node = app.current.current()
+            if node is not None and node.setting == (section, key):
+                return
+            await pilot.press("down")
+        raise AssertionError("no row for %s" % key)
+
+    @staticmethod
+    def rows(app):
+        """{option label: whether the row carries a star} for each option row on the tab."""
+        out = {}
+        for ln in app.lists[views.SETTINGS_TAB].visible_text().splitlines():
+            if ln.startswith(("▸ ", "▾ ")):
+                out[ln[4:].split("  ")[0]] = ln[2:4] == "* "
+        return out
+
+    def test_a_star_marks_each_option_that_differs_from_its_default(self):
+        self.put('[jump]\nreview_message = "mine"\n[board]\ninterval = 5\nhorizon_days = 40\nstart_tab = "Needs"\n')
+
+        async def steps(app, pilot):
+            await settle(pilot, lambda: "mine" in self.tab_text(app), "the values")
+            return self.rows(app), app.query_one(fapp.TabBar).plain
+        stars, tabs = self.run_app(steps)
+        self.assertEqual(stars, {"Review message (Ctrl-T)": True, "Opening tab": False,
+                                 "Refresh interval (seconds)": False, "To-do look-ahead (days)": True,
+                                 "Name suffixes": False})
+        self.assertIn("6 Settings", tabs)
+        self.assertNotIn("*", tabs)
+        self.assertNotIn("6 Settings ·", tabs)
+
+    def test_saving_the_default_while_the_key_is_unset_writes_nothing_and_shows_no_star(self):
+        self.put(COMMENTED)
+
+        async def steps(app, pilot):
+            await self.goto(app, pilot, "interval")
+            await pilot.press("enter")
+            await settle(pilot, lambda: isinstance(app.screen, fapp.SettingEditScreen), "the edit box")
+            self.assertEqual(app.screen.query_one(Input).value, "5")
+            await pilot.press("enter")
+            await settle(pilot, lambda: not isinstance(app.screen, fapp.SettingEditScreen), "the box to close")
+            return app.status_text, self.rows(app)
+        said, stars = self.run_app(steps)
+        self.assertIn("that is the default", said)
+        self.assertFalse(any(stars.values()))
+        self.assertEqual(self.text(), COMMENTED)
+
+    def test_a_value_the_box_refuses_is_never_saved(self):
+        self.put(COMMENTED)
+
+        async def steps(app, pilot):
+            await self.goto(app, pilot, "horizon_days")
+            await pilot.press("enter")
+            await settle(pilot, lambda: isinstance(app.screen, fapp.SettingEditScreen), "the edit box")
+            await pilot.press("ctrl+u", "1", "0")
+            await settle(pilot, lambda: "21 to 3650" in self.problem(app), "the range refusal")
+            await pilot.press("enter")
+            await pilot.pause()
+            return isinstance(app.screen, fapp.SettingEditScreen)
+        self.assertTrue(self.run_app(steps))
+        self.assertEqual(self.text(), COMMENTED)
+
+    def test_editing_a_number_saves_it_with_a_star_and_resetting_it_removes_it(self):
+        self.put(COMMENTED)
+
+        async def steps(app, pilot):
+            await self.goto(app, pilot, "interval")
+            await pilot.press("enter")
+            await settle(pilot, lambda: isinstance(app.screen, fapp.SettingEditScreen), "the edit box")
+            await pilot.press("ctrl+u", "1", "2", "enter")
+            await settle(pilot, lambda: not isinstance(app.screen, fapp.SettingEditScreen), "the box to close")
+            await settle(pilot, lambda: self.rows(app).get("Refresh interval (seconds)"), "the star")
+            saved = self.text()
+            await pilot.press("r")
+            await settle(pilot, lambda: isinstance(app.screen, fapp.ConfirmScreen), "the question")
+            await pilot.press("y")
+            await settle(pilot, lambda: not self.rows(app).get("Refresh interval (seconds)"), "the star to go")
+            return saved
+        saved = self.run_app(steps)
+        self.assertEqual(saved, COMMENTED + "\n[board]\ninterval = 12\n")
+        self.assertEqual(self.text(), COMMENTED + "\n[board]\n")
+
+    def test_reset_all_names_the_options_asks_and_removes_only_the_managed_keys(self):
+        start = ('# alex\'s settings\ntimezone = "UTC"   # keep me\n\n[board]\n# wait\ninterval = 9\nunrelated = 1\n'
+                 'name_suffixes = ["Team"]\n\n[jump]\nreview_message = "mine"\n\n[send]\nhelpers = ["docker"]\n')
+        self.put(start)
+
+        async def steps(app, pilot):
+            await settle(pilot, lambda: "mine" in self.tab_text(app), "the values")
+            await pilot.press("R")
+            await settle(pilot, lambda: isinstance(app.screen, fapp.ConfirmScreen), "the question")
+            asked = " ".join(str(w.render()) for w in app.screen.query("Static"))
+            await pilot.press("n")
+            await settle(pilot, lambda: not isinstance(app.screen, fapp.ConfirmScreen), "the question to close")
+            kept = self.text()
+            await pilot.press("R")
+            await settle(pilot, lambda: isinstance(app.screen, fapp.ConfirmScreen), "the question")
+            await pilot.press("y")
+            await settle(pilot, lambda: "mine" not in self.tab_text(app), "the defaults")
+            return asked, kept, app.status_text, self.rows(app)
+        asked, kept, said, stars = self.run_app(steps)
+        for name in ("[jump] review_message", "[board] interval", "[board] name_suffixes"):
+            self.assertIn(name, asked)
+        self.assertNotIn("unrelated", asked)
+        self.assertNotIn("timezone", asked)
+        self.assertEqual(kept, start)
+        self.assertIn("reset 3 options", said)
+        self.assertFalse(any(stars.values()))
+        self.assertEqual(self.text(), '# alex\'s settings\ntimezone = "UTC"   # keep me\n\n[board]\n# wait\n'
+                                      'unrelated = 1\n\n[jump]\n\n[send]\nhelpers = ["docker"]\n')
+
+    def test_reset_all_with_nothing_set_says_so_and_asks_nothing(self):
+        self.put(COMMENTED)
+
+        async def steps(app, pilot):
+            await pilot.press("R")
+            await pilot.pause()
+            return isinstance(app.screen, fapp.ConfirmScreen), app.status_text
+        asked, said = self.run_app(steps)
+        self.assertFalse(asked)
+        self.assertIn("already the default", said)
+        self.assertEqual(self.text(), COMMENTED)
+
+    def test_reset_all_leaves_an_inline_table_alone_and_says_so(self):
+        text = 'board = { interval = 9 }\n[jump]\nreview_message = "mine"\n'
+        self.put(text)
+
+        async def steps(app, pilot):
+            await settle(pilot, lambda: "mine" in self.tab_text(app), "the values")
+            await pilot.press("R")
+            await settle(pilot, lambda: isinstance(app.screen, fapp.ConfirmScreen), "the question")
+            asked = " ".join(str(w.render()) for w in app.screen.query("Static"))
+            await pilot.press("y")
+            await settle(pilot, lambda: "mine" not in self.tab_text(app), "the reset")
+            return asked, app.status_text
+        asked, said = self.run_app(steps)
+        self.assertIn("Left alone, held in an inline table: [board] interval", asked)
+        self.assertIn("left interval", said)
+        self.assertEqual(self.text(), 'board = { interval = 9 }\n[jump]\n')
+
+    def test_reset_all_on_another_tab_points_at_the_settings_tab(self):
+        async def go():
+            app = fapp.FleetwatchApp(self.w.snapshot, interval=3600, paths=self.w.paths)
+            async with app.run_test(size=(100, 30)) as pilot:
+                await boot(app, pilot)
+                await pilot.press("R")
+                await pilot.pause()
+                return app.status_text, isinstance(app.screen, fapp.ConfirmScreen)
+        said, asked = asyncio.run(go())
+        self.assertIn("Settings tab (6)", said)
+        self.assertFalse(asked)
+
+    def open_words(self, steps):
+        async def inner(app, pilot):
+            await self.goto(app, pilot, "name_suffixes")
+            await pilot.press("enter")
+            await settle(pilot, lambda: isinstance(app.screen, fapp.SettingListScreen), "the list editor")
+            return await steps(app, pilot)
+        return self.run_app(inner)
+
+    @staticmethod
+    def names(app):
+        return str(app.screen.query_one("#names").render())
+
+    def test_the_word_editor_previews_the_board_names_validates_and_saves_with_ctrl_s(self):
+        self.put(COMMENTED)
+
+        async def steps(app, pilot):
+            before = [x["name"] for x in app.snapshot.view["rows"]]
+            box = app.screen.query_one("#words")
+            self.assertEqual(box.text, "")
+            await pilot.press(*"Session", "enter")
+            await settle(pilot, lambda: "->" in self.names(app) or "(no change)" in self.names(app), "a preview")
+            trimmed = self.names(app)
+            await pilot.press(*"Bad Word")
+            await settle(pilot, lambda: "one word per line" in self.problem(app), "the space refusal")
+            refused = self.problem(app), self.names(app)
+            await pilot.press("ctrl+s")
+            await pilot.pause()
+            still_open = isinstance(app.screen, fapp.SettingListScreen)
+            await pilot.press(*[ "backspace"] * 8)
+            await settle(pilot, lambda: self.problem(app).strip() == "", "the reason to clear")
+            await pilot.press("ctrl+s")
+            await settle(pilot, lambda: not isinstance(app.screen, fapp.SettingListScreen), "the editor to close")
+            return before, trimmed, refused, still_open, app.status_text
+        before, trimmed, refused, still_open, said = self.open_words(steps)
+        self.assertTrue(before)
+        self.assertIn("On the board now", trimmed)
+        self.assertIn("Bad Word", refused[0])
+        self.assertIn("No preview", refused[1])
+        self.assertTrue(still_open)
+        self.assertIn("saved [board] name_suffixes", said)
+        self.assertEqual(self.text(), COMMENTED + '\n[board]\nname_suffixes = ["Session"]\n')
+
+    def test_the_preview_shows_names_cut_and_the_ones_that_are_not(self):
+        rows = views.name_preview(["Billing Team", "Docs Assistant", "Docs Assistant", "Ops Team"], ["Team"])
+        self.assertEqual(rows, [("Billing Team", "Billing", True), ("Ops Team", "Ops", True),
+                                ("Docs Assistant", "Docs Assistant", False)])
+        self.assertEqual(views.name_preview(["A Team", "B Team", "C Team"], ["Team"], limit=2),
+                         [("A Team", "A", True), ("B Team", "B", True)])
+        self.assertEqual(views.name_preview([], ["Team"]), [])
+
+    def test_p_on_the_name_suffix_row_previews_the_saved_words(self):
+        self.put('[board]\nname_suffixes = ["Session"]\n')
+
+        async def steps(app, pilot):
+            await self.goto(app, pilot, "name_suffixes")
+            await pilot.press("p")
+            await settle(pilot, lambda: isinstance(app.screen, fapp.PreviewScreen), "the preview")
+            return str(app.screen.query_one("#detailtext").render())
+        shown = self.run_app(steps)
+        self.assertIn("with the saved words", shown)
+        self.assertIn("->", shown)
+
+    def test_the_board_opens_on_the_start_tab(self):
+        for text, want in (("", 0), ('[board]\nstart_tab = "sessions"\n', 2), ('[board]\nstart_tab = "Settings"\n', 5),
+                           ('[board]\nstart_tab = "nowhere"\n', 0)):
+            self.put(text)
+            with self.subTest(text=text):
+                async def go():
+                    app = fapp.FleetwatchApp(self.w.snapshot, interval=3600, paths=self.w.paths)
+                    async with app.run_test(size=(100, 30)) as pilot:
+                        await boot(app, pilot)
+                        return app.active, app.query_one(fapp.TabBar).active, app.focused is app.lists[app.active]
+                self.assertEqual(asyncio.run(go()), (want, want, True))
+
+    def test_the_refresh_interval_follows_the_file_and_a_pinned_one_does_not(self):
+        async def go(interval):
+            app = fapp.FleetwatchApp(self.w.snapshot, interval=interval, paths=self.w.paths)
+            async with app.run_test(size=(100, 30)) as pilot:
+                await boot(app, pilot)
+                first = app.interval
+                self.put("[board]\ninterval = 17\n")
+                app.refresh_now()
+                await pilot.pause()
+                return first, app.interval
+        self.put("[board]\ninterval = 9\n")
+        self.assertEqual(asyncio.run(go(None)), (9.0, 17.0))
+        self.put("[board]\ninterval = 9\n")
+        self.assertEqual(asyncio.run(go(3600)), (3600, 3600))
+
+    def test_every_new_key_is_in_the_hint_line_and_the_help(self):
+        async def steps(app, pilot):
+            return app.footer_plain
+        for size in ((80, 24), (100, 30)):
+            footer = self.run_app(steps, size=size)
+            self.assertIn("R reset all", footer, size)
+            self.assertIn("? help", footer, size)
+            self.assertLessEqual(len(footer), size[0] - 2)
+        help_text = "\n".join(fapp.help_lines(100))
+        self.assertIn("Ctrl-S saves", help_text)
 
 
 class SettingsTabPty(unittest.TestCase):

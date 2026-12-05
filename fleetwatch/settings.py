@@ -11,8 +11,15 @@ it, because a guess could scrub less than you asked for or rename every stored e
     timezone = "Europe/Lisbon"        # day folders and displayed times
     owner_name = "Sam"                # sender label in transcripts: "Sam (user)"
 
-    [board]
-    name_suffixes = ["Team"]          # board: a trailing word cut from session names; default none
+    [board]                           # every key here is also editable on the board's Settings tab (6)
+    name_suffixes = ["Team"]          # a trailing word cut from session names (display only); a list
+                                      # of single words, none containing a space; default none
+    start_tab = "needs"               # the tab the board opens on: needs, todos, sessions, resume,
+                                      # indexes or settings; default needs; read at start
+    interval = 5                      # seconds between board refreshes, 1 to 3600; default 5; the
+                                      # --interval flag overrides it; read on every refresh
+    horizon_days = 21                 # how many days ahead upcoming items reach on Needs you and Your
+                                      # to-dos, 21 to 3650; default 21; the --horizon flag overrides it
 
     [iterm]
     jump_window = false               # skip the second hotkey profile (Control-Shift-D, `fleetwatch
@@ -81,6 +88,7 @@ import os
 import re
 import sys
 import tomllib
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from datetime import datetime, timezone, tzinfo
@@ -98,6 +106,95 @@ def config_dir():
 
 def settings_path():
     return os.path.join(config_dir(), "settings.toml")
+
+
+# ------------------------------------------------------------------ board preferences
+#
+# The [board] keys the board reads on each refresh. Each has a validator that returns the reason a value
+# may not be used (None when it may); the board ignores an invalid value and uses the default, and the
+# Settings tab refuses to save one. The tab's order of names is views.TAB_TITLES' order.
+
+BOARD_TABS = ("needs", "todos", "sessions", "resume", "indexes", "settings")
+DEFAULT_START_TAB = "needs"
+DEFAULT_BOARD_INTERVAL_S = 5
+MIN_BOARD_INTERVAL_S, MAX_BOARD_INTERVAL_S = 1, 3600
+DEFAULT_HORIZON_DAYS = 21
+MIN_HORIZON_DAYS, MAX_HORIZON_DAYS = 21, 3650
+
+
+def _whole_number(value, low, high, unit):
+    if isinstance(value, bool) or not isinstance(value, int):
+        return "is not a whole number"
+    if not low <= value <= high:
+        return "must be %d to %d %s" % (low, high, unit)
+    return None
+
+
+def check_start_tab(value):
+    """None when value names a tab (any letter case), else the reason it does not."""
+    if not isinstance(value, str) or value.strip().casefold() not in BOARD_TABS:
+        return "must be one of %s" % ", ".join(BOARD_TABS)
+    return None
+
+
+def check_interval(value):
+    return _whole_number(value, MIN_BOARD_INTERVAL_S, MAX_BOARD_INTERVAL_S, "seconds")
+
+
+def check_horizon_days(value):
+    """Nearer items always show, so a look-ahead under the default would change nothing."""
+    return _whole_number(value, MIN_HORIZON_DAYS, MAX_HORIZON_DAYS, "days")
+
+
+def check_suffix_word(word):
+    """None when word may be a name suffix, else the reason: one nonempty word, no space or control
+    character inside it."""
+    if not isinstance(word, str) or not word.strip():
+        return "a word cannot be empty"
+    if any(c.isspace() or unicodedata.category(c) == "Cc" for c in word.strip()):
+        return "%r holds a space or control character; one word per line" % word.strip()
+    return None
+
+
+def check_name_suffixes(words):
+    """None when every entry may be a suffix word, else the first reason."""
+    if not isinstance(words, list):
+        return "is not a list"
+    return next((reason for reason in map(check_suffix_word, words) if reason), None)
+
+
+def _board(raw):
+    raw = load() if raw is None else raw
+    board = raw.get("board")
+    return board if isinstance(board, dict) else {}
+
+
+def name_suffixes(raw=None):
+    """The words `[board] name_suffixes` cuts from session names: the entries that may be words, else none."""
+    words = _board(raw).get("name_suffixes")
+    if not isinstance(words, list):
+        return []
+    return [w.strip() for w in words if check_suffix_word(w) is None]
+
+
+def start_tab(raw=None):
+    """The index of the tab the board opens on: `[board] start_tab`, else Needs you (0)."""
+    value = _board(raw).get("start_tab")
+    if check_start_tab(value) is not None:
+        value = DEFAULT_START_TAB
+    return BOARD_TABS.index(value.strip().casefold())
+
+
+def board_interval(raw=None):
+    """Seconds between refreshes: `[board] interval`, else 5.0."""
+    value = _board(raw).get("interval")
+    return float(DEFAULT_BOARD_INTERVAL_S if check_interval(value) else value)
+
+
+def horizon_days(raw=None):
+    """Days ahead that upcoming items reach: `[board] horizon_days`, else 21."""
+    value = _board(raw).get("horizon_days")
+    return DEFAULT_HORIZON_DAYS if check_horizon_days(value) else value
 
 
 def tilde(path):
