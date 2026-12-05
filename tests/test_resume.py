@@ -39,6 +39,9 @@ class Tree(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
+        # Registered first, so it runs last: cleanups run last in first out, and a subclass's cleanups (a
+        # subprocess to kill and reap, an fd to close) must run while the temp folder is still there.
+        self.addCleanup(self.tmp.cleanup)
         self.root = os.path.realpath(self.tmp.name)
         self.paths = standin.build(self.root)
         for d in ("sessions", "status"):
@@ -57,9 +60,6 @@ class Tree(unittest.TestCase):
         # the real environment. Stopped in tearDown, that snapshot would put the temp HOME back for good.
         self.addCleanup(self.env.stop)
         self.folder = self.mkdir("work")
-
-    def tearDown(self):
-        self.tmp.cleanup()
 
     def mkdir(self, name):
         path = os.path.join(self.root, name)
@@ -1453,6 +1453,13 @@ sys.exit(0)
 """
 
 
+def stop(proc):
+    """Kill a test's subprocess if it is still running, and reap it."""
+    if proc.poll() is None:
+        proc.kill()
+    proc.wait(timeout=30)
+
+
 def wait_for(path, timeout=20):
     end = time.time() + timeout
     while time.time() < end:
@@ -1511,7 +1518,7 @@ class LockTests(LockWorld):
         ready, release = os.path.join(self.root, "ready"), os.path.join(self.root, "release")
         first = subprocess.Popen([sys.executable, "-c", HOLD_SCRIPT, json.dumps(self.paths), s, ready, release],
                                  cwd=ROOT, env=dict(os.environ, PYTHONPATH=ROOT))
-        self.addCleanup(lambda: first.poll() is None and first.kill())
+        self.addCleanup(stop, first)
         self.assertTrue(wait_for(ready), "the first resume never reached its launch")
         code, out, _, _, ex = self.run_go(s)
         self.assertEqual(code, 3)
@@ -1609,7 +1616,7 @@ class LockTests(LockWorld):
                    FLEETWATCH_OSASCRIPT=self.osa, FLEETWATCH_TTY_CMD="true", PYTHONIOENCODING="utf-8")
         proc = subprocess.Popen([sys.executable, "-m", "fleetwatch", "resume", s, "--here"], cwd=ROOT, env=env,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        self.addCleanup(stop, proc)
         self.assertTrue(wait_for(started), "the stand-in claude never started")
         self.assertFalse(self.free_from_another_process(s), "the exec'd claude does not hold the lock")
         r = self.fleetwatch("resume", s, "--here")
@@ -1649,7 +1656,7 @@ class StaleLockTests(LockWorld):
         """A process holding the session's lock with its pid recorded, waiting until the test ends."""
         ready = os.path.join(self.root, "holder-ready")
         proc = subprocess.Popen([sys.executable, "-c", HOLDER_SCRIPT, self.lock_file(session), ready, "wait"])
-        self.addCleanup(lambda: (proc.kill(), proc.wait(timeout=30)))
+        self.addCleanup(stop, proc)
         self.assertTrue(wait_for(ready), "the stand-in holder never took the lock")
         return proc
 
