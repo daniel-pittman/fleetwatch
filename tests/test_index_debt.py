@@ -86,6 +86,19 @@ class InterruptedBuildAfterGrowth(unittest.TestCase):
             self.refresh(fail=True)
         self.assertFalse(ix.index_file.exists())
 
+    def test_a_newly_withheld_exchange_without_a_cached_tag_drops_the_database(self):
+        self.entry["transcripts"]["withhold_patterns"] = ["qzvex"]
+        ix, _ = self.refresh()
+        before = set((ix.dir / "corpus" / "session").rglob("*.md"))
+        self.assertFalse((ix.state / "tags.jsonl").exists())
+        rr.transcript(self.a / (rr.SIDS[0] + ".jsonl"), 1, "panel", " qzvex")
+        with self.assertRaisesRegex(RuntimeError, "engine build failed"):
+            self.refresh(fail=True, full=True)
+        self.assertEqual(set((ix.dir / "corpus" / "session").rglob("*.md")), before)
+        self.assertTrue(any(refresh.session_parse.WITHHELD_TEXT in p.read_text() for p in before))
+        self.assertFalse(ix.index_file.exists())
+        self.assertTrue(ix.build_marker().exists())
+
 
 class LockHolder(unittest.TestCase):
     """A refresh lock records its holder's process ID; a lock whose holder is gone is broken at

@@ -842,8 +842,8 @@ class Index:
         cache = session_tagger.load_tags(tags_path)
         # A withheld exchange's cached summary and topics describe the text the policy hides,
         # so they are purged whether or not this run tags.
-        withheld = [r["id"] for r in records if r.get("withheld") and r["id"] in cache]
-        for k in withheld:
+        withheld_tags = [r["id"] for r in records if r.get("withheld") and r["id"] in cache]
+        for k in withheld_tags:
             del cache[k]
         rescrubbed = [rec for rec in cache.values() if rec.get("sv") != self.scanner.version]
         for rec in rescrubbed:      # tags written under older scan rules are scrubbed again
@@ -859,14 +859,15 @@ class Index:
                                                    budget, str(self.dir), self.scanner,
                                                    force=opts.retag_all, beat=beat,
                                                    tz=PARSE_RULES.tz)
-            if tag_stats["tagged"] or first_run or rescrubbed or withheld:
+            if tag_stats["tagged"] or first_run or rescrubbed or withheld_tags:
                 session_tagger.compact_tags(tags_path, cache)
-        elif withheld:
+        elif rescrubbed or withheld_tags:
             session_tagger.compact_tags(tags_path, cache)
         beat()
         t_tag = time.time()
 
         corpus_session = self.dir / "corpus" / "session"
+        rules_changed = self.built_under_other_rules()
         sess_changed = 0
         n_live = len(live)
         # The corpus is compared with the files the live records name, whatever this run parsed:
@@ -874,12 +875,15 @@ class Index:
         # earlier run dropped) is `orphaned`, and the rewrite removes it; a live record with no
         # file yet is `unwritten`. The rewrite keeps every live and held session.
         on_disk = set(corpus_session.rglob("*.md")) if corpus_session.exists() else set()
-        wanted = {session_tagger.corpus_file(r, corpus_session, PARSE_RULES) for r in live}
+        paths = [(session_tagger.corpus_file(r, corpus_session, PARSE_RULES), r) for r in live]
+        wanted = {p for p, _ in paths}
         orphaned, unwritten = bool(on_disk - wanted), bool(wanted - on_disk)
+        replaced = set()
         if st["new"] or st.get("removed") or orphaned or unwritten or tag_stats["tagged"] \
-                or rescrubbed or withheld or not corpus_session.exists():
+                or rescrubbed or withheld_tags or rules_changed or opts.full or not corpus_session.exists():
             n_live, sess_changed = session_tagger.write_corpus(live, cache, self.tc, corpus_session,
-                                                               PARSE_RULES)
+                                                               PARSE_RULES, replaced=replaced)
+        withheld_text = any(r.get("withheld") and p in replaced for p, r in paths)
         beat()
         t_write = time.time()
 
@@ -905,7 +909,6 @@ class Index:
         beat()
         has_corpus = n_live > 0 or bool(docs["changed"]) or docs["unchanged"] > 0 or docs.get("held", 0) > 0
         if has_corpus:
-            rules_changed = self.built_under_other_rules()
             try:
                 built, build_s, idx_line, retried = self.build_if(
                     changed or opts.build or not self.index_file.exists())
@@ -924,8 +927,8 @@ class Index:
                 # rules redact. A run that only added exchanges, grew one, or added or updated
                 # documents under the same rules keeps the old index: it is older than the
                 # corpus, never wider, and the next refresh rebuilds it.
-                if (st.get("removed") or withheld or rescrubbed or orphaned or docs["removed"]
-                        or rules_changed or st.get("dropped_new") or docs.get("dropped")):
+                if (st.get("removed") or withheld_text or withheld_tags or rescrubbed or orphaned
+                        or docs["removed"] or rules_changed or st.get("dropped_new") or docs.get("dropped")):
                     self.index_file.unlink(missing_ok=True)
                 raise
         else:

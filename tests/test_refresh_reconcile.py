@@ -66,7 +66,7 @@ class Reconcile(unittest.TestCase):
         transcript(self.b / (SIDS[1] + ".jsonl"), 2, "seed tray")
         self.builds = []
 
-    def refresh(self, fail=False):
+    def refresh(self, fail=False, full=False):
         def build(ix):
             self.builds.append(ix.name)
             if fail:
@@ -75,7 +75,7 @@ class Reconcile(unittest.TestCase):
             ix.index_file.write_text("db")
             return 0.1, "Indexed"
         ix = refresh.Index("demo", self.entry, {"tag": False, "tag_budget_per_run": 0})
-        opts = argparse.Namespace(full=False, no_tag=True, tag_budget=None, build=False, retag_all=False)
+        opts = argparse.Namespace(full=full, no_tag=True, tag_budget=None, build=False, retag_all=False)
         with mock.patch.object(refresh.Index, "build", build):
             return ix, ix.refresh(opts)
 
