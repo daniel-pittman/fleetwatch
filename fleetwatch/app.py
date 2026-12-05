@@ -1878,17 +1878,17 @@ class FleetwatchApp(ReviewGate, App):
         home = os.path.expanduser("~")
         if home not in ("", "/") and (path == home or path.startswith(home + os.sep)):
             shown = "~" + path[len(home):]
+        # One line. The path gets the room the words leave and loses its leading folders first, so the
+        # file name and the words both show; a long parse error is what gets cut.
         if error:
-            note = Text("%s: %s; fix it by hand, nothing is saved from here until it parses" % (shown, error),
-                        style="bold", no_wrap=True, overflow="ellipsis")
+            problem = error[len("settings.toml "):] if error.startswith("settings.toml ") else error
+            lead, tail, style = "", " %s; fix it by hand" % problem, "bold"
         else:
-            # One line, the file name kept: a long path loses its leading folders first.
-            lead = "Saved in "
-            tail = "; other options are edited by hand there"
-            room = max((self.size.width or 80) - 4 - len(lead) - len(tail), 16)
-            if len(shown) > room:
-                shown = "…" + shown[-(room - 1):]
-            note = Text(lead + shown + tail, style="dim", no_wrap=True, overflow="ellipsis")
+            lead, tail, style = "Saved in ", "; edit other options there", "dim"
+        room = max((self.size.width or 80) - 4 - len(lead) - len(tail), 16)
+        if len(shown) > room:
+            shown = "…" + shown[-(room - 1):]
+        note = Text(lead + shown + tail, style=style, no_wrap=True, overflow="ellipsis")
         self.settings_note = note.plain
         if len(self.sortline_plain) > views.SETTINGS_TAB:
             self.sortline_plain[views.SETTINGS_TAB] = note.plain

@@ -352,7 +352,7 @@ Tab 5 shows the health of every registered index, grouped by trust group, withou
 
 ### The Settings tab
 
-Tab 6 lists the options the board can change for you, so you need not find the file, the section and the key. Each row shows the option's name, the value `settings.toml` gives it (or `default`) and a line on what it does; Space opens the row to show its key and its default. The line under the list names the file, `Saved in ~/.config/fleetwatch/settings.toml; other options are edited by hand there`. Today the tab lists one option, the review message Ctrl-T types (`[jump] review_message`).
+Tab 6 lists the options the board can change for you, so you need not find the file, the section and the key. Each row shows the option's name, the value `settings.toml` gives it (or `default`) and a line on what it does; Space opens the row to show its key and its default. The line under the list names the file, `Saved in ~/.config/fleetwatch/settings.toml; edit other options there`. Today the tab lists one option, the review message Ctrl-T types (`[jump] review_message`).
 
 - **Enter** opens a one-line box holding the current value. It checks the value as you type and shows why one is refused (a line break, a tab or another control character, an empty value, more than 2,000 characters); a pasted line break is refused outright. Enter saves only a valid value, and Esc leaves the file alone. Saving the default while the key is unset writes nothing, so a later release's better default still reaches you.
 - **r** resets the option: after you confirm, the key is removed from the file and the default applies.
