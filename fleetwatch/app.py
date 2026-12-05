@@ -347,7 +347,8 @@ def find_entries(snap):
 def review_send(snap, paths, sid, name):
     """Type the review message into the prompt of the session whose ID is `sid`, by the path `t` uses
     (Snapshot.send_target, then send.deliver, which refuses what `t` refuses). Blocks: run it off the
-    event loop. Returns (sent, note), the note being what the person should be told about the send."""
+    event loop. Returns (sent, note, warning): the note is what the person should be told about the send,
+    and the warning (None when there is none) is the part of it that says the setting was not used."""
     text, warning = send.review_message()
     tty, reason, rec = snap.send_target(sid, name)
     if tty is None:
@@ -355,7 +356,7 @@ def review_send(snap, paths, sid, name):
     else:
         sent, why = send.deliver(data.clean(rec["name"]) or name, rec["pid"], sid, tty, text, paths)
     note = "review request sent" if sent else "review request not sent: %s" % why
-    return sent, note + ("; %s" % warning if warning else "")
+    return sent, note + ("; %s" % warning if warning else ""), warning
 
 
 def unreachable(reason):
@@ -886,7 +887,7 @@ class FindScreen(ModalScreen):
     FindScreen OptionList { height: auto; max-height: 14; border: none; padding: 0; }
     FindScreen.-window #finder { width: 100%; max-width: 100%; height: 1fr; max-height: 100%; margin-top: 0; }
     FindScreen.-window OptionList { height: 1fr; max-height: 100%; }
-    FindScreen.-window #note { height: 1; }
+    FindScreen.-window #note { height: 2; }
     """
     # The -window class is the jump window (as small as 80x16): the box fills the terminal, the message
     # row is always reserved, and the list takes the rest, so the list scrolls instead of being clipped
@@ -902,11 +903,14 @@ class FindScreen(ModalScreen):
     NO_MATCH = "no matching session"
     LOADING = "loading sessions…"
 
+    NOTE_ROWS = 2
+
     def __init__(self, entries, waiting=False, classes=None):
         super().__init__(classes=classes)
         self.entries = entries
         self.waiting = waiting
         self.shown = []
+        self.note_text, self.note_kept = "", False
 
     def compose(self):
         with Vertical(id="finder"):
@@ -932,6 +936,8 @@ class FindScreen(ModalScreen):
     def on_resize(self, event):
         if self.room() != getattr(self, "drawn", None):
             self.keep_highlight(self.highlighted_entry(), self.query_one("#query", Input).value)
+        if self.note_text:
+            self.show_note()
 
     def keep_highlight(self, kept, query):
         self.refill(query)
@@ -949,16 +955,36 @@ class FindScreen(ModalScreen):
         self.entries, self.waiting = entries, False
         self.keep_highlight(kept, self.query_one("#query", Input).value)
 
-    def note(self, text):
-        """A message under the results (the jump window has no status line behind it)."""
+    def note(self, text, keep=False):
+        """A message under the results (the jump window has no status line behind it). A `keep`t note is
+        a reason the person has to read: a reload of the sessions leaves it (fade_note), and only the
+        next key press or request clears it (clear_note)."""
+        self.note_text, self.note_kept = text, keep
+        self.show_note()
+
+    def show_note(self):
+        """Draw the note in the rows it has, ending in an ellipsis when it needs more than that."""
         box = self.query_one("#note", Static)
-        box.update(Text(text, style="dim"))
+        width = box.size.width or max(self.app.size.width - 4, 10)
+        text = Text(self.note_text, style="dim")
+        lines = text.wrap(self.app.console, width)
+        if len(lines) > self.NOTE_ROWS:
+            kept = [line.plain.rstrip() for line in lines[:self.NOTE_ROWS - 1]]
+            kept.append(lines[self.NOTE_ROWS - 1].plain.rstrip()[:max(width - 1, 1)] + "…")
+            text = Text(" ".join(kept), style="dim")
+        box.update(text)
         box.display = True
 
     def clear_note(self):
+        self.note_text, self.note_kept = "", False
         box = self.query_one("#note", Static)
         box.update("")
         box.display = self.has_class("-window")
+
+    def fade_note(self):
+        """After a reload: drop a passing note (still loading), keep a reason."""
+        if not self.note_kept:
+            self.clear_note()
 
     def refill(self, query):
         self.shown = find.rank(query, self.entries)
@@ -994,10 +1020,12 @@ class FindScreen(ModalScreen):
 
     def on_input_changed(self, event):
         event.stop()
+        self.clear_note()
         self.refill(event.value)
 
     def on_input_submitted(self, event):
         event.stop()
+        self.clear_note()
         chosen = self.highlighted_entry()
         if chosen is not None:
             self.submit(chosen)
@@ -1011,11 +1039,13 @@ class FindScreen(ModalScreen):
 
     def action_review(self):
         """Ctrl-T: send the highlighted session the review message, then jump to it."""
+        self.clear_note()
         chosen = self.highlighted_entry()
         if chosen is not None:
             self.app.find_review(chosen["name"], chosen.get("sid"))
 
     def action_step(self, d):
+        self.clear_note()
         lst = self.query_one("#results", OptionList)
         if self.shown:
             lst.highlighted = max(0, min(len(self.shown) - 1, (lst.highlighted or 0) + d))
@@ -1329,7 +1359,27 @@ class SendScreen(ModalScreen):
             self.dismiss(False)
 
 
-class FleetwatchApp(App):
+class ReviewGate:
+    """One review request in flight per app: Ctrl-T pressed twice must not type the message twice, and
+    the tab lookup and the send both take long enough for a second press to arrive."""
+
+    review_busy = False
+    REVIEW_BUSY = "a review request is already being sent"
+
+    def claim_review(self):
+        """True when this press now owns the request in flight; else says so and returns False. The owner
+        calls release_review once the send and the jump are over, whatever they came to."""
+        if self.review_busy:
+            self.say(self.REVIEW_BUSY)
+            return False
+        self.review_busy = True
+        return True
+
+    def release_review(self):
+        self.review_busy = False
+
+
+class FleetwatchApp(ReviewGate, App):
     ENABLE_COMMAND_PALETTE = False
     CSS = """
     Screen { layout: vertical; layers: base over; }
@@ -1920,8 +1970,11 @@ class FleetwatchApp(App):
 
     def find_review(self, name, sid=None):
         """Ctrl-T in the finder: send the review message, then jump, closing the finder after a jump."""
+        if not self.claim_review():
+            return
         tty, reason, shown = self.snapshot.target(name, sid=sid)
         if tty is None:
+            self.release_review()
             self.say(reason)
             return
         self.run_worker(lambda: self._do_review(sid, name, tty, shown, True), thread=True, group="jump")
@@ -1929,13 +1982,16 @@ class FleetwatchApp(App):
     def _do_review(self, sid, name, tty, shown, close_find=False):
         """In a worker thread: send first, so the message is in the prompt when the tab comes forward,
         then jump. A refused send still jumps, and the note says why nothing was typed."""
-        sent, note = review_send(self.snapshot, self.paths or data.default_paths(), sid, name)
-        self.jump_calls.append(tty)
-        ok, reason = iterm.jump_to_tty(tty)
-        if ok and close_find:
-            self.call_from_thread(self._close_find)
-        self.call_from_thread(self.say, ("jumped to %s; %s" % (shown, note)) if ok else
-                              "%s; %s" % (unreachable(reason), note))
+        try:
+            sent, note, _ = review_send(self.snapshot, self.paths or data.default_paths(), sid, name)
+            self.jump_calls.append(tty)
+            ok, reason = iterm.jump_to_tty(tty)
+            if ok and close_find:
+                self.call_from_thread(self._close_find)
+            self.call_from_thread(self.say, ("jumped to %s; %s" % (shown, note)) if ok else
+                                  "%s; %s" % (unreachable(reason), note))
+        finally:
+            self.release_review()
 
     def _close_find(self):
         if isinstance(self.screen, FindScreen):
@@ -2000,7 +2056,9 @@ class FleetwatchApp(App):
         session ID), then jump to its tab."""
         lst = self.current
         node = lst.current()
-        if self.snapshot is None:
+        if self.review_busy:
+            self.say(self.REVIEW_BUSY)
+        elif self.snapshot is None:
             self.say("still loading")
         elif node is None or not node.tell:
             self.say("Ctrl-T works on a session, question or to-do row")
@@ -2030,6 +2088,8 @@ class FleetwatchApp(App):
     def _review(self, choice, node):
         """Jump to the tab of the session that was asked, else where Enter would go; say why in the footer
         when neither is in iTerm2, with nothing typed."""
+        if not self.claim_review():
+            return
         if choice["tty"] is not None:
             tty, reason, shown = choice["tty"], None, choice["name"]
         elif node.resume or node.session is None and node.helper is None:
@@ -2037,6 +2097,7 @@ class FleetwatchApp(App):
         else:
             tty, reason, shown = self.snapshot.target(node.session, node.helper, node.sid, node.helper_sid)
         if tty is None:
+            self.release_review()
             self.say(reason)
             return
         self.run_worker(lambda: self._do_review(choice["sid"], choice["name"], tty, shown), thread=True,
@@ -2437,18 +2498,22 @@ class FleetwatchApp(App):
         self.exit()
 
 
-def gather_jump(paths, window_s, horizon):
-    """What the live-session finder needs and nothing else: the registry's records, the groups and the
-    iTerm2 tab map. No indexes, watches, persona health, held map or prune plan, and nothing is written."""
+def gather_jump(paths, window_s, horizon, state_path=None):
+    """What the live-session finder needs and nothing else: the registry's records, the groups, the saved
+    holds (so its counts are the board's) and the iTerm2 tab map. No indexes, watches, persona health,
+    held map or prune plan, and nothing is written, the holds included."""
     warnings = []
     now = time.time()
     records = data.build_records(paths, now, warnings)
     sections, stale = data.classify(records, now, window_s, True)
     groups, cfg_warning = config.load_groups()
-    return Snapshot(sections, stale, now, warnings, horizon, iterm.jump_context(), groups, cfg_warning)
+    snap = Snapshot(sections, stale, now, warnings, horizon, iterm.jump_context(), groups, cfg_warning)
+    state, _ = config.load_state(state_path)
+    snap.derive(holds.Holds(state.get("holds")))
+    return snap
 
 
-class JumpApp(App):
+class JumpApp(ReviewGate, App):
     """`fleetwatch jump`: the live-session finder alone. Enter jumps to the session's iTerm2 tab and exits;
     Esc or Ctrl-C exits without jumping. The finder is on screen before the sessions load, so typing
     can begin at once.
@@ -2518,15 +2583,24 @@ class JumpApp(App):
     def _loaded(self, snap):
         self.snapshot, self.loaded, self.reading = snap, True, False
         if isinstance(self.screen, FindScreen):
-            self.screen.clear_note()
+            self.screen.fade_note()
             self.screen.set_entries(find_entries(snap))
 
-    def say(self, text):
+    def say(self, text, keep=False):
+        """`keep` makes the note a reason that outlives a reload; the next key press clears it."""
         if isinstance(self.screen, FindScreen):
-            self.screen.note(text)
+            self.screen.note(text, keep)
+
+    def refuse(self, text, review=False):
+        """Say why nothing happened, and end the review request in flight when `review` says one was."""
+        if review:
+            self.release_review()
+        self.say(text, True)
 
     def find_jump(self, name, sid=None, review=False):
         if self.snapshot is None:
+            if review:
+                self.release_review()
             self.say("still loading")
             return
         if self.snapshot.jump.get("iterm") is None:
@@ -2536,11 +2610,17 @@ class JumpApp(App):
         self._jump_to(name, sid, review)
 
     def find_review(self, name, sid=None):
-        """Ctrl-T: send the session the review message, then jump to it."""
-        self.find_jump(name, sid, True)
+        """Ctrl-T: send the session the review message, then jump to it. One request at a time: the flag is
+        taken before the tab lookup, which can be slow, and held until the jump is over."""
+        if self.claim_review():
+            self.find_jump(name, sid, True)
 
     def _look_up_tabs(self, name, sid, review):
-        ctx = iterm.jump_context()
+        try:
+            ctx = iterm.jump_context()
+        except Exception as exc:
+            self.deliver(self.refuse, unreachable(data.clean(exc)[:80] or type(exc).__name__), review)
+            return
         self.deliver(self._tabs_found, ctx, name, sid, review)
 
     def _tabs_found(self, ctx, name, sid, review):
@@ -2552,27 +2632,40 @@ class JumpApp(App):
     def _jump_to(self, name, sid, review=False):
         tty, reason, shown = self.snapshot.target(name, sid=sid)
         if tty is None:
-            self.say(reason)
+            self.refuse(reason, review)
             return
         self.background(lambda: self._do_jump(tty, (sid, name) if review else None))
 
     def _do_jump(self, tty, review=None):
         """Jump to the tab, after sending the review message first when `review` is (session ID, name).
-        The window leaves after a jump, except when the message was refused: it stays open to say why."""
-        sent, note = True, None
-        if review is not None:
-            sent, note = review_send(self.snapshot, self.paths, *review)
-        self.jump_calls.append(tty)
-        ok, reason = iterm.jump_to_tty(tty)
-        if not ok:
-            self.deliver(self.say, unreachable(reason) + ("; " + note if note else ""))
-        elif sent:
-            self.deliver(self.exit)
-        else:
-            self.deliver(self.say, "jumped; " + note)
+        The window leaves after a jump, except when the message was refused, which stays open to say why,
+        and when the setting was not used, which stays WARNING_HOLD_S so the warning can be read."""
+        sent, note, warning = True, None, None
+        try:
+            if review is not None:
+                sent, note, warning = review_send(self.snapshot, self.paths, *review)
+            self.jump_calls.append(tty)
+            ok, reason = iterm.jump_to_tty(tty)
+            if not ok:
+                self.deliver(self.say, unreachable(reason) + ("; " + note if note else ""), True)
+            elif not sent:
+                self.deliver(self.say, "jumped; " + note, True)
+            elif warning:
+                self.deliver(self.say, "jumped; " + note, True)
+                time.sleep(WARNING_HOLD_S)
+                self.deliver(self.exit)
+            else:
+                self.deliver(self.exit)
+        finally:
+            if review is not None:
+                self.release_review()
 
     async def action_quit_now(self):
         self.exit()
+
+
+# How long `fleetwatch jump` stays open after a successful Ctrl-T that had to use the default message.
+WARNING_HOLD_S = 2.0
 
 
 def request_exit(app):

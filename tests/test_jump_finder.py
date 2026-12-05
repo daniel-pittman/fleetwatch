@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import test_app  # noqa: E402  (sets FLEETWATCH_CONFIG_DIR before fleetwatch reads it)
 from test_app import TTY, World  # noqa: E402
-from fleetwatch import app as fapp, iterm, jump, overlay  # noqa: E402
+from fleetwatch import app as fapp, config, holds, iterm, jump, overlay  # noqa: E402
 from textual import events  # noqa: E402
 from textual.widgets import Input  # noqa: E402
 from waiting import settle  # noqa: E402
@@ -595,6 +595,31 @@ class RowCounts(unittest.TestCase):
                 self.assertEqual(red_words(row), ["1 overdue"])
         asyncio.run(go())
 
+    def gathered(self, state):
+        with mock.patch.object(fapp.iterm, "jump_context", return_value={"ttys": {}, "iterm": set(), "err": None}):
+            return fapp.gather_jump(self.w.paths, 24 * 3600, 21, state)
+
+    def counts_of(self, snap, name):
+        return " ".join(f.plain for f in next(e for e in fapp.find_entries(snap) if e["name"] == name)["counts"])
+
+    def test_the_counts_apply_the_saved_holds_as_the_boards_finder_does(self):
+        state = os.path.join(self.w.tmp.name, "state.json")
+        self.assertIn("1 overdue", self.counts_of(self.gathered(state), "Asker"))
+        keys = sorted(self.gathered(state).view["item_keys"])
+        self.assertTrue(keys)
+        far = time.time() + 30 * 86400
+        for how, apply in (("done", lambda h: h.done(keys)), ("snoozed", lambda h: h.snooze(keys, far))):
+            with self.subTest(how):
+                saved = holds.Holds()
+                apply(saved)
+                self.assertTrue(config.save_state(dict(config.default_state(), holds=saved.as_dict()), state))
+                snap = self.gathered(state)
+                self.assertNotIn("overdue", self.counts_of(snap, "Asker"))
+                self.assertIn("1 question", self.counts_of(snap, "Asker"))
+                board = self.gathered(os.path.join(self.w.tmp.name, "none.json"))
+                board.derive(holds.Holds(saved.as_dict()))                       # what the board's refresh does
+                self.assertEqual(fapp.find_entries(snap), fapp.find_entries(board))
+
     def test_a_session_with_nothing_waiting_shows_no_counts(self):
         async def go():
             app = fapp.JumpApp(self.w.snapshot)
@@ -670,5 +695,5 @@ class RowCounts(unittest.TestCase):
                 self.assertTrue(any("Jump to session" in r for r in rows), shown)
                 self.assertTrue(any("?1" in r and "⏰1" in r for r in rows), shown)
                 self.assertFalse(any("Persona" in r and "overdue" in r for r in rows), shown)
-                self.assertEqual(note.region.y, 14, shown)
+                self.assertEqual((note.region.y, note.region.height), (13, 2), shown)    # two rows, above the border
         asyncio.run(go())

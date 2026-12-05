@@ -4,6 +4,7 @@ import asyncio
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -12,6 +13,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import test_app  # noqa: E402,F401  (sets FLEETWATCH_CONFIG_DIR before fleetwatch reads it)
 from test_app import TTY, World, boot  # noqa: E402
 from fleetwatch import app as fapp, iterm, send  # noqa: E402
+from textual import events  # noqa: E402
 from waiting import settle  # noqa: E402
 
 REFUSAL = "Stuck Session is at a prompt; answer it in its tab"
@@ -149,6 +151,252 @@ class FinderKey(Review):
                 self.assertFalse(app._exit)
         asyncio.run(go())
         self.assertEqual(self.events, [])
+
+
+class Gate:
+    """A deliver() that holds each send until the test lets it finish."""
+
+    def __init__(self, test):
+        self.release, self.calls = threading.Event(), []
+        test.addCleanup(self.release.set)
+
+    def __call__(self, name, pid, sid, tty, text, paths):
+        self.calls.append(text)
+        self.release.wait(10)
+        return True, ""
+
+
+class InFlight(Review):
+    """A second Ctrl-T while one is being sent does nothing; a request that ends, however it ends, frees the key."""
+
+    def test_a_second_press_in_the_jump_window_delivers_nothing_more(self):
+        gate = Gate(self)
+
+        async def go():
+            app = self.jump_app()
+            async with app.run_test(size=(100, 30)) as pilot:
+                await self.pick(app, pilot)
+                await pilot.press("ctrl+t")
+                await settle(pilot, lambda: gate.calls, "the send to start")
+                await pilot.press("ctrl+t")
+                await settle(pilot, lambda: "already being sent" in self.note(app), "the note")
+                gate.release.set()
+                await settle(pilot, lambda: app._exit, "the exit")
+        with mock.patch.object(send, "deliver", gate):
+            asyncio.run(go())
+        self.assertEqual(gate.calls, [send.DEFAULT_REVIEW_MESSAGE])
+        self.assertEqual([e for e in self.events if e[0] == "jump"], [("jump", TTY)])
+
+    def test_a_second_press_during_the_tab_lookup_delivers_nothing_more(self):
+        gate, lookups = Gate(self), []
+        lookup_release = threading.Event()
+        self.addCleanup(lookup_release.set)
+        self.w.iterm = None             # the first read of the tabs failed, so Ctrl-T looks them up again
+
+        def slow_lookup():
+            lookups.append(1)
+            lookup_release.wait(10)
+            return {"ttys": dict(self.w.ttys), "iterm": {TTY}, "err": None}
+
+        async def go():
+            app = self.jump_app()
+            async with app.run_test(size=(100, 30)) as pilot:
+                await self.pick(app, pilot)
+                await pilot.press("ctrl+t")
+                await settle(pilot, lambda: lookups, "the lookup to start")
+                await pilot.press("ctrl+t")
+                await settle(pilot, lambda: "already being sent" in self.note(app), "the note")
+                lookup_release.set()
+                gate.release.set()
+                await settle(pilot, lambda: app._exit, "the exit")
+        with mock.patch.object(send, "deliver", gate), mock.patch.object(iterm, "jump_context", slow_lookup):
+            asyncio.run(go())
+        self.assertEqual(len(gate.calls), 1)
+        self.assertEqual(len(lookups), 1)
+
+    def test_a_refused_request_frees_the_key(self):
+        self.refusal = REFUSAL
+
+        async def go():
+            app = self.jump_app()
+            async with app.run_test(size=(100, 30)) as pilot:
+                await self.pick(app, pilot)
+                await pilot.press("ctrl+t")
+                await settle(pilot, lambda: REFUSAL in self.note(app) and not app.review_busy, "the reason")
+                await pilot.press("ctrl+t")
+                await settle(pilot, lambda: len([e for e in self.events if e[0] == "send"]) == 2, "the second send")
+        asyncio.run(go())
+
+    def test_a_request_that_fails_frees_the_key(self):
+        calls = []
+
+        def broken_then_fine(name, pid, sid, tty, text, paths):
+            calls.append(text)
+            if len(calls) == 1:
+                raise RuntimeError("boom")
+            return True, ""
+
+        async def go():
+            app = self.jump_app()
+            async with app.run_test(size=(100, 30)) as pilot:
+                await self.pick(app, pilot)
+                await pilot.press("ctrl+t")
+                await settle(pilot, lambda: calls and not app.review_busy, "the failed request to end")
+                await pilot.press("ctrl+t")
+                await settle(pilot, lambda: len(calls) == 2, "the second send")
+        with mock.patch.object(send, "deliver", broken_then_fine), \
+                mock.patch.object(threading, "excepthook", lambda args: None):
+            asyncio.run(go())
+
+    def board(self):
+        return fapp.FleetwatchApp(self.w.snapshot, interval=3600, paths=self.w.paths)
+
+    def test_a_second_press_in_the_boards_finder_delivers_nothing_more(self):
+        gate = Gate(self)
+
+        async def go():
+            app = self.board()
+            async with app.run_test(size=(120, 40)) as pilot:
+                await boot(app, pilot)
+                await pilot.press("ctrl+k")
+                await settle(pilot, lambda: isinstance(app.screen, fapp.FindScreen) and app.screen.shown, "the finder")
+                for ch in "robin":
+                    await pilot.press(ch)
+                await settle(pilot, lambda: [e["name"] for e in app.screen.shown] == ["Stuck Session"], "the filter")
+                await pilot.press("ctrl+t")
+                await settle(pilot, lambda: gate.calls, "the send to start")
+                await pilot.press("ctrl+t")
+                await settle(pilot, lambda: "already being sent" in (app.status_text or ""), "the footer")
+                gate.release.set()
+                await settle(pilot, lambda: not isinstance(app.screen, fapp.FindScreen) and not app.review_busy,
+                             "the finder to close")
+        with mock.patch.object(send, "deliver", gate):
+            asyncio.run(go())
+        self.assertEqual(len(gate.calls), 1)
+
+    def test_a_second_press_on_a_board_row_delivers_nothing_more(self):
+        gate = Gate(self)
+
+        async def go():
+            app = self.board()
+            async with app.run_test(size=(120, 40)) as pilot:
+                await boot(app, pilot)
+                await BoardKey.to_stuck_row(self, app, pilot)
+                await pilot.press("ctrl+t")
+                await settle(pilot, lambda: gate.calls, "the send to start")
+                await pilot.press("ctrl+t")
+                await settle(pilot, lambda: "already being sent" in (app.status_text or ""), "the footer")
+                gate.release.set()
+                await settle(pilot, lambda: not app.review_busy, "the request to end")
+        with mock.patch.object(send, "deliver", gate):
+            asyncio.run(go())
+        self.assertEqual(len(gate.calls), 1)
+
+
+class Note(Review):
+    """The jump window's note: a reason is read before it goes, and a warning is read before the window leaves."""
+
+    def loads(self):
+        count = []
+
+        def loader():
+            count.append(1)
+            return self.w.snapshot()
+        return count, loader
+
+    def test_a_refusal_survives_the_reload_a_focus_return_triggers_and_a_key_press_clears_it(self):
+        self.refusal = REFUSAL
+        count, loader = self.loads()
+
+        async def go():
+            app = fapp.JumpApp(loader, paths=self.w.paths)
+            async with app.run_test(size=(100, 30)) as pilot:
+                await self.pick(app, pilot)
+                await pilot.press("ctrl+t")
+                await settle(pilot, lambda: REFUSAL in self.note(app) and not app.review_busy, "the reason")
+                before = len(count)
+                app.post_message(events.AppFocus())
+                await settle(pilot, lambda: len(count) > before and not app.reading, "the reload")
+                await pilot.pause()
+                self.assertIn(REFUSAL, self.note(app))
+                await pilot.press("x")
+                await settle(pilot, lambda: self.note(app) == "", "the note to clear on a key press")
+        asyncio.run(go())
+
+    def test_a_refusal_goes_when_the_next_ctrl_t_is_pressed(self):
+        self.refusal = REFUSAL
+
+        async def go():
+            app = self.jump_app()
+            async with app.run_test(size=(100, 30)) as pilot:
+                await self.pick(app, pilot)
+                await pilot.press("ctrl+t")
+                await settle(pilot, lambda: REFUSAL in self.note(app) and not app.review_busy, "the reason")
+                self.refusal = "a different reason"
+                await pilot.press("ctrl+t")
+                await settle(pilot, lambda: "a different reason" in self.note(app), "the new reason")
+                self.assertNotIn(REFUSAL, self.note(app))
+        asyncio.run(go())
+
+    def test_a_passing_note_does_not_outlive_the_load(self):
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+
+        def loader():
+            gate.wait(10)
+            return self.w.snapshot()
+
+        async def go():
+            app = fapp.JumpApp(loader, paths=self.w.paths)
+            async with app.run_test(size=(100, 30)) as pilot:
+                await settle(pilot, lambda: isinstance(app.screen, fapp.FindScreen), "the finder")
+                app.say("still loading")
+                gate.set()
+                await settle(pilot, lambda: app.loaded and self.note(app) == "", "the load to clear the note")
+        asyncio.run(go())
+
+    def test_a_successful_ctrl_t_on_the_default_message_holds_the_warning_before_leaving(self):
+        self.settings("[jump]\nreview_message = 7\n")
+
+        async def go():
+            app = self.jump_app()
+            async with app.run_test(size=(100, 30)) as pilot:
+                await self.pick(app, pilot)
+                await pilot.press("ctrl+t")
+                await settle(pilot, lambda: "using the default" in self.note(app), "the warning")
+                self.assertFalse(app._exit, "the window left before the warning could be read")
+                self.assertTrue(app.review_busy)
+                await settle(pilot, lambda: app._exit, "the exit after the hold")
+        asyncio.run(go())
+        self.assertEqual(self.events, [("send", "s1", send.DEFAULT_REVIEW_MESSAGE), ("jump", TTY)])
+
+    def test_a_clean_success_leaves_at_once(self):
+        async def go():
+            app = self.jump_app()
+            async with app.run_test(size=(100, 30)) as pilot:
+                await self.pick(app, pilot)
+                await pilot.press("ctrl+t")
+                await settle(pilot, lambda: app._exit, "the exit", bound=1.5)
+        with mock.patch.object(fapp, "WARNING_HOLD_S", 30):
+            asyncio.run(go())
+
+    def test_a_long_reason_takes_two_rows_and_ends_in_an_ellipsis_when_it_needs_more(self):
+        async def go():
+            app = self.jump_app()
+            async with app.run_test(size=(80, 16)) as pilot:
+                await self.pick(app, pilot)
+                note = app.screen.query_one("#note")
+                self.assertEqual(note.region.height, 2)
+                middling = "m" * 60 + " " + "n" * 60
+                app.say(middling, True)
+                await pilot.pause()
+                self.assertEqual(self.note(app), middling)
+                app.say(" ".join(["word%03d" % i for i in range(60)]), True)
+                await pilot.pause()
+                shown = self.note(app)
+                self.assertTrue(shown.endswith("…"), shown)
+                self.assertLess(len(shown), 160)
+        asyncio.run(go())
 
 
 class BoardKey(Review):
