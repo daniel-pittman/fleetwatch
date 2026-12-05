@@ -39,6 +39,11 @@ fleetwatch has three layers. Each one reads less than the one above it needs to 
   count (the tabs, the header, Needs you) follows what is visible, and the held rows are kept
   aside for the `u` view. A snooze ends on its date; a done hold ends when the session reports the
   item changed or gone.
+- **The Settings tab** writes `settings.toml` only when you change an option there, and only the
+  options its registry lists (`fleetwatch/settings_edit.py`); paths, trust and protected groups and
+  other guard settings are never among them. It edits the one key on the file's text, so comments
+  and order stay, and writes only when the edited text parses to the same settings with that key
+  alone changed: a temporary file in the same folder, synced, then renamed over the old one.
 - **The index registry** (`<config>/indexes/registry.yaml`, plus one file per index in
   `registry.d/`) names every index, its trust group, its owner session and its transcript
   folders. `fleetwatch index add` creates an entry for the calling session.
