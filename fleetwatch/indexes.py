@@ -426,11 +426,14 @@ def slug(text):
 
 # ------------------------------------------------------------------ docs entries
 
-# A docs entry never points at identity, roster, grade or instructor-only folders. The word
+# A docs entry never points at identity, roster, grade, instructor-only, attendance or sign-in
+# folders, except a folder name the entry's owner approved in `allow_names`. The word
 # list and the match live in doc_corpus (NEVER_INDEX_WORDS, never_index_hit), which also
 # applies them to the docs folder and every file below it on each refresh; the scanner's
 # `private_paths` (rule packs) are applied as well. Both `index add --docs` and `index docs add`
 # call docs_path_problem.
+
+NEVER_INDEX_TEXT = "identity, roster, grade, instructor-only, attendance and sign-in folders"
 
 CLASS_RE = re.compile(r"\[(!?)(\]?[^\]]*)\]")
 CLASS_EXPANSION_CAP = 256
@@ -469,10 +472,11 @@ def _expand_classes(glob):
     return [o + glob[pos:] for o in out], None
 
 
-def docs_path_problem(path, include=()):
+def docs_path_problem(path, include=(), allow=()):
     """Why a docs entry may not select `path` (a folder) with these include globs, or None.
-    The folder is checked as given and as it resolves, and each glob joined to it. Refuses when
-    it cannot decide: a rule pack that fails to load is a refusal."""
+    The folder is checked as given and as it resolves, and each glob joined to it; folder names
+    in `allow` (an entry's approved allow_names) skip the word test, never a rule pack's
+    private_paths. Refuses when it cannot decide: a rule pack that fails to load is a refusal."""
     from .memory import doc_corpus
     given = os.path.abspath(os.path.expanduser(str(path)))
     checks = [(given, Path(given).parts, False),
@@ -489,10 +493,9 @@ def docs_path_problem(path, include=()):
     except Exception as e:
         return "refused: the privacy rules could not be loaded to check %s (%s)" % (tilde(given), e)
     for text, parts, is_file in checks:
-        hit = doc_corpus.never_index_hit(parts, rx, is_file=is_file)
+        hit = doc_corpus.never_index_hit(parts, rx, is_file=is_file, allow=allow)
         if hit:
-            return ("refused: %r names %r; identity, roster, grade and instructor-only folders "
-                    "are never indexed" % (text, hit))
+            return ("refused: %r names %r; %s are never indexed" % (text, hit, NEVER_INDEX_TEXT))
     return None
 
 
@@ -521,7 +524,8 @@ def include_warning(folder, include):
 
 
 def match_counts(spec):
-    """(documents the docs entry selects, supported files in its folder) for one docs spec."""
+    """(documents the docs entry selects, supported files in its folder, files its exclude
+    globs leave out) for one docs spec."""
     from .memory import doc_corpus
     base = Path(os.path.expanduser(spec["path"]))
     exts = doc_corpus.supported_exts(doc_corpus.DEFAULT_OPTS)
@@ -535,5 +539,6 @@ def match_counts(spec):
         rx = RuleSet(refresh().SETTINGS.rule_packs).private_path_re
     except Exception:
         rx = None
-    matched = sum(1 for _ in doc_corpus.discover(spec, private_path_re=rx))
-    return matched, total
+    excluded = []
+    matched = sum(1 for _ in doc_corpus.discover(spec, private_path_re=rx, excluded=excluded))
+    return matched, total, len(excluded)

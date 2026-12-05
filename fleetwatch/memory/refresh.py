@@ -114,14 +114,15 @@ def load_settings():
 load_settings()
 
 
-def protection_problems(group, scanner, settings=None, doc_options=None):
+def protection_problems(group, scanner, settings=None, doc_options=None, docs=None):
     """Why an index in `group` may not refresh with this scanner, as a list of messages
     (empty when it may). A protected group (settings.toml [groups] protected) needs every
     redaction on: no keep_patterns, person names and anonymous-id pairing on, rule packs that
     supply both institution id patterns and anonymous-id rules (so a pack that went missing
     can never leave its ids in the corpus), and, when the entry's `doc_options` sets its own
     column_denylist, every column the composed list drops. Its `doc_options` may not set a
-    column_keep: a keep word re-admits every denied header that also holds it."""
+    column_keep: a keep word re-admits every denied header that also holds it. Its `docs`
+    entries may not carry allow_names: a protected index never waives the never-index words."""
     settings = settings or SETTINGS
     if not fleetwatch_settings.is_protected(group, settings.protected_groups):
         return []
@@ -145,12 +146,15 @@ def protection_problems(group, scanner, settings=None, doc_options=None):
     if doc_corpus.column_words((doc_options or {}).get("column_keep")):
         out.append("doc_options.column_keep is not allowed for a %s index; it re-admits denied "
                    "columns" % group)
+    if any(isinstance(d, dict) and d.get("allow_names") for d in docs or []):
+        out.append("docs allow_names is not allowed for a %s index; it waives the never-index "
+                   "words" % group)
     return out
 
 
-def check_protected(name, group, scanner, settings=None, doc_options=None):
+def check_protected(name, group, scanner, settings=None, doc_options=None, docs=None):
     """Raise ValueError naming every protection_problems() entry for index `name`."""
-    problems = protection_problems(group, scanner, settings, doc_options)
+    problems = protection_problems(group, scanner, settings, doc_options, docs)
     if problems:
         raise ValueError("%s: %s" % (name, "; ".join(problems)))
 
@@ -488,7 +492,8 @@ class Index:
                                CONFIG_ROOT / entry["privacy"]["denylist"]
                                if entry["privacy"].get("denylist") else None,
                                RuleSet(SETTINGS.rule_packs))
-        check_protected(name, entry.get("group"), self.scanner, doc_options=entry.get("doc_options"))
+        check_protected(name, entry.get("group"), self.scanner, doc_options=entry.get("doc_options"),
+                        docs=entry.get("docs"))
         self.tc = session_tagger.TagConfig(yaml.safe_load((CONFIG_ROOT / entry["tags"]).read_text()),
                                            SETTINGS.default_guidance,
                                            source_name(entry.get("transcripts") or {}))

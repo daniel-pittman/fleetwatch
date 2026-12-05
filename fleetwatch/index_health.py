@@ -221,13 +221,15 @@ def _protection(mod, name, entry, cache):
     allow = root / str(priv.get("allowlist", ""))
     deny = root / str(priv["denylist"]) if priv.get("denylist") else None
     key = (group, _mtime(allow), _mtime(deny) if deny else None, _registry_stamp(mod),
-           json.dumps(entry.get("doc_options"), sort_keys=True, default=str))
+           json.dumps(entry.get("doc_options"), sort_keys=True, default=str),
+           json.dumps(entry.get("docs"), sort_keys=True, default=str))
     hit = cache.protection.get(name)
     if hit and hit[0] == key:
         return hit[1]
     try:
         scanner = mod.Scanner(allow, deny, mod.RuleSet(mod.SETTINGS.rule_packs))
-        problems = mod.protection_problems(group, scanner, doc_options=entry.get("doc_options"))
+        problems = mod.protection_problems(group, scanner, doc_options=entry.get("doc_options"),
+                                           docs=entry.get("docs"))
         verdict = ("refused", REFUSED_SETTINGS) if problems else ("ok", "")
     except Exception:
         verdict = ("refused", REFUSED_SCANNER)

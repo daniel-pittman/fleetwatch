@@ -158,6 +158,133 @@ class DocsEntries(unittest.TestCase):
         self.run_all(build=DocsEntries.interrupted)     # the SystemExit ends the run
         self.assertFalse(db.exists())
 
+    # -- #89: exclude globs
+    def test_exclude_globs_leave_files_out_and_are_counted(self):
+        self.join()
+        out = self.add_docs("--include", "**/*.md", "--exclude", "sub")
+        self.assertEqual(self.entry()["docs"][0]["exclude"], ["sub"])
+        self.assertIn("docs notes: 1 of 2 files match (1 excluded)", out)
+        info = self.run_all()
+        self.assertEqual(info["docs_changed"], 1)
+        self.assertFalse(self.search("seed"))
+        self.assertTrue(self.search("lanterns"))
+
+    def test_an_exclude_added_to_a_listed_folder_removes_its_files_with_the_reason(self):
+        self.join()
+        self.add_docs("--include", "**/*.md")
+        self.assertEqual(self.run_all()["docs_changed"], 2)
+        out = self.add_docs("--exclude", "**/deep*")
+        self.assertIn("widened docs entry notes", out)
+        self.assertEqual(self.entry()["docs"][0]["include"], ["**/*.md"])
+        self.assertEqual(self.entry()["docs"][0]["exclude"], ["**/deep*"])
+        info = self.run_all()
+        self.assertEqual(info["doc_removed_reasons"], {doc_corpus.REMOVED_EXCLUDED: 1})
+
+    def test_exclude_globs_match_a_folder_anywhere_and_never_widen_a_selection(self):
+        rx = [doc_corpus.glob_regex(g) for g in ("**/attendance", "drafts", "*.tmp.md")]
+        for rel, want in (("attendance/a.md", True), ("x/attendance/a.md", True),
+                          ("drafts/a.md", True), ("x/drafts/a.md", False), ("a.tmp.md", True),
+                          ("x/a.tmp.md", False), ("notes/a.md", False)):
+            self.assertEqual(doc_corpus.excluded_by(rel, rx), want, rel)
+
+    def test_a_bad_exclude_glob_is_refused(self):
+        self.join()
+        self.as_owner_session()
+        for g in ("", "/abs/*.md", "**x/*.md"):
+            code, out, err = self.run_cli("docs", "add", NAME, "--docs", str(self.notes), "--exclude", g)
+            self.assertEqual(code, 2, g)
+            self.assertIn("--exclude glob", err)
+
+    # -- #89: attendance and sign-in records are never indexed
+    def test_attendance_and_sign_in_names_are_never_index_words(self):
+        for name in ("attendance", "Attendance-2026", "meeting-attendance", "sign-in-sheets",
+                     "SignInSheets", "signin", "signins-oct"):
+            self.assertIsNotNone(doc_corpus.folder_word(name), name)
+        for name in ("signing-notes", "sign-instructions", "design", "attend-notes"):
+            self.assertIsNone(doc_corpus.folder_word(name), name)
+        for name in ("attendance-oct.md", "Sign-In.md", "signin-sheet.csv"):
+            self.assertIsNotNone(doc_corpus.file_word(name), name)
+        for name in ("signing-off.md", "notes-on-attendance.md"):
+            self.assertIsNone(doc_corpus.file_word(name), name)
+
+    def test_an_attendance_file_in_a_notes_folder_is_skipped_by_a_recursive_glob(self):
+        (self.notes / "attendance-2026-10-01.md").write_text("# Who came\n\nThe zebrafinch crew.\n")
+        (self.notes / "sign-in").mkdir()
+        (self.notes / "sign-in" / "oct.md").write_text("# Oct\n\nThe zebrafinch list.\n")
+        self.join()
+        self.add_docs("--include", "**/*.md")
+        info = self.run_all()
+        self.assertEqual((info["docs_changed"], info["doc_never_index"]), (2, 2))
+        self.assertFalse(self.search("zebrafinch"))
+
+    # -- #89: owner-approved allow_names
+    def course_folder(self):
+        folder = self.cfg.parent / "instructor-notes"
+        (folder / "grades").mkdir(parents=True)
+        (folder / "slides.md").write_text("# Slides\n\nEvery slide carries alt text for the kestrel chart.\n")
+        (folder / "grades" / "marks.md").write_text("# Marks\n\nThe kestrel marks.\n")
+        return folder
+
+    def test_an_allowed_folder_name_is_indexed_and_records_who_approved_it(self):
+        folder = self.course_folder()
+        self.join()
+        self.as_owner_session()
+        code, out, err = self.run_cli("docs", "add", NAME, "--docs", str(folder), "--label", "course")
+        self.assertEqual(code, 3)
+        self.assertIn("never indexed", err)
+        self.add_docs("--allow-name", "instructor-notes", folder=folder, label="course")
+        item = self.entry()["docs"][0]["allow_names"][0]
+        self.assertEqual(item["name"], "instructor-notes")
+        self.assertEqual(item["approved_by"], "session Fleet Dev (%s)" % base.SID)
+        self.assertRegex(item["approved"], r"^\d{4}-\d{2}-\d{2}$")
+        info = self.run_all()
+        self.assertEqual((info["docs_changed"], info["doc_never_index"]), (1, 1))
+        hits = self.search("kestrel")
+        self.assertTrue(hits)
+        self.assertTrue(all("marks" not in r["path"] for r in hits))
+
+    def test_an_allow_name_without_an_approval_waives_nothing(self):
+        folder = self.course_folder()
+        spec = {"path": str(folder), "include": ["**/*.md"], "label": "course",
+                "allow_names": [{"name": "instructor-notes"}, "instructor-notes"]}
+        self.assertEqual(list(doc_corpus.discover(spec)), [])
+        spec["allow_names"] = [{"name": "instructor-notes", "approved_by": "the owner at a terminal"}]
+        self.assertEqual([rel.name for _p, _l, rel in doc_corpus.discover(spec)], ["slides.md"])
+
+    def test_an_allow_name_is_refused_for_a_protected_index(self):
+        folder = self.course_folder()
+        self.join(group="ferpa")
+        self.as_owner_session()
+        code, out, err = self.run_cli("docs", "add", NAME, "--docs", str(folder), "--label", "course",
+                                      "--allow-name", "instructor-notes")
+        self.assertEqual(code, 2)
+        self.assertIn("never waives", err)
+        e = self.entry()
+        e["docs"] = [{"path": str(folder), "label": "course", "allow_names": [
+            {"name": "instructor-notes", "approved_by": "the owner at a terminal"}]}]
+        self.entry_file().write_text(yaml.safe_dump({"indexes": {NAME: e}}))
+        reg = indexes.load_registry()
+        with self.assertRaises(ValueError) as cm:
+            refresh.Index(NAME, reg["indexes"][NAME], reg["defaults"])
+        self.assertIn("allow_names is not allowed", str(cm.exception))
+
+    def test_an_allow_name_with_no_never_index_word_is_refused(self):
+        self.join()
+        self.as_owner_session()
+        code, out, err = self.run_cli("docs", "add", NAME, "--docs", str(self.notes),
+                                      "--allow-name", "notes")
+        self.assertEqual(code, 2)
+        self.assertIn("holds no never-index word", err)
+
+    def test_a_docs_change_keeps_the_previous_entry_as_a_backup_the_registry_never_reads(self):
+        self.join()
+        before = self.entry_file().read_text()
+        out = self.add_docs("--include", "**/*.md")
+        bak = self.entry_file().with_name(self.entry_file().name + ".bak")
+        self.assertEqual(bak.read_text(), before)
+        self.assertIn("backup of the previous entry: %s" % bak, out)
+        self.assertEqual(len(indexes.load_registry()["indexes"][NAME]["docs"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

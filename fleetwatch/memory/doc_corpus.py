@@ -63,18 +63,22 @@ CELL_MAX = 300
 SKIP_DIRS = {"node_modules", ".git", "__pycache__", ".venv", "venv"}
 
 # A docs entry never indexes a file below a folder whose name holds one of these words:
-# identity, roster, grade and instructor-only folders hold student records. A folder name is
-# split into words at punctuation, camelCase and letter/digit boundaries, and a word matches
-# when it starts with one of these ("FinalGrades2026", "gradesheets"; not "upgrade" or
-# "graduate"). A file name is split the same way and is never-index only when its first word
-# starts with a record-shaped stem (FILE_WORDS: "roster.md", "Gradebook2026.md"), since notes
-# are often named for such a topic ("grading-rubric.md", "feedback-on-grades.md"); the
+# identity, roster, grade, instructor-only and attendance or sign-in folders hold student or
+# personal records. A folder name is split into words at punctuation, camelCase and
+# letter/digit boundaries, and a word matches when it starts with one of these
+# ("FinalGrades2026", "gradesheets"; not "upgrade" or "graduate"). "signin" also matches the two
+# words "sign in" ("sign-in-sheets", "SignIn"), and never a word that starts "signing". A file
+# name is split the same way and is never-index only when its first word starts with a
+# record-shaped stem (FILE_WORDS: "roster.md", "Gradebook2026.md", "attendance-oct.md"), since
+# notes are often named for such a topic ("grading-rubric.md", "feedback-on-grades.md"); the
 # scanner's rule-pack `private_paths` apply to file and folder names alike.
 # `discover` enforces both on every refresh, for the docs folder itself and every path below
 # it, so a glob such as **/*.md cannot reach such a folder, and indexes built before the rule
-# lose those files on their next refresh.
-NEVER_INDEX_WORDS = ("roster", "grade", "grading", "identity", "identities", "instructor")
-FILE_WORDS = ("roster", "grade", "identity", "instructor")
+# lose those files on their next refresh. A docs entry's owner-approved `allow_names` waive the
+# folder-word test for those exact folder names only (allowed_names).
+NEVER_INDEX_WORDS = ("roster", "grade", "grading", "identity", "identities", "instructor",
+                     "attendance", "signin")
+FILE_WORDS = ("roster", "grade", "identity", "instructor", "attendance", "signin")
 
 NAME_WORD_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|[0-9]+")
 
@@ -86,19 +90,39 @@ def name_words(name):
             for w in NAME_WORD_RE.findall(piece)]
 
 
+def word_hit(words, i, stems):
+    """The stem in `stems` that word `i` of `words` starts, or None. "signin" also matches the
+    words "sign" "in" (or "ins"), and never a word that starts "signing"."""
+    w = words[i]
+    if "signin" in stems and w == "sign" and words[i + 1:i + 2] in (["in"], ["ins"]):
+        return "signin"
+    return next((bad for bad in stems
+                 if w.startswith(bad) and not (bad == "signin" and w.startswith("signing"))), None)
+
+
 def folder_word(name):
     """The never-index word a folder name starts one of its words with, or None."""
-    for word in name_words(name):
-        for bad in NEVER_INDEX_WORDS:
-            if word.startswith(bad):
-                return bad
-    return None
+    words = name_words(name)
+    return next((hit for hit in (word_hit(words, i, NEVER_INDEX_WORDS) for i in range(len(words)))
+                 if hit), None)
 
 
 def file_word(name):
     """The record-shaped stem a file name's first word starts with, or None."""
     words = name_words(name)
-    return next((bad for bad in FILE_WORDS if words and words[0].startswith(bad)), None)
+    return word_hit(words, 0, FILE_WORDS) if words else None
+
+
+def allowed_names(spec):
+    """The folder names a docs entry's `allow_names` waive the never-index word test for: each
+    item's `name`, when the item also records who approved it (`approved_by`). A bare name, or
+    one with no approval recorded, waives nothing."""
+    out = set()
+    for item in (spec or {}).get("allow_names") or []:
+        if (isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"].strip()
+                and isinstance(item.get("approved_by"), str) and item["approved_by"].strip()):
+            out.add(item["name"])
+    return frozenset(out)
 
 
 def rule_hit(text, private_path_re):
@@ -112,16 +136,17 @@ def rule_hit(text, private_path_re):
     return m.group(0) or "a private_paths rule"
 
 
-def never_index_hit(parts, private_path_re=None, is_file=True):
+def never_index_hit(parts, private_path_re=None, is_file=True, allow=()):
     """Why the path made of `parts` is never-index, or None. The words apply to its folder
-    parts (every part when `is_file` is false), and FILE_WORDS to the first word of a file's
-    name. A private_paths rule is tried against each
+    parts (every part when `is_file` is false) other than those named exactly in `allow`, and
+    FILE_WORDS to the first word of a file's name. A private_paths rule is tried against each
     part, each folder part followed by `/`, and the parts joined by `/` with and without a
-    leading `/` (a folder ends in `/`), so a rule such as `exports/restricted/` matches."""
+    leading `/` (a folder ends in `/`), so a rule such as `exports/restricted/` matches; `allow`
+    never waives a rule."""
     parts = [str(x) for x in parts if str(x) not in ("", os.sep)]
     folders = parts if not is_file else parts[:-1]
     for f in folders:
-        hit = folder_word(f)
+        hit = None if f in allow else folder_word(f)
         if hit:
             return hit
     if is_file and parts:
@@ -807,9 +832,63 @@ def spec_label(spec):
                        or Path(os.path.expanduser(spec["path"])).name)
 
 
+def glob_part_regex(part):
+    """The regex text of one path part of a glob: `*` and `?` stay inside the part, a character
+    class keeps its meaning (`[!x]` negates, and never matches `/`), and a `[` with no closing
+    `]` is literal, as in fnmatch."""
+    out, i = [], 0
+    while i < len(part):
+        c = part[i]
+        j = -1
+        if c == "[":
+            j = i + 1 + (part[i + 1:i + 2] == "!")
+            j = part.find("]", j + (part[j:j + 1] == "]"))
+        if c == "*":
+            out.append("[^/]*")
+        elif c == "?":
+            out.append("[^/]")
+        elif j > 0:
+            body = part[i + 1:j]
+            neg = body.startswith("!")
+            body = (body[1:] if neg else body).replace("\\", "\\\\")
+            if body.startswith("^"):
+                body = "\\" + body
+            out.append("[^/%s]" % body if neg else "[%s]" % body)
+            i = j
+        else:
+            out.append(re.escape(c))
+        i += 1
+    return "".join(out)
+
+
+def glob_regex(glob):
+    """A docs glob as a regex over a path relative to the docs folder, written with `/`: `*`,
+    `?` and character classes stay inside one path part, and a `**` part matches any number of
+    parts, none included. Matched without case, so an exclude glob never misses a file a
+    case-insensitive file system lists under another spelling."""
+    parts = [x for x in str(glob).split("/") if x]
+    rx = ""
+    for n, part in enumerate(parts):
+        last = n == len(parts) - 1
+        if part == "**":
+            rx += ".*" if last else "(?:[^/]+/)*"
+        else:
+            rx += glob_part_regex(part) + ("" if last else "/")
+    return re.compile(rx + r"\Z", re.I)
+
+
+def excluded_by(rel, exclude_res):
+    """Whether a path relative to the docs folder, or one of the folders it sits in, matches an
+    exclude glob, so `drafts` and `**/attendance` leave out a whole folder."""
+    parts = Path(rel).parts
+    texts = ["/".join(parts[:n]) for n in range(1, len(parts) + 1)]
+    return any(rx.match(t) for rx in exclude_res for t in texts)
+
+
 # Why convert_docs removed a document from the corpus. Every removal is counted under one of
 # these in the result's `removed_reasons`, so a run never drops a document without saying why.
 REMOVED_NEVER = "the never-index rule"
+REMOVED_EXCLUDED = "excluded by its docs entry's exclude globs"
 REMOVED_ENTRY = "its docs entry is no longer in the registry"
 REMOVED_MISSING = "its docs folder is missing"
 REMOVED_GONE = "deleted, or no longer selected by its docs entry's include globs"
@@ -818,17 +897,21 @@ REMOVED_RENAMED = "converted again under a new name"
 REMOVED_ORPHAN = "a corpus file no source accounts for"
 
 
-def discover(spec, opts=None, skipped=None, private_path_re=None, never=None):
+def discover(spec, opts=None, skipped=None, private_path_re=None, never=None, excluded=None):
     """Yield (source Path, label, relative Path) for every file the spec selects. A selected
     file that is not converted is appended to `skipped` as ((source, label, relative), reason);
     convert_docs reports it under its scrubbed name. A file whose full path, as listed or as
     a link resolves, is never-index (never_index_hit: the words on its folders, which include
-    the docs folder and the folders above it, and `private_path_re`) is not yielded; each one
-    is appended to `never` (a list) when given, so the caller can report the count."""
+    the docs folder and the folders above it, less the entry's allowed_names, and
+    `private_path_re`) is not yielded; each one is appended to `never` (a list) when given, so
+    the caller can report the count. A file the entry's `exclude` globs match (excluded_by),
+    after its `include` globs selected it, is appended to `excluded` instead."""
     opts = dict(DEFAULT_OPTS, **(opts or {}))
     exts = supported_exts(opts)
     base = Path(os.path.expanduser(spec["path"]))
     label = spec_label(spec)
+    allow = allowed_names(spec)
+    exclude_res = [glob_regex(g) for g in spec.get("exclude") or []]
     seen = set()
     if not base.exists():
         return
@@ -850,10 +933,14 @@ def discover(spec, opts=None, skipped=None, private_path_re=None, never=None):
                 continue
             # The check covers the path as listed and the path the link resolves to, each
             # from the file system root, so the docs folder itself and a root link are checked.
-            if (never_index_hit(base.absolute().parts + rel.parts, private_path_re)
-                    or never_index_hit(real.parts, private_path_re)):
+            if (never_index_hit(base.absolute().parts + rel.parts, private_path_re, allow=allow)
+                    or never_index_hit(real.parts, private_path_re, allow=allow)):
                 if never is not None:
                     never.append(p)
+                continue
+            if exclude_res and excluded_by(rel, exclude_res):
+                if excluded is not None:
+                    excluded.append(p)
                 continue
             ext = p.suffix.lower()
             if ext not in exts:
@@ -867,7 +954,7 @@ def discover(spec, opts=None, skipped=None, private_path_re=None, never=None):
             yield p, label, rel
 
 
-def removal_reasons(specs, scanner, never):
+def removal_reasons(specs, scanner, never, excluded=()):
     """A function (manifest key, corpus path or None) -> the REMOVED_* reason for a stored
     document no docs entry selected this run. The corpus path's first folder is its entry's
     label as scrub_names spells it, compared without case as the corpus folders are."""
@@ -878,10 +965,13 @@ def removal_reasons(specs, scanner, never):
     live = {spelled[lb][0].casefold() for lb in labels}
     missing = {spelled[lb][0].casefold() for lb, present in labels.items() if not present}
     never_keys = {manifest_key(p) for p in never}
+    excluded_keys = {manifest_key(p) for p in excluded}
 
     def why(key, out):
         if key in never_keys:
             return REMOVED_NEVER
+        if key in excluded_keys:
+            return REMOVED_EXCLUDED
         label = Path(out).parts[0].casefold() if out else None
         if label is not None and label not in live:
             return REMOVED_ENTRY
@@ -933,9 +1023,9 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
     found_skipped = []
     files = {}
     private_re = getattr(getattr(scanner, "rules", None), "private_path_re", None)
-    never = []
+    never, excluded = [], []
     for spec in specs:
-        for p, label, rel in discover(spec, ctx.opts, found_skipped, private_re, never):
+        for p, label, rel in discover(spec, ctx.opts, found_skipped, private_re, never, excluded):
             files[manifest_key(p)] = (p, label, rel)
     named = corpus_names(scanner, dict(files, **{manifest_key(f[0]): f for f, _w in found_skipped}))
     skipped = [(named[manifest_key(f[0])]["name"], why) for f, why in found_skipped]
@@ -1071,7 +1161,7 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
                 res["categories"][c] = res["categories"].get(c, 0) + n
     if only is None:
         wanted = {e["out"] for k, e in new_entries.items() if k in files and e.get("out")}
-        why_removed = removal_reasons(specs, scanner, never)
+        why_removed = removal_reasons(specs, scanner, never, excluded)
         gone = {e["out"]: why_removed(k, e["out"]) for k, e in stored.items()
                 if k not in files and e.get("out")}
         for k, e in list(new_entries.items()):
