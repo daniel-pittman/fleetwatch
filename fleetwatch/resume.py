@@ -777,11 +777,12 @@ def _retry_wait(entry):
 def prepare_waiting(entry, paths, here, out):
     """prepare(), and with `here` wait out a `recent` refusal and prepare again.
 
-    Only `--here` waits: that is the path a terminal's restored window takes, where the session quit
-    moments ago and its transcript settles on its own. Without it a person is at the keyboard and is
-    told at once. The gate runs in full on every try so the live-session check is read fresh. A
-    transcript still being written after the bound means something really is writing it, so the
-    refusal stands.
+    Every resume in this terminal waits: `--here`, which is what a restored window runs, where the session
+    quit moments ago and its transcript settles on its own, and Enter on the board's Resume tab, which
+    resumes in place through the same call, so a transcript written between the board's check and the
+    launch is waited out too. A resume that opens a new window does not wait; its person is told at once.
+    The gate runs in full on every try so the live-session check is read fresh. A transcript still being
+    written after the bound means something really is writing it, so the refusal stands.
     """
     waited = 0
     for attempt in range(MAX_RETRIES + 1):
