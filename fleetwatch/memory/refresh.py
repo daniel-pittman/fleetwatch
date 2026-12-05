@@ -36,6 +36,7 @@ import argparse
 import contextlib
 import fcntl
 import glob as globmod
+import hashlib
 import io
 import json
 import os
@@ -233,7 +234,7 @@ def load_routed_runs(runs, provider, src_cls, provider_state, scanner, opts, rul
                          % (", ".join(session_parse.ON_MISSING), on_missing))
     sess = provider_state / "sessions"
     if not runs and not sess.is_dir():
-        return [], dict(sessions=0, new=0, files_reparsed=0, removed=0, held=0)
+        return [], dict(sessions=0, new=0, files_reparsed=0, removed=0, held=0, dropped_new=0)
     sess.mkdir(parents=True, exist_ok=True)
     source = src_cls()
     sig = "%s|%s" % (scanner.version, session_parse.opts_sig(opts))
@@ -244,6 +245,7 @@ def load_routed_runs(runs, provider, src_cls, provider_state, scanner, opts, rul
     unreadable_sids = set(unreadable_sids or ())
 
     held, removed = [], set()
+    tally = {}
     for p in sorted(sess.glob("*.jsonl")) + sorted(sess.glob("*.cursor.json")):
         sid = p.name.split(".")[0]
         if sid in keep_sids:
@@ -251,7 +253,7 @@ def load_routed_runs(runs, provider, src_cls, provider_state, scanner, opts, rul
         moved_elsewhere = sid in present_sids and sid not in unreadable_sids
         if sid in unreadable_sids or (not moved_elsewhere and on_missing == "hold"):
             if p.name == sid + ".jsonl" and triage is None:
-                recs = session_parse.hold_records(sess, sid, scanner, sig, full, opts)
+                recs = session_parse.hold_records(sess, sid, scanner, sig, full, opts, tally)
                 if recs:
                     held.append((recs[0]["ts"], sid, recs))
             continue
@@ -284,6 +286,8 @@ def load_routed_runs(runs, provider, src_cls, provider_state, scanner, opts, rul
         if recs:
             n_files += 1
             scanner.scan_records(recs, triage)
+            tally["dropped_new"] = tally.get("dropped_new", 0) + sum(
+                1 for r in recs if r.get("dropped"))
         n_new += len(recs)
         merged = old + recs
         if triage is None and (recs or (getattr(source, "keep_empty", False)
@@ -304,7 +308,8 @@ def load_routed_runs(runs, provider, src_cls, provider_state, scanner, opts, rul
             part[-1]["open"] = True
         allrecs += part
     return allrecs, dict(sessions=len(keep), new=n_new, files_reparsed=n_files,
-                         removed=len(removed), held=len(held), **source.stats())
+                         removed=len(removed), held=len(held),
+                         dropped_new=tally.get("dropped_new", 0), **source.stats())
 
 
 def project_dirs(t):
@@ -533,7 +538,7 @@ class Index:
                 on_missing=t.get("on_missing", "hold"), source=transcript_source(t), **kw)
         else:
             records, skipped = [], {}
-            st = dict(sessions=0, new=0, files_reparsed=0, removed=0, held=0)
+            st = dict(sessions=0, new=0, files_reparsed=0, removed=0, held=0, dropped_new=0)
         if self.entry.get("kind") != "plain" and (not t or source_name(t) == "claude"):
             if plan is None and (REGISTRY.exists() or REGISTRY_DIR.is_dir()):
                 reg = load_registry()
@@ -577,6 +582,31 @@ class Index:
                 st.setdefault("agent_runs", {routing.REASON_LAUNCH: 0, routing.REASON_FOLDER: 0,
                                              routing.REASON_CATCH_ALL: 0})
         return records, skipped, st
+
+    def rules_fingerprint(self):
+        """A digest of every privacy rule the corpus is built under: the scanner version (rules,
+        rule packs, allowlist, denylist), the parse options (withhold patterns) and the document
+        options (column denylist). The build records it beside the database, so a later run can
+        tell whether the database was built under the rules this run applies."""
+        t = self.entry.get("transcripts")
+        parse = session_parse.opts_sig(session_parse.parse_opts(t)) if t else ""
+        docs = json.dumps(self.doc_options(), sort_keys=True, default=str)
+        return hashlib.sha1(("%s|%s|%s" % (self.scanner.version, parse, docs)).encode()
+                            ).hexdigest()[:16]
+
+    def build_rules_file(self):
+        return self.state / "build-rules.json"
+
+    def built_under_other_rules(self):
+        """True when the database exists and was not recorded as built under this run's privacy
+        rules (an unrecorded one is treated as built under others)."""
+        if not self.index_file.exists():
+            return False
+        try:
+            return json.loads(self.build_rules_file().read_text()).get("fingerprint") \
+                != self.rules_fingerprint()
+        except (OSError, ValueError, AttributeError):
+            return True
 
     def build_marker(self):
         """Present from just before an engine build until it succeeds: a failed build leaves
@@ -753,19 +783,25 @@ class Index:
         beat()
         has_corpus = n_live > 0 or bool(docs["changed"]) or docs["unchanged"] > 0
         if has_corpus:
+            rules_changed = self.built_under_other_rules()
             try:
                 built, build_s, idx_line, retried = self.build_if(
                     changed or opts.build or not self.index_file.exists())
+                if built:
+                    self.build_rules_file().write_text(json.dumps(
+                        {"fingerprint": self.rules_fingerprint()}))
             except BaseException:
                 # The old index still holds what this run removed or scrubbed: a session that
                 # left, withheld or rescrubbed records, dropped exchanges, a never-index or
                 # deleted document. A failed or interrupted rebuild, such as one whose remaining
                 # corpus yields no chunks, must not leave that searchable, so after a removal the
                 # old index goes and the next refresh rebuilds it (the build-pending marker
-                # stays). A run that only added or updated text keeps the old index: it is older
-                # than the corpus, never wider, and the next refresh rebuilds it.
+                # stays). The same goes when the privacy rules changed since the database was
+                # built: it holds text the new rules redact. A run that only added or updated
+                # text under the same rules keeps the old index: it is older than the corpus,
+                # never wider, and the next refresh rebuilds it.
                 if (st.get("removed") or withheld or rescrubbed or stale or docs["removed"]
-                        or any(r.get("dropped") for r in records) or docs.get("dropped")):
+                        or rules_changed or st.get("dropped_new") or docs.get("dropped")):
                     self.index_file.unlink(missing_ok=True)
                 raise
         else:
