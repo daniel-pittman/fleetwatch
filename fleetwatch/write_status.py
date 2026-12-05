@@ -422,6 +422,21 @@ def _named_items(before, selectors, flag):
     return named
 
 
+def _named_drops(before, selectors, upcoming_count, pairs):
+    """The stored indexes `--drop` names. A text that matches one upcoming item and legacy
+    reminders of the same text names those this write actually removes, so the suggested
+    `--drop TEXT` works whichever of them the write leaves out."""
+    named = set()
+    for selector in selectors:
+        matches = _selector_matches(before, selector)
+        upcoming = [i for i in matches if i < upcoming_count]
+        if len(matches) > 1 and len(upcoming) <= 1 and len(upcoming) < len(matches):
+            named.update(i for i in matches if i not in pairs)
+        else:
+            named |= _named_items(before, [selector], "drop")
+    return named
+
+
 def _effective_due(value):
     if value is None:
         return None
@@ -513,7 +528,8 @@ def _check_due_dates(before, after, pairs, submitted_count):
 def _reminder_items(entries):
     if not isinstance(entries, list):
         return []
-    return [{"what": _text(x, "remind entry"), "kind": "todo"} for x in entries if isinstance(x, str)]
+    items = [{"what": _text(x, "remind entry"), "kind": "todo"} for x in entries if isinstance(x, str)]
+    return [x for x in items if x["what"].strip()]     # a blank entry holds nothing to protect
 
 
 def _check_reminders(submitted, prior):
@@ -554,7 +570,7 @@ def guard_changes(old, doc, drops, changes, submitted_count, submitted_reminders
     if submitted_reminders:
         warnings.extend(_check_reminders(reminders, prior_reminders))
     removed = []
-    named_drops = _named_items(before, drops, "drop")
+    named_drops = _named_drops(before, drops, upcoming_count, pairs)
     named_changes = _named_items(before, changes, "change")
     for old_index, item in enumerate(before):
         if not isinstance(item, dict):
@@ -583,7 +599,9 @@ def guard_changes(old, doc, drops, changes, submitted_count, submitted_reminders
         if replacement:
             same_id = item.get("id") and replacement.get("id") == item["id"]
             changed_text = same_id and item_label(item) != item_label(replacement)
-            changed_kind = data.upcoming_kind(item) != data.upcoming_kind(replacement)
+            # A reminder has no kind of its own, so a dated item of any kind may replace it.
+            changed_kind = (old_index < upcoming_count
+                            and data.upcoming_kind(item) != data.upcoming_kind(replacement))
             later_due = due is not None and (replacement_due is None or replacement_due > due)
             weakened = changed_text or changed_kind or later_due
         if (replacement is None and not named_drop) or (weakened and not named_change):
