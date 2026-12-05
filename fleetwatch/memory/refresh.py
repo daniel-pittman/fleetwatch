@@ -1769,9 +1769,12 @@ def _help_running_run(reg, opts, caller=None):
         # started is not refreshed again.
         try:
             started = float(marker["started"])
-        except (TypeError, KeyError, ValueError):
-            started = None
-        todo = [n for n in left if started is None or not refreshed_since(n, started)]
+            started_ns = marker.get("started_ns")
+            if started_ns is None:
+                started_ns = int(started * 10**9)
+        except (TypeError, KeyError, ValueError, OverflowError):
+            started = started_ns = None
+        todo = [n for n in left if started_ns is None or not refreshed_since(n, started_ns)]
         if not todo or not free:
             print(_busy_line(marker, left, helped=bool(left) and not free,
                              covered=bool(left) and free))
@@ -1801,28 +1804,29 @@ def _run_all(reg, names, opts, caller=None, helping=None):
     passes over an index another run refreshed since it started. A helper reuses the main run's
     plan and takes only indexes the same run's marker still lists as not reached."""
     from fleetwatch import indexes
-    t0, done = time.time(), []
+    started_ns, done = time.time_ns(), []
+    started = started_ns / 10**9
     mark = not opts.index and not helping
     agent = indexes.is_agent_caller(caller if caller is not None else indexes.classify_caller())
     print("=== run started %s (%d indexes)" % (now_iso(), len(names)), flush=True)
     if mark:
-        write_run_marker(t0, None, done, left=names)
+        write_run_marker(started_ns, None, done, left=names)
     routing_s = 0.0
     if not helping:
         try:
             routing_s = _resolve_and_log_routing(reg, opts, names)
             if mark and isinstance(opts.routing_plan, routing.RoutingPlan):
-                routing.save_plan(ROOT / ".routing-plan.json", t0, opts.routing_plan)
+                routing.save_plan(ROOT / ".routing-plan.json", started, opts.routing_plan)
         except BaseException as e:
             if mark:
-                write_run_marker(t0, time.time(), done, error=str(e) or type(e).__name__)
+                write_run_marker(started_ns, time.time(), done, error=str(e) or type(e).__name__)
             raise
     if mark:
-        write_run_marker(t0, None, done, routing_s=routing_s, left=names)
+        write_run_marker(started_ns, None, done, routing_s=routing_s, left=names)
     failed, skipped = [], []
     for i, name in enumerate(names):
         if mark:
-            write_run_marker(t0, None, done, routing_s=routing_s, current=name, left=names[i + 1:])
+            write_run_marker(started_ns, None, done, routing_s=routing_s, current=name, left=names[i + 1:])
         if helping:
             running = read_run_marker()
             if name not in _marker_left(running) or running.get("started") != helping["started"]:
@@ -1830,7 +1834,7 @@ def _run_all(reg, names, opts, caller=None, helping=None):
                 skipped.append(name)
                 continue
         if mark and not (getattr(opts, "full", False) or getattr(opts, "build", False)) \
-                and refreshed_since(name, t0):
+                and refreshed_since(name, started_ns):
             print("[%s] refreshed by another run since this run started; skipped" % name, flush=True)
             skipped.append(name)
             continue
@@ -1851,15 +1855,15 @@ def _run_all(reg, names, opts, caller=None, helping=None):
             skipped.append(name)
         elif res:
             record_streak(name, None)
-            if refreshed_since(name, t0):
+            if refreshed_since(name, started_ns):
                 done.append(name)
         else:
             failed.append(name)
             record_streak(name, last_error(name))
     t_end = time.time()
     if mark:
-        write_run_marker(t0, t_end, done, routing_s=routing_s)
-    total_s = round(t_end - t0, 1)
+        write_run_marker(started_ns, t_end, done, routing_s=routing_s)
+    total_s = round(t_end - started, 1)
     print("=== run finished %s: %d ok, %d skipped, %d failed%s (total %.1fs, routing %.1fs)" % (
         now_iso(), len(names) - len(failed) - len(skipped), len(skipped), len(failed),
         " (%s)" % ", ".join(failed) if failed else "", total_s, routing_s), flush=True)
@@ -1903,16 +1907,17 @@ def registry_read_lock():
         os.close(fd)
 
 
-def refreshed_since(name, t0):
-    """Whether the index's last run succeeded at or after t0 (a refresh skipped for a held lock did not)."""
+def refreshed_since(name, started_ns):
+    """Whether a successful last_run.json was written at or after the start of this run."""
     try:
-        info = json.loads((ROOT / name / "state" / "last_run.json").read_text())
-        return bool(info.get("ok")) and datetime.fromisoformat(str(info["finished"])).timestamp() >= int(t0)
-    except (OSError, ValueError, KeyError, AttributeError):
+        with (ROOT / name / "state" / "last_run.json").open() as fh:
+            info = json.load(fh)
+            return bool(info.get("ok")) and os.fstat(fh.fileno()).st_mtime_ns >= started_ns
+    except (OSError, ValueError, TypeError, AttributeError):
         return False
 
 
-def write_run_marker(started, ended, finished, routing_s=None, error=None, current=None, left=()):
+def write_run_marker(started_ns, ended, finished, routing_s=None, error=None, current=None, left=()):
     """logs/refresh_run.json: when the last `refresh --all` run started and ended (None while it runs),
     how long routing took, the index names it finished, the index it is refreshing (`current`), the
     names it has not reached (`left`), and an error if routing failed. Times and names only (plus any
@@ -1923,7 +1928,8 @@ def write_run_marker(started, ended, finished, routing_s=None, error=None, curre
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(path.name + ".tmp")
-        doc = dict(started=started, ended=ended, finished=list(finished), routing_s=routing_s,
+        doc = dict(started=started_ns / 10**9, started_ns=started_ns, ended=ended,
+                   finished=list(finished), routing_s=routing_s,
                    current=current, left=list(left))
         if error is not None:
             doc["error"] = str(error)

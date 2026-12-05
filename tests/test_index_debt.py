@@ -396,6 +396,21 @@ class WholeRegistryRuns(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(self.called, ["cedar", "birch", "dogwood", "alder"])
 
+    def test_a_rerun_in_the_same_second_still_refreshes_the_index(self):
+        second = int(time.time()) - 2
+        self.reg["indexes"] = {"alder": self.reg["indexes"]["alder"]}
+        self.last_run("alder", 0)
+        last_run = self.root / "alder" / "state" / "last_run.json"
+        finished = refresh.datetime.fromtimestamp(second, refresh.PARSE_RULES.tz).isoformat()
+        last_run.write_text(json.dumps(dict(ok=True, finished=finished)))
+        previous_ns = second * 10**9 + 100_000_000
+        os.utime(last_run, ns=(previous_ns, previous_ns))
+        with mock.patch.object(refresh.time, "time", return_value=second + 0.5), \
+                mock.patch.object(refresh.time, "time_ns", return_value=previous_ns + 400_000_000):
+            code, out = self.main()
+        self.assertEqual((code, self.called), (0, ["alder"]))
+        self.assertIn("1 ok, 0 skipped", out)
+
     def test_a_scheduled_run_names_the_running_runs_start_and_what_it_has_left(self):
         started = time.time() - 7200
         self.marker(["birch", "cedar", "dogwood"], started=started)

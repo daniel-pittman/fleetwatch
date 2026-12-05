@@ -211,7 +211,8 @@ class Marker(unittest.TestCase):
             with mock.patch.object(os, "replace", wraps=os.replace) as replace:
                 seen = self.run_all(root)
             final = json.loads((root / "logs" / "refresh_run.json").read_text())
-            self.assertEqual(set(final), {"started", "ended", "finished", "routing_s", "current", "left"})
+            self.assertEqual(set(final), {"started", "started_ns", "ended", "finished", "routing_s", "current", "left"})
+            self.assertEqual(final["started"], final["started_ns"] / 10**9)
             self.assertEqual(final["finished"], ["one", "two"])
             self.assertEqual((final["current"], final["left"]), (None, []))
             self.assertEqual((seen[0]["current"], seen[0]["left"]), ("one", ["two", "bad"]))
