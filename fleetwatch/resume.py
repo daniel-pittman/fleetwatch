@@ -39,8 +39,8 @@ INTERRUPTED = 130         # the shell's code for a command stopped by Control-C;
 # under the projects folder, so a resume can always create it there; the archive copies only transcripts
 # and session folders, never this one.
 LOCK_FOLDER = ".fleetwatch-resume-locks"
-TAKEOVER_LOCK = ".takeover"   # in LOCK_FOLDER: one stale-lock takeover at a time (_take_over)
-# A takeover holds that lock for a stat and an unlink, so a longer wait means its holder is stopped or stuck.
+TAKEOVER_LOCK = ".takeover"   # in LOCK_FOLDER: serializes stale-lock removal with holder registration
+# The guard covers only lock-file reads and writes, so a longer wait means its holder is stopped or stuck.
 TAKEOVER_WAIT_S = 2
 HOLDER_SETTLE_S = 0.2     # far longer than a new holder takes between its flock and writing its pid
 MAX_EPOCH = 4e10          # year 3000; parked.json is hand-editable and date_label must not overflow
@@ -557,10 +557,9 @@ def reserve(entry, paths):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             try:
-                why = _busy(entry, paths, path, fd)         # raises Blocked unless the holder has moved on
-                if last:
+                pid, why = _busy(entry, paths, path, fd)    # raises Blocked unless the holder has moved on
+                if last or not _take_over(fd, path, pid):
                     raise _resuming(entry, path) from None
-                _take_over(fd, path)
             finally:
                 os.close(fd)
             taken_over = why
@@ -568,23 +567,17 @@ def reserve(entry, paths):
         except OSError as exc:
             os.close(fd)
             return _unlocked(path, exc)       # a filesystem without flock support
-        # A takeover unlinks only the file it judged stale, but this one may have been that file: opened just
-        # before the takeover and locked once its old holder let go. A lock on a file no longer at the path
-        # keeps no one out.
-        if not _same_file(fd, path):
+        try:
+            registered = _register_holder(fd, path, entry)
+        except BaseException:
+            os.close(fd)
+            raise
+        if not registered:
             os.close(fd)
             if last:
                 raise _resuming(entry, path)
             continue
         break
-    # The holder's pid lets a later resume tell a lock held for this session from one whose holder has
-    # moved on. os.getpid() is also the claude's pid after exec_here. A failed write leaves the holder
-    # unknown, which keeps the plain refusal.
-    try:
-        os.ftruncate(fd, 0)
-        os.pwrite(fd, b"%d\n" % os.getpid(), 0)
-    except OSError:
-        pass
     if taken_over:
         print("warning: took over the resume lock %s: %s." % (data.clean(path), taken_over), file=sys.stderr)
     return fd
@@ -599,34 +592,63 @@ def _same_file(fd, path):
     return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
 
 
-def _take_over(fd, path):
-    """Unlink the stale lock file open on fd, if path still names it, so the next open makes a new one.
-
-    Takeovers run one at a time under the folder's takeover lock, and only a takeover ever unlinks, so the
-    check and the unlink cannot be split by another resume replacing the file. The lock is held for a stat
-    and an unlink, and closed before anything can inherit it; the wait for it is bounded (TAKEOVER_WAIT_S) so a
-    stopped holder cannot stall every later resume. A takeover that cannot run leaves the file in place, and
-    the second try is refused.
-    """
+def _lock_takeover_guard(path, operation):
+    """Lock the guard briefly and return its fd, or None if it cannot be acquired."""
     try:
         guard = os.open(os.path.join(os.path.dirname(path), TAKEOVER_LOCK),
                         os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     except OSError:
-        return
+        return None
+    locked = False
     try:
         end = time.monotonic() + TAKEOVER_WAIT_S
         while True:
             try:
-                fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
+                fcntl.flock(guard, operation | fcntl.LOCK_NB)
+                locked = True
+                return guard
             except BlockingIOError:
                 if time.monotonic() >= end:
-                    return
+                    return None
                 time.sleep(0.01)
-        if _same_file(fd, path):
-            os.unlink(path)
     except OSError:
-        pass
+        return None
+    finally:
+        if not locked:
+            os.close(guard)
+
+
+def _take_over(fd, path, pid):
+    """Unlink the stale lock only while its inode and recorded holder still match."""
+    guard = _lock_takeover_guard(path, fcntl.LOCK_EX)
+    if guard is None:
+        return False
+    try:
+        if not _same_file(fd, path) or _holder_pid(fd) != pid:
+            return False
+        os.unlink(path)
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(guard)
+
+
+def _register_holder(fd, path, entry):
+    # Serialize the inode check and pid write with takeover, so a resume that takes the flock after
+    # an old holder exits either records its pid first or sees that a takeover removed its file.
+    guard = _lock_takeover_guard(path, fcntl.LOCK_SH)
+    if guard is None:
+        raise _resuming(entry, path)
+    try:
+        if not _same_file(fd, path):
+            return False
+        try:
+            os.ftruncate(fd, 0)
+            os.pwrite(fd, b"%d\n" % os.getpid(), 0)  # also claude's pid after exec_here
+        except OSError:
+            pass   # an unreadable pid keeps the plain refusal
+        return True
     finally:
         os.close(guard)
 
@@ -688,7 +710,7 @@ def _moved_on(pid, sid, records):
 
 
 def _busy(entry, paths, path, fd):
-    """Why the holder of the session's busy lock has moved on, so the lock may be taken over. Raises the
+    """The busy lock holder's pid and why it has moved on, so the lock may be taken over. Raises the
     refusal when it may still be resuming the session.
 
     A claude that fleetwatch started holds the lock for as long as it runs, so a session the registry shows
@@ -705,7 +727,7 @@ def _busy(entry, paths, path, fd):
     if why:
         _settle()
         if _holder_pid(fd) == pid:
-            return why
+            return pid, why
     raise _resuming(entry, path)
 
 
