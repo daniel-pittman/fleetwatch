@@ -534,5 +534,105 @@ class DeepOk(unittest.TestCase):
         self.assertIs(self.entry()["docs"][0]["deep_ok"], True)
 
 
+@docs_fixture
+class SmallDocsItems(unittest.TestCase):
+    """docs list shows a hand-written allowed name; the owner approves a name a session
+    recorded; a negated character class may start with `]`; `index file` on an excluded file
+    names the glob, and on an unselected file in an allowed folder says it is not selected."""
+
+    def course_folder(self):
+        folder = self.cfg.parent / "instructor-notes"
+        folder.mkdir()
+        (folder / "slides.md").write_text("# Slides\n\nThe kestrel chart.\n")
+        (folder / "outline.txt").write_text("The kestrel outline.\n")
+        return folder
+
+    def write_entry(self, docs):
+        import yaml
+        from test_docs_entries import NAME
+        e = self.entry()
+        e["docs"] = docs
+        self.entry_file().write_text(yaml.safe_dump({"indexes": {NAME: e}}, sort_keys=False))
+
+    def test_docs_list_shows_an_allowed_name_written_as_a_plain_string(self):
+        folder = self.course_folder()
+        self.join()
+        self.write_entry([{"label": "course", "path": str(folder), "include": ["*.md"],
+                           "allow_names": ["instructor-notes"]}])
+        name = self.entry_file().stem
+        code, out, err = self.run_cli("docs", "list", name)
+        self.assertIn("    allowed name: instructor-notes (approved by the owner, by hand)", out)
+        row = json.loads(self.run_cli("docs", "list", name, "--json")[1])["entries"][0]
+        self.assertEqual(row["allow_names"], [{"name": "instructor-notes"}])
+
+    def test_the_owner_approves_a_name_a_session_recorded(self):
+        from fleetwatch import indexes
+        from fleetwatch.memory import doc_corpus
+        import test_index_cli as base
+        folder = self.course_folder()
+        self.join()
+        session = "session Fleet Dev (%s)" % base.SID
+        self.write_entry([{"label": "course", "path": str(folder), "include": ["*.md"],
+                           "allow_names": [{"name": "instructor-notes", "approved_by": session}]}])
+        text = self.entry_file().read_text().replace("    privacy:", "    # kept note\n    privacy:")
+        self.entry_file().write_text(text)
+        self.as_owner_session()
+        code, out, err = self.run_cli("docs", "add", self.entry_file().stem, "--docs", str(folder),
+                                      "--allow-name", "instructor-notes")
+        self.assertEqual(code, 3)       # a session still cannot approve one
+        self.who = indexes.Caller("owner")
+        code, out, err = self.run_cli("docs", "add", self.entry_file().stem, "--docs", str(folder),
+                                      "--allow-name", "instructor-notes")
+        self.assertEqual(code, 0, err)
+        self.assertIn("the owner's approval of allowed name instructor-notes, replacing the one "
+                      "recorded by %s" % session, out)
+        items = self.entry()["docs"][0]["allow_names"]
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["approved_by"], doc_corpus.OWNER_APPROVER)
+        self.assertIn("    # kept note", self.entry_file().read_text().splitlines())
+        self.assertEqual(doc_corpus.allowed_names(self.entry()["docs"][0]), {"instructor-notes"})
+        code, out, err = self.run_cli("docs", "add", self.entry_file().stem, "--docs", str(folder),
+                                      "--allow-name", "instructor-notes")
+        self.assertIn("already has the allowed name 'instructor-notes'", out)
+
+    def test_index_file_on_an_unselected_file_in_an_allowed_folder_is_not_selected(self):
+        from fleetwatch.memory import doc_corpus
+        from test_never_index import PassScanner
+        folder = self.course_folder()
+        spec = {"label": "course", "path": str(folder), "include": ["*.md"],
+                "allow_names": [{"name": "instructor-notes", "approved_by": doc_corpus.OWNER_APPROVER}]}
+        root = self.cfg.parent
+        with self.assertRaises(doc_corpus.NotSelected) as cm:
+            doc_corpus.convert_docs([spec], root / "c", root / "m.json", PassScanner(),
+                                    only=str(folder / "outline.txt"))
+        self.assertIs(type(cm.exception), doc_corpus.NotSelected)
+        with self.assertRaises(doc_corpus.NeverIndexed):
+            doc_corpus.convert_docs([dict(spec, allow_names=[])], root / "c", root / "m.json",
+                                    PassScanner(), only=str(folder / "outline.txt"))
+
+    def test_index_file_on_an_excluded_file_names_the_glob(self):
+        from test_docs_entries import NAME
+        (self.notes / "draft-a.md").write_text("# Draft\n\nThe plover draft.\n")
+        self.join()
+        self.add_docs("--include", "**/*.md", "--exclude", "sub", "--exclude", "draft*")
+        code, out, err = self.run_cli("file", str(self.notes / "draft-a.md"), "--index", NAME)
+        self.assertIsInstance(code, str)       # sys.exit with the message
+        self.assertIn("is left out by the exclude glob 'draft*' of docs entry notes", code)
+        self.assertNotIn("docs add", code)
+
+    def test_a_negated_class_may_start_with_a_closing_bracket(self):
+        import re
+        from fleetwatch.memory import doc_corpus
+        rx = re.compile(doc_corpus.glob_part_regex("[!]a]x") + r"\Z")
+        self.assertTrue(rx.match("bx"))
+        for name in ("]x", "ax", "/x"):
+            self.assertFalse(rx.match(name), name)
+        rx = re.compile(doc_corpus.glob_part_regex("[]a]x") + r"\Z")
+        self.assertTrue(rx.match("]x") and rx.match("ax"))
+        self.assertFalse(rx.match("bx"))
+        self.assertTrue(doc_corpus.glob_regex("notes/[!]]*.md").match("notes/plan.md"))
+        self.assertFalse(doc_corpus.glob_regex("notes/[!]]*.md").match("notes/]plan.md"))
+
+
 if __name__ == "__main__":
     unittest.main()

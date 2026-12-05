@@ -1536,7 +1536,7 @@ def main(argv=None):
     with _sigterm_as_exit():
         try:
             return _main(sys.argv[1:] if argv is None else list(argv))
-        except doc_corpus.NeverIndexed as e:
+        except (doc_corpus.NeverIndexed, doc_corpus.Excluded) as e:
             sys.exit(str(e))
         except doc_corpus.NotSelected as e:
             try:

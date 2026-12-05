@@ -631,6 +631,44 @@ def _flag_text(text, name, pos, key):
                    + lines[ln + 1:])
 
 
+def _owner_replacements(have, dup, out):
+    """Of the allow_names items `dup` that docs entry `have` already names, those the owner
+    approves (OWNER_APPROVER) where the entry's item waives nothing (approved by someone else):
+    each is appended to `out` as (position in the entry's allow_names, new item), and the rest
+    are returned as already there."""
+    from .memory import doc_corpus
+    items = list(have.get("allow_names") or [])
+    keep = []
+    for v in dup:
+        i = next((i for i, x in enumerate(items) if isinstance(x, dict) and x.get("name") == v.get("name")), None)
+        if (i is not None and v.get("approved_by") == doc_corpus.OWNER_APPROVER
+                and v.get("name") in doc_corpus.ignored_allow_names({"allow_names": [items[i]]})):
+            out.append((i, v))
+        else:
+            keep.append(v)
+    return keep
+
+
+def _replace_text(text, name, pos, key, idx, value):
+    """`text` with item `idx` of list `key` of docs entry `pos` of index `name` replaced by
+    `value`, by replacing that item's lines only. Returns None when the list or item is not in a
+    block layout whose items each start on their own `- ` line."""
+    entry = _entry_node(text, name)
+    seq = next((v for k, v in entry.value if k.value == "docs"), None)
+    if (not isinstance(seq, yaml.SequenceNode) or seq.flow_style or pos >= len(seq.value)
+            or not isinstance(seq.value[pos], yaml.MappingNode) or seq.value[pos].flow_style):
+        return None
+    lst = next((v for k, v in seq.value[pos].value if k.value == key), None)
+    if not isinstance(lst, yaml.SequenceNode) or lst.flow_style or idx >= len(lst.value):
+        return None
+    node, lines = lst.value[idx], _lines(text)
+    start = node.start_mark.line
+    if lines[start][:node.start_mark.column].strip() != "-":
+        return None
+    block = yaml.safe_dump([value], sort_keys=False, default_flow_style=False)
+    return "".join(lines[:start] + _indented(block, lst.start_mark.column) + lines[_last_line(node) + 1:])
+
+
 def _remove_text(text, name, pos):
     """`text` without docs entry number `pos` of index `name`, by deleting its lines only (the
     `docs:` key goes too when it was the last entry). Returns None when the docs list is not a
@@ -721,7 +759,7 @@ def _append_docs(name, docs, include_given=True):
                                % (name, entry_file.name))
         real = [os.path.realpath(os.path.expanduser(str(d.get("path")))) for d in have]
         labels = {_docs_label(d).casefold() for d in have}
-        widen, fresh, widened_labels, already, flags = {}, [], {}, [], set()
+        widen, fresh, widened_labels, already, flags, replace = {}, [], {}, [], set(), {}
         for d in docs:
             where = os.path.realpath(os.path.expanduser(d["path"]))
             if where in real:
@@ -730,6 +768,8 @@ def _append_docs(name, docs, include_given=True):
                     if key == "include" and not include_given:
                         continue
                     _now, new, dup = _widen_values(have[pos], d, key)
+                    if key == "allow_names":
+                        dup = _owner_replacements(have[pos], dup, replace.setdefault(pos, []))
                     already += ["index %s already has the %s %r for %s"
                                 % (name, what, v.get("name") if isinstance(v, dict) else v, d["path"])
                                 for v in dup]
@@ -740,7 +780,8 @@ def _append_docs(name, docs, include_given=True):
                         already.append("index %s already has deep_ok for %s" % (name, d["path"]))
                     else:
                         flags.add(pos)
-                if pos not in widen and pos not in flags and not any(d["path"] in line for line in already):
+                if pos not in widen and pos not in flags and not replace.get(pos) \
+                        and not any(d["path"] in line for line in already):
                     already.append("index %s already lists %s as docs entry %s"
                                    % (name, d["path"], _docs_label(have[pos])))
                 widened_labels[id(d)] = (_docs_label(have[pos]), pos)
@@ -750,7 +791,8 @@ def _append_docs(name, docs, include_given=True):
                                    "to name this one differently. Nothing was changed"
                                    % (name, d["label"]))
             fresh.append(d)
-        if not widen and not fresh and not flags:
+        replace = {pos: items for pos, items in replace.items() if items}
+        if not widen and not fresh and not flags and not replace:
             report = _docs_report_lines([have[p] for _l, p in widened_labels.values()])
             return entry_file, already + ["nothing was changed"], report
         want = copy.deepcopy(part)
@@ -761,6 +803,10 @@ def _append_docs(name, docs, include_given=True):
                 effective = _widen_values(have[pos], {}, key)[0]
                 grown[pos][key] = list(effective) + list(values)
                 new = _item_text(new, name, pos, key, values, effective) if new is not None else None
+        for pos, items in replace.items():
+            for i, item in items:
+                grown[pos]["allow_names"][i] = item
+                new = _replace_text(new, name, pos, "allow_names", i, item) if new is not None else None
         for pos in flags:
             grown[pos]["deep_ok"] = True
             new = _flag_text(new, name, pos, "deep_ok") if new is not None else None
@@ -771,7 +817,7 @@ def _append_docs(name, docs, include_given=True):
             raise IndexesError("the entry for %s in %s is not in a layout this command can extend "
                                "line by line, so nothing was changed; edit its docs list by hand"
                                % (name, entry_file.name))
-        specs = [grown[p] for p in sorted(set(widen) | flags)] + fresh
+        specs = [grown[p] for p in sorted(set(widen) | flags | set(replace))] + fresh
         summary = []
         for d in docs:
             if id(d) not in widened_labels:
@@ -783,7 +829,10 @@ def _append_docs(name, docs, include_given=True):
                 label, d["path"], name, ", ".join(
                     list(added.get("include", [])) + ["exclude %s" % g for g in added.get("exclude", [])]
                     + ["allowed name %s" % a["name"] for a in added.get("allow_names", [])]
-                    + (["deep_ok"] if pos in flags else []))
+                    + (["deep_ok"] if pos in flags else [])
+                    + ["the owner's approval of allowed name %s, replacing the one recorded by %s"
+                       % (item["name"], (have[pos]["allow_names"][i] or {}).get("approved_by"))
+                       for i, item in replace.get(pos, [])])
                 or "nothing new"))
         report = _docs_report_lines(specs)
         bak = _backup(entry_file, text)

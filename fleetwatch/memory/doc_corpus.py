@@ -251,6 +251,11 @@ class NeverIndexed(NotSelected):
     """convert_docs(only=PATH) named a file the never-index rule skips; no docs entry can add it."""
 
 
+class Excluded(NotSelected):
+    """convert_docs(only=PATH) named a file a docs entry's include globs select and its exclude
+    globs leave out; the message names the glob."""
+
+
 def sha1_file(p):
     h = hashlib.sha1()
     with open(p, "rb") as f:
@@ -874,7 +879,9 @@ def glob_part_regex(part):
         elif j > 0:
             body = part[i + 1:j]
             neg = body.startswith("!")
-            body = (body[1:] if neg else body).replace("\\", "\\\\")
+            # A `]` or `[` in the class is literal (a leading `]` is how a glob writes one), and
+            # a negated class's body follows `^/` in the regex, so each is escaped.
+            body = (body[1:] if neg else body).replace("\\", "\\\\").replace("]", "\\]").replace("[", "\\[")
             if body.startswith("^"):
                 body = "\\" + body
             out.append("[^/%s]" % body if neg else "[%s]" % body)
@@ -905,6 +912,11 @@ def glob_regex(glob):
         else:
             rx += glob_part_regex(part) + ("" if last else "/")
     return re.compile(rx + r"\Z", re.I)
+
+
+def exclude_glob(rel, globs):
+    """The first of the exclude `globs` that leaves out the path `rel` (excluded_by), or None."""
+    return next((g for g in globs or [] if excluded_by(rel, [glob_regex(g)])), None)
 
 
 def excluded_by(rel, exclude_res):
@@ -1192,10 +1204,24 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
         want = str(want_path)
         targets = {k: v for k, v in files.items() if str(v[0].resolve()) == want}
         if not targets:
+            for spec in specs:
+                base = Path(os.path.expanduser(spec["path"]))
+                if any(str(Path(x).resolve()) == want for x in excluded) and want_path.is_relative_to(base.resolve()):
+                    g = exclude_glob(want_path.relative_to(base.resolve()), spec.get("exclude"))
+                    if g is not None:
+                        raise Excluded("%s is left out by the exclude glob %r of docs entry %s, so it is "
+                                       "not indexed; remove that glob from the entry to index it"
+                                       % (only, g, spec_label(spec)))
             is_file = not want_path.is_dir()
+            # The allowed names of the entries whose folder holds the file waive the folder test,
+            # as they do when discover walks that folder.
+            allow = frozenset().union(*(
+                allowed_names(s) for s in specs
+                if want_path.is_relative_to(Path(os.path.expanduser(s["path"])).resolve())
+                or only_path.absolute().is_relative_to(Path(os.path.expanduser(s["path"])).absolute())))
             if (any(str(Path(n).resolve()) == want for n in never)
-                    or never_index_hit(only_path.absolute().parts, private_re, is_file=is_file)
-                    or never_index_hit(want_path.parts, private_re, is_file=is_file)):
+                    or never_index_hit(only_path.absolute().parts, private_re, is_file=is_file, allow=allow)
+                    or never_index_hit(want_path.parts, private_re, is_file=is_file, allow=allow)):
                 raise NeverIndexed("%s is skipped by the never-index rule (a folder or file name that "
                                    "marks roster, grade, identity or instructor material), so it "
                                    "is never indexed" % only)
