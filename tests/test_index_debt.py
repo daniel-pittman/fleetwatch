@@ -12,8 +12,10 @@ import os
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
@@ -132,13 +134,13 @@ class LockHolder(unittest.TestCase):
         with refresh.Lock(self.state) as lock:
             self.assertIsNotNone(lock)
             self.assertEqual(refresh.lock_holder(self.lock), os.getpid())
-        self.assertEqual([p.name for p in self.state.iterdir()], [])
+        self.assertFalse(self.lock.exists())
 
     def test_a_live_holders_lock_is_kept(self):
         p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
         self.addCleanup(p.wait)
         self.addCleanup(p.kill)
-        self.hold(p.pid)
+        self.hold(p.pid, age=refresh.LOCK_STALE_S + 60)
         with refresh.Lock(self.state) as lock:
             self.assertIsNone(lock)
         self.assertEqual(refresh.lock_holder(self.lock), p.pid)
@@ -157,20 +159,53 @@ class LockHolder(unittest.TestCase):
             (self.lock / "pid").write_text("%d\n" % (os.getpid() + 1))     # another holder now
         self.assertTrue(self.lock.exists())
 
-    def test_a_lock_retaken_between_the_check_and_the_takeover_is_put_back(self):
+    def test_a_lock_retaken_between_the_stale_check_and_break_is_never_displaced(self):
         gone = dead_pid()
         self.hold(gone)
+        real_alive = refresh.pid_alive
         real_rename = os.rename
+        checked = False
+        contenders = []
+
+        def alive(pid):
+            nonlocal checked
+            if pid == gone and not checked:
+                checked = True
+                (self.lock / "pid").unlink()
+                self.lock.rmdir()                         # another breaker won
+                self.hold(os.getpid())                    # that refresh is now live
+            return real_alive(pid)
 
         def rename(src, dst):
             real_rename(src, dst)
-            if Path(dst).name.startswith("refresh.lock.d.stale."):
-                (Path(dst) / "pid").write_text("%d\n" % os.getpid())   # a new holder's record
-        with mock.patch.object(refresh.os, "rename", rename):
+            if Path(src) == self.lock:
+                contenders.append(refresh.Lock(self.state)._take())
+
+        with mock.patch.object(refresh, "pid_alive", alive), \
+                mock.patch.object(refresh.os, "rename", rename):
             with refresh.Lock(self.state) as lock:
                 self.assertIsNone(lock)
+        self.assertTrue(checked)
+        self.assertEqual(contenders, [])
         self.assertEqual(refresh.lock_holder(self.lock), os.getpid())
-        self.assertEqual([p.name for p in self.state.iterdir()], ["refresh.lock.d"])
+
+    def test_twenty_rounds_of_concurrent_stale_breaks_admit_one_holder_each(self):
+        gone = dead_pid()
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for attempt in range(20):
+                with self.subTest(attempt=attempt):
+                    self.hold(gone)
+                    start = threading.Barrier(4, timeout=5)
+                    entered = threading.Barrier(4, timeout=5)
+
+                    def contend(_):
+                        start.wait()
+                        with refresh.Lock(self.state) as lock:
+                            entered.wait()  # The winner stays inside until all contenders try.
+                            return lock is not None
+
+                    self.assertEqual(sum(pool.map(contend, range(4))), 1)
+                    self.assertFalse(self.lock.exists())
 
     def test_the_board_does_not_call_a_dead_holders_lock_a_refresh(self):
         from fleetwatch import index_health

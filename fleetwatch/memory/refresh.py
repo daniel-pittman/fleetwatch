@@ -28,7 +28,7 @@ index folder's own search.py) under settings.toml [paths] build_python (default:
 zone, the heartbeat patterns, the rule packs and the protected groups come from settings.toml
 (fleetwatch.settings.indexer); an invalid settings.toml stops the run before any index is touched.
 Each index has an atomic mkdir lock that records its holder's process ID (broken at once when
-that process is gone, else when older than 60 minutes); one index failing
+that process is gone, or after 60 minutes if it has no recorded holder); one index failing
 never stops the others. A whole-registry run takes the index whose last refresh is oldest first.
 Only one whole-registry run goes at a time (run_lock); a scheduled run that finds one running
 refreshes the indexes it has not reached, from the end of its queue (at most one such helper,
@@ -483,8 +483,8 @@ def lock_holder(path):
 class Lock:
     """An index's refresh lock: the folder state/refresh.lock.d, made with an atomic mkdir, holding
     the holder's process ID. A lock whose recorded holder is gone (a SIGKILLed refresh) is broken
-    at once; one with no recorded holder, or whose ID a new process reuses, is broken once it is
-    LOCK_STALE_S old (a live run touches it between phases)."""
+    at once; one with no recorded holder is broken once it is LOCK_STALE_S old. A live PID
+    protects its lock regardless of age."""
 
     def __init__(self, state):
         self.path = state / "refresh.lock.d"
@@ -505,39 +505,40 @@ class Lock:
         try:
             (self.path / LOCK_PID_FILE).write_text("%d\n" % os.getpid())
         except OSError:
-            pass        # the age rule still frees it
+            shutil.rmtree(self.path, ignore_errors=True)
+            raise
         return True
+
+    def _stale(self):
+        holder = lock_holder(self.path)
+        if holder is not None:
+            return not pid_alive(holder)
+        try:
+            return time.time() - self.path.stat().st_mtime > LOCK_STALE_S
+        except FileNotFoundError:
+            return None
 
     def _break_stale(self):
-        """Remove the lock when its holder is gone or it is past LOCK_STALE_S; True when it is
-        gone. The lock is renamed aside first and its holder read again, so a lock another
-        process took a moment earlier is put back, never removed."""
-        holder = lock_holder(self.path)
-        try:
-            age = time.time() - self.path.stat().st_mtime
-        except FileNotFoundError:
-            return True
-        if not ((holder is not None and not pid_alive(holder)) or age > LOCK_STALE_S):
+        """Serialize stale removal and check the current holder again before removing it."""
+        if self._stale() is False:
             return False
-        aside = self.path.with_name("%s.stale.%d" % (self.path.name, os.getpid()))
+        guard = self.path.with_name(self.path.name + ".break")
         try:
-            os.rename(self.path, aside)
-        except FileNotFoundError:
-            return True
+            fd = os.open(guard, os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         except OSError:
             return False
-        if lock_holder(aside) != holder:
-            try:
-                os.rename(aside, self.path)
-            except OSError:
-                pass
-            return False
-        shutil.rmtree(aside, ignore_errors=True)
-        return True
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            stale = self._stale()
+            if stale is not True:
+                return stale is None
+            shutil.rmtree(self.path, ignore_errors=True)
+            return not self.path.exists()
+        finally:
+            os.close(fd)
 
     def touch(self):
-        """Refresh the lock's age; a live run calls this between phases and tag batches so
-        the 60-minute rule only ever breaks a lock whose process is gone."""
+        """Refresh the lock's age for readers that show how recently a run made progress."""
         if self.held:
             try:
                 os.utime(self.path)
@@ -545,7 +546,6 @@ class Lock:
                 pass
 
     def __exit__(self, *exc):
-        # A lock the age rule handed to another process is that process's now.
         if self.held and lock_holder(self.path) in (os.getpid(), None):
             shutil.rmtree(self.path, ignore_errors=True)
 
