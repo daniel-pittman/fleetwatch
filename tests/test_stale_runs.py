@@ -131,6 +131,30 @@ class LongRun(RunMarkerCase):
         rows = {h.name: h for h in self.tree.load(scheduled=True).rows}
         self.assertEqual(rows["gamma"].stale_after, 3600 + 17 * 60)
 
+    def raw_marker(self, **fields):
+        logs = self.tree.root / "logs"
+        logs.mkdir(exist_ok=True)
+        (logs / "refresh_run.json").write_text(json.dumps(fields))
+
+    def test_a_non_finite_marker_is_unreadable_and_keeps_the_base_threshold(self):
+        now = time.time()
+        for fields in (dict(started="nan", ended=now - 300, finished=[]),
+                       dict(started=now - 1200, ended="nan", finished=[]),
+                       dict(started="inf", ended=now - 300, finished=[]),
+                       dict(started=now - 1200, ended="-inf", finished=[])):
+            self.raw_marker(**fields)
+            self.own("gamma", 65 * 60)
+            rows = {h.name: h for h in self.tree.load(scheduled=True).rows}
+            self.assertEqual(rows["gamma"].stale_after, 3600, fields)
+            self.assertTrue(self.stale("gamma"), fields)
+
+    def test_the_threshold_text_survives_a_nan_marker(self):
+        from fleetwatch import views
+        self.raw_marker(started="nan", ended=time.time() - 300, finished=[])
+        rows = {h.name: h for h in self.tree.load(scheduled=True).rows}
+        text = views._age_text(rows["gamma"].stale_after)
+        self.assertEqual(text, "60m")
+
     def test_a_failed_index_is_still_failed(self):
         self.marker(3 * H, None, ["alpha"])
         rows = {h.name: h for h in self.tree.load(scheduled=True).rows}

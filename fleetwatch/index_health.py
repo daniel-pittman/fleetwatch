@@ -9,6 +9,7 @@ so it runs once per index and is cached until the allowlist, the denylist or the
 import contextlib
 import io
 import json
+import math
 import os
 import sys
 import time
@@ -298,6 +299,8 @@ def _run_marker(root, lock_stale_s):
         info = json.loads(Path(path).read_text(encoding="utf-8"))
         started = float(info["started"])
         ended = None if info.get("ended") is None else float(info["ended"])
+        if not math.isfinite(started) or (ended is not None and not math.isfinite(ended)):
+            return None
         names = tuple(n for n in (info.get("finished") or ()) if isinstance(n, str))
         touched = os.stat(path).st_mtime
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
