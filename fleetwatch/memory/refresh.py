@@ -27,9 +27,12 @@ Needs spaCy (the `memory` extra). The engine build runs `fleetwatch index build 
 index folder's own search.py) under settings.toml [paths] build_python (default: this Python). Paths, the owner's identity, the
 zone, the heartbeat patterns, the rule packs and the protected groups come from settings.toml
 (fleetwatch.settings.indexer); an invalid settings.toml stops the run before any index is touched.
-Each index has an atomic mkdir lock (broken when older than 60 minutes); one index failing
-never stops the others. Only one whole-registry run goes at a time (run_lock), and builds of
-one index file wait for each other (the engine's build_lock). The process exits if its
+Each index has an atomic mkdir lock that records its holder's process ID (broken at once when
+that process is gone, else when older than 60 minutes); one index failing
+never stops the others. A whole-registry run takes the index whose last refresh is oldest first.
+Only one whole-registry run goes at a time (run_lock); a scheduled run that finds one running
+refreshes the indexes it has not reached, from the end of its queue (at most one such helper,
+help_lock), and builds of one index file wait for each other (the engine's build_lock). The process exits if its
 resident memory passes 4 GB.
 """
 import argparse
@@ -452,23 +455,84 @@ def run_bounded(argv, cwd, timeout=None):
     return subprocess.CompletedProcess(argv, proc.returncode, out, err)
 
 
+LOCK_PID_FILE = "pid"
+
+
+def pid_alive(pid):
+    """Whether process `pid` exists (one owned by another user counts as alive)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def lock_holder(path):
+    """The process ID a refresh lock folder records, or None when it records none (a lock taken
+    by an earlier release, or one whose holder has not written it yet)."""
+    try:
+        pid = int((Path(path) / LOCK_PID_FILE).read_text().strip())
+    except (OSError, ValueError):
+        return None
+    return pid if pid > 0 else None
+
+
 class Lock:
+    """An index's refresh lock: the folder state/refresh.lock.d, made with an atomic mkdir, holding
+    the holder's process ID. A lock whose recorded holder is gone (a SIGKILLed refresh) is broken
+    at once; one with no recorded holder, or whose ID a new process reuses, is broken once it is
+    LOCK_STALE_S old (a live run touches it between phases)."""
+
     def __init__(self, state):
         self.path = state / "refresh.lock.d"
         self.held = False
 
     def __enter__(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        if not (self._take() or (self._break_stale() and self._take())):
+            return None
+        self.held = True
+        return self
+
+    def _take(self):
         try:
             self.path.mkdir()
         except FileExistsError:
-            if time.time() - self.path.stat().st_mtime > LOCK_STALE_S:
-                shutil.rmtree(self.path, ignore_errors=True)
-                self.path.mkdir()
-            else:
-                return None
-        self.held = True
-        return self
+            return False
+        try:
+            (self.path / LOCK_PID_FILE).write_text("%d\n" % os.getpid())
+        except OSError:
+            pass        # the age rule still frees it
+        return True
+
+    def _break_stale(self):
+        """Remove the lock when its holder is gone or it is past LOCK_STALE_S; True when it is
+        gone. The lock is renamed aside first and its holder read again, so a lock another
+        process took a moment earlier is put back, never removed."""
+        holder = lock_holder(self.path)
+        try:
+            age = time.time() - self.path.stat().st_mtime
+        except FileNotFoundError:
+            return True
+        if not ((holder is not None and not pid_alive(holder)) or age > LOCK_STALE_S):
+            return False
+        aside = self.path.with_name("%s.stale.%d" % (self.path.name, os.getpid()))
+        try:
+            os.rename(self.path, aside)
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+        if lock_holder(aside) != holder:
+            try:
+                os.rename(aside, self.path)
+            except OSError:
+                pass
+            return False
+        shutil.rmtree(aside, ignore_errors=True)
+        return True
 
     def touch(self):
         """Refresh the lock's age; a live run calls this between phases and tag batches so
@@ -480,7 +544,8 @@ class Lock:
                 pass
 
     def __exit__(self, *exc):
-        if self.held:
+        # A lock the age rule handed to another process is that process's now.
+        if self.held and lock_holder(self.path) in (os.getpid(), None):
             shutil.rmtree(self.path, ignore_errors=True)
 
 
@@ -617,14 +682,38 @@ class Index:
         """Build when `needed` or when an earlier build failed. Returns (built, seconds, line,
         retried) and raises what build() raises, leaving the marker for the next run."""
         marker = self.build_marker()
-        retried = marker.exists()
+        retried = marker.exists() and not self.published_since(marker)
         if not (needed or retried):
             return False, 0, "", False
         self.state.mkdir(parents=True, exist_ok=True)
-        marker.write_text(now_iso() + "\n")
+        marker.write_text(json.dumps({"started": now_iso(),
+                                      "fingerprint": self.rules_fingerprint()}) + "\n")
         build_s, line = self.build()
         marker.unlink()
         return True, build_s, line, retried
+
+    def published_since(self, marker):
+        """Whether a build published the database after `marker` was written, and the marker is
+        now cleared. A build runs in its own session, so it outlives a refresh killed with
+        SIGKILL and can publish the corpus that refresh wrote before the marker. A run that
+        finds the database newer than the marker and changes the corpus itself builds anyway, so
+        only an unchanged corpus relies on that build. The database gets the check a build gets
+        (check_docs_built raises and keeps the marker), and the privacy rules the marker recorded
+        become its recorded rules."""
+        try:
+            if self.index_file.stat().st_mtime <= marker.stat().st_mtime:
+                return False
+        except OSError:
+            return False
+        self.check_docs_built()
+        try:
+            fingerprint = json.loads(marker.read_text()).get("fingerprint")
+        except (OSError, ValueError, AttributeError):
+            fingerprint = None      # an earlier release wrote only a time
+        if fingerprint:
+            self.build_rules_file().write_text(json.dumps({"fingerprint": fingerprint}))
+        marker.unlink(missing_ok=True)
+        return True
 
     def build(self):
         t = time.time()
@@ -780,12 +869,15 @@ class Index:
         corpus_session = self.dir / "corpus" / "session"
         sess_changed = 0
         n_live = len(live)
-        # The file count catches exchanges of a session that left the index, or whose stored
-        # records an earlier run dropped, whatever this run parsed. The rewrite keeps every
-        # live and held session; only files no stored record backs are removed.
-        stale = corpus_session.exists() and sum(1 for _ in corpus_session.rglob("*.md")) != len(live)
-        if st["new"] or st.get("removed") or stale or tag_stats["tagged"] or rescrubbed \
-                or withheld or not corpus_session.exists():
+        # The corpus is compared with the files the live records name, whatever this run parsed:
+        # a file no live record backs (a session that left the index, or stored records an
+        # earlier run dropped) is `orphaned`, and the rewrite removes it; a live record with no
+        # file yet is `unwritten`. The rewrite keeps every live and held session.
+        on_disk = set(corpus_session.rglob("*.md")) if corpus_session.exists() else set()
+        wanted = {session_tagger.corpus_file(r, corpus_session, PARSE_RULES) for r in live}
+        orphaned, unwritten = bool(on_disk - wanted), bool(wanted - on_disk)
+        if st["new"] or st.get("removed") or orphaned or unwritten or tag_stats["tagged"] \
+                or rescrubbed or withheld or not corpus_session.exists():
             n_live, sess_changed = session_tagger.write_corpus(live, cache, self.tc, corpus_session,
                                                                PARSE_RULES)
         beat()
@@ -802,7 +894,8 @@ class Index:
         if specs or (self.state / "docs-manifest.json").exists():
             docs = doc_corpus.convert_docs(specs, self.dir / "corpus" / "docs",
                                            self.state / "docs-manifest.json", self.scanner,
-                                           full=opts.full, opts=self.doc_options(), root=self.dir)
+                                           full=opts.full, opts=self.doc_options(), root=self.dir,
+                                           missing_hold_s=SETTINGS.docs_missing_hold_hours * 3600)
         beat()
         t_docs = time.time()
         if st["new"] or st.get("removed") or docs["changed"] or docs["removed"] or docs.get("dropped"):
@@ -810,7 +903,7 @@ class Index:
 
         changed = sess_changed + len(docs["changed"]) + len(docs["removed"])
         beat()
-        has_corpus = n_live > 0 or bool(docs["changed"]) or docs["unchanged"] > 0
+        has_corpus = n_live > 0 or bool(docs["changed"]) or docs["unchanged"] > 0 or docs.get("held", 0) > 0
         if has_corpus:
             rules_changed = self.built_under_other_rules()
             try:
@@ -821,15 +914,17 @@ class Index:
                         {"fingerprint": self.rules_fingerprint()}))
             except BaseException:
                 # The old index still holds what this run removed or scrubbed: a session that
-                # left, withheld or rescrubbed records, dropped exchanges, a never-index or
-                # deleted document. A failed or interrupted rebuild, such as one whose remaining
-                # corpus yields no chunks, must not leave that searchable, so after a removal the
-                # old index goes and the next refresh rebuilds it (the build-pending marker
-                # stays). The same goes when the privacy rules changed since the database was
-                # built: it holds text the new rules redact. A run that only added or updated
-                # text under the same rules keeps the old index: it is older than the corpus,
-                # never wider, and the next refresh rebuilds it.
-                if (st.get("removed") or withheld or rescrubbed or stale or docs["removed"]
+                # left, a corpus file no live record backs, withheld or rescrubbed records, an
+                # exchange the scan dropped (one that grew can be dropped for text its indexed
+                # part already held), a never-index, deleted or dropped document. A failed or
+                # interrupted rebuild, such as one whose remaining corpus yields no chunks, must
+                # not leave that searchable, so after a removal the old index goes and the next
+                # refresh rebuilds it (the build-pending marker stays). The same goes when the
+                # privacy rules changed since the database was built: it holds text the new
+                # rules redact. A run that only added exchanges, grew one, or added or updated
+                # documents under the same rules keeps the old index: it is older than the
+                # corpus, never wider, and the next refresh rebuilds it.
+                if (st.get("removed") or withheld or rescrubbed or orphaned or docs["removed"]
                         or rules_changed or st.get("dropped_new") or docs.get("dropped")):
                     self.index_file.unlink(missing_ok=True)
                 raise
@@ -853,7 +948,7 @@ class Index:
                                              routing.REASON_CATCH_ALL: 0}),
             corpus_files_changed=sess_changed, tags=tag_stats, tags_cached=len(cache),
             docs_changed=len(docs["changed"]), docs_removed=len(docs["removed"]),
-            docs_unchanged=docs["unchanged"], doc_errors=docs["errors"],
+            docs_unchanged=docs["unchanged"], docs_held=docs.get("held", 0), doc_errors=docs["errors"],
             doc_removed_reasons=docs.get("removed_reasons", {}),
             doc_entries=docs.get("entries", {}),
             doc_converted_by_type=docs["by_type"],
@@ -1050,9 +1145,28 @@ def print_docs_detail(name, info):
         print("[%s] removed %d doc%s: %s" % (name, n, "" if n == 1 else "s", why))
 
 
+def local_time(epoch):
+    """An epoch time as YYYY-MM-DD HH:MM in the settings' zone."""
+    return datetime.fromtimestamp(epoch, PARSE_RULES.tz).strftime("%Y-%m-%d %H:%M")
+
+
+def missing_text(path, st):
+    """A warning line's text for a docs entry whose folder is missing, from its run counts: how
+    many documents are held and until when, or that they were removed."""
+    if st.get("remove_after"):
+        n = st.get("held", 0)
+        return ("the folder %s is missing (since %s); its %d document%s stay in the index until %s "
+                "and are removed if it is still missing then"
+                % (path, local_time(st.get("missing_since") or 0), n, "" if n == 1 else "s",
+                   local_time(st["remove_after"])))
+    return "the folder %s is missing; its documents are not in the index" % path
+
+
 def docs_entry_warnings(entry, info):
-    """Warning lines about an index's docs entries from a run's per-entry counts: a docs folder
-    that is missing, and files in subfolders no include glob reaches (doc_corpus.uncovered)."""
+    """Warning lines about an index's docs entries from a run's per-entry counts: an allowed
+    name that waives nothing, and a docs folder that is missing. Files in subfolders no include
+    glob reaches are counted only by `index docs list` and `index docs add` (doc_corpus.uncovered
+    walks the whole folder, which a refresh never does)."""
     out = []
     stats = info.get("doc_entries") or {}
     for d in entry.get("docs") or []:
@@ -1064,9 +1178,7 @@ def docs_entry_warnings(entry, info):
             out.append("docs %s: allowed name %s ignored: it was not approved by the owner at a "
                        "terminal, so the never-index rule still applies to it" % (label, n))
         if st.get("missing"):
-            out.append("docs %s: the folder %s is missing" % (label, d["path"]))
-        elif st.get("uncovered"):
-            out.append("docs %s: %s" % (label, doc_corpus.uncovered_text(st["uncovered"])))
+            out.append("docs %s: %s" % (label, missing_text(d["path"], st)))
     return out
 
 
@@ -1424,7 +1536,7 @@ def main(argv=None):
     with _sigterm_as_exit():
         try:
             return _main(sys.argv[1:] if argv is None else list(argv))
-        except doc_corpus.NeverIndexed as e:
+        except (doc_corpus.NeverIndexed, doc_corpus.Excluded) as e:
             sys.exit(str(e))
         except doc_corpus.NotSelected as e:
             try:
@@ -1505,13 +1617,29 @@ def _main(argv):
                                                         SETTINGS.protected_groups) for name in names):
         sys.exit(3)
     if opts.index:
-        return _run_all(reg, names, opts)
+        return _run_all(reg, names, opts, caller=caller)
     with run_lock() as held:
         if not held:
-            print("a refresh run is already in progress; nothing started")
-            sys.exit(0)
+            return _help_running_run(reg, opts, caller)
         # Routing can write sticky session placements, so it runs under the run lock.
-        _run_all(reg, names, opts)
+        _run_all(reg, stalest_first(names), opts, caller=caller)
+
+
+def last_finished(name):
+    """When index `name`'s last refresh finished (ok or not), as epoch seconds; 0 when it never
+    ran or its record cannot be read."""
+    try:
+        info = json.loads((ROOT / name / "state" / "last_run.json").read_text())
+        return datetime.fromisoformat(str(info["finished"])).timestamp()
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return 0.0
+
+
+def stalest_first(names):
+    """`names` in the order a whole-registry run takes them: the index whose last refresh is
+    oldest first, one that never ran before any, ties in registry order. A run cut short, or
+    one so long that scheduled runs only help it, then still reaches the indexes waiting longest."""
+    return sorted(names, key=last_finished)
 
 
 @contextlib.contextmanager
@@ -1520,7 +1648,21 @@ def run_lock():
     lifetime. The kernel drops it when the process exits, however it exits (SIGTERM, the memory
     cap's os._exit, SIGKILL), so it needs no staleness rule and a run of any length keeps it.
     open() makes the descriptor non-inheritable, so a child build never holds it past the run."""
-    path = ROOT / "logs" / "refresh-run.lock"
+    with _flock("refresh-run.lock") as held:
+        yield held
+
+
+@contextlib.contextmanager
+def help_lock():
+    """One helping run at a time (_help_running_run): an flock on logs/refresh-help.lock, with
+    run_lock's lifetime rules."""
+    with _flock("refresh-help.lock") as held:
+        yield held
+
+
+@contextlib.contextmanager
+def _flock(name):
+    path = ROOT / "logs" / name
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a") as fh:
         try:
@@ -1556,12 +1698,90 @@ def _resolve_and_log_routing(reg, opts, names=None):
     return routing_s
 
 
-def _run_all(reg, names, opts):
+def read_run_marker():
+    """logs/refresh_run.json as a dict, or None when it is missing or unreadable."""
+    try:
+        doc = json.loads((ROOT / "logs" / "refresh_run.json").read_text())
+    except (OSError, ValueError):
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def _marker_left(marker):
+    """The index names a running whole-registry run has not reached yet, from its marker; []
+    when the marker shows no run under way."""
+    if not marker or marker.get("ended") is not None or not isinstance(marker.get("left"), list):
+        return []
+    return [n for n in marker["left"] if isinstance(n, str)]
+
+
+def _run_desc(marker, left):
+    """"started TIME, N indexes left" for a running run's marker, or None without a start time."""
+    try:
+        started = datetime.fromtimestamp(float(marker["started"]), PARSE_RULES.tz).isoformat(
+            timespec="seconds")
+    except (TypeError, KeyError, ValueError, OverflowError, OSError):
+        return None
+    return "started %s, %d index%s left" % (started, len(left), "" if len(left) == 1 else "es")
+
+
+def _busy_line(marker, left, helped=False, covered=False):
+    """The line a scheduled run prints when it starts nothing: `helped` when another helping run
+    holds help_lock, `covered` when every index left was refreshed since the run started."""
+    desc = _run_desc(marker, left)
+    if desc is None:
+        return "a refresh run is already in progress; nothing started"
+    why = (", and another run is already refreshing them" if helped
+           else ", each refreshed by another run since it started" if covered else "")
+    return "a refresh run is already in progress (%s%s); nothing started" % (desc, why)
+
+
+def _help_running_run(reg, opts, caller=None):
+    """A whole-registry run that finds another one holding the run lock. It refreshes the
+    indexes that run has not reached, from the end of its queue, so one long run does not leave
+    every other index waiting for it; at most one such helper runs at a time (help_lock). Two
+    refreshes of one index never overlap: the index's own Lock refuses the second, and each run
+    passes over an index the other has reached (the marker's `left` list, refreshed_since)."""
+    marker = read_run_marker()
+    left = [n for n in _marker_left(marker) if n in reg["indexes"]]
+    with help_lock() as free:
+        # An index an earlier helping run (or a refresh by hand) refreshed since the running run
+        # started is not refreshed again.
+        try:
+            started = float(marker["started"])
+        except (TypeError, KeyError, ValueError):
+            started = None
+        todo = [n for n in left if started is None or not refreshed_since(n, started)]
+        if not todo or not free:
+            print(_busy_line(marker, left, helped=bool(left) and not free,
+                             covered=bool(left) and free))
+            sys.exit(0)
+        print("a refresh run is already in progress (%s); this run refreshes the indexes it has "
+              "not reached, from the end of its queue" % _run_desc(marker, left), flush=True)
+        _run_all(reg, list(reversed(todo)), opts, caller=caller, helping=True)
+
+
+def protected_groups_now():
+    """The protected groups as the settings say now: those this process loaded, and those
+    settings.toml names at this moment (it may have changed during a long run)."""
+    try:
+        fresh = fleetwatch_settings.indexer().protected_groups
+    except Exception:
+        fresh = frozenset()
+    return frozenset(SETTINGS.protected_groups) | frozenset(fresh)
+
+
+def _run_all(reg, names, opts, caller=None, helping=False):
+    """Refresh `names` in order. A whole-registry run (no opts.index) writes the run marker and
+    passes over an index another run refreshed since it started; a helping run (`helping`) takes
+    only the indexes the running run's marker still lists as not reached."""
+    from fleetwatch import indexes
     t0, done = time.time(), []
-    mark = not opts.index
+    mark = not opts.index and not helping
+    agent = indexes.is_agent_caller(caller if caller is not None else indexes.classify_caller())
     print("=== run started %s (%d indexes)" % (now_iso(), len(names)), flush=True)
     if mark:
-        write_run_marker(t0, None, done)
+        write_run_marker(t0, None, done, left=names)
     try:
         routing_s = _resolve_and_log_routing(reg, opts, names)
     except BaseException as e:
@@ -1569,12 +1789,30 @@ def _run_all(reg, names, opts):
             write_run_marker(t0, time.time(), done, error=str(e) or type(e).__name__)
         raise
     if mark:
-        write_run_marker(t0, None, done, routing_s=routing_s)
+        write_run_marker(t0, None, done, routing_s=routing_s, left=names)
     failed, skipped = [], []
-    for name in names:
+    for i, name in enumerate(names):
+        if mark:
+            write_run_marker(t0, None, done, routing_s=routing_s, current=name, left=names[i + 1:])
+        if helping and name not in _marker_left(read_run_marker()):
+            print("[%s] the running refresh run has reached it; skipped" % name, flush=True)
+            skipped.append(name)
+            continue
+        if mark and not (getattr(opts, "full", False) or getattr(opts, "build", False)) \
+                and refreshed_since(name, t0):
+            print("[%s] refreshed by another run since this run started; skipped" % name, flush=True)
+            skipped.append(name)
+            continue
         entry = current_entry(reg, name)
         if entry is None:
             print("[%s] removed from the registry since this run started; skipped" % name, flush=True)
+            skipped.append(name)
+            continue
+        # The run was checked against the trust guard when it started; an index moved into a
+        # protected group since then is checked again before it is touched.
+        if agent and fleetwatch_settings.is_protected(entry.get("group"), protected_groups_now()):
+            print("[%s] refused: its group is protected and an agent started this run; skipped"
+                  % name, flush=True)
             skipped.append(name)
             continue
         res = run_one(dict(reg, indexes=dict(reg["indexes"], **{name: entry})), name, opts)
@@ -1587,8 +1825,6 @@ def _run_all(reg, names, opts):
         else:
             failed.append(name)
             record_streak(name, last_error(name))
-        if mark:
-            write_run_marker(t0, None, done, routing_s=routing_s)
     t_end = time.time()
     if mark:
         write_run_marker(t0, t_end, done, routing_s=routing_s)
@@ -1645,16 +1881,19 @@ def refreshed_since(name, t0):
         return False
 
 
-def write_run_marker(started, ended, finished, routing_s=None, error=None):
+def write_run_marker(started, ended, finished, routing_s=None, error=None, current=None, left=()):
     """logs/refresh_run.json: when the last `refresh --all` run started and ended (None while it runs),
-    how long routing took, the index names it finished, and an error if routing failed. Times and names
-    only (plus any routing error). The board reads it to tell a long run in progress from a stopped
-    schedule. Written atomically, so a reader never sees half a file."""
+    how long routing took, the index names it finished, the index it is refreshing (`current`), the
+    names it has not reached (`left`), and an error if routing failed. Times and names only (plus any
+    routing error). The board reads it to tell a long run in progress from a stopped schedule, and a
+    scheduled run that finds this one running reads `left`. Written atomically, so a reader never sees
+    half a file."""
     path = ROOT / "logs" / "refresh_run.json"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(path.name + ".tmp")
-        doc = dict(started=started, ended=ended, finished=list(finished), routing_s=routing_s)
+        doc = dict(started=started, ended=ended, finished=list(finished), routing_s=routing_s,
+                   current=current, left=list(left))
         if error is not None:
             doc["error"] = str(error)
         tmp.write_text(json.dumps(doc, indent=1))

@@ -31,6 +31,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 CONV_VERSION = 2          # bump when any converter's output changes; forces a full reconvert
@@ -248,6 +249,11 @@ class NotSelected(ValueError):
 
 class NeverIndexed(NotSelected):
     """convert_docs(only=PATH) named a file the never-index rule skips; no docs entry can add it."""
+
+
+class Excluded(NotSelected):
+    """convert_docs(only=PATH) named a file a docs entry's include globs select and its exclude
+    globs leave out; the message names the glob."""
 
 
 def sha1_file(p):
@@ -873,7 +879,9 @@ def glob_part_regex(part):
         elif j > 0:
             body = part[i + 1:j]
             neg = body.startswith("!")
-            body = (body[1:] if neg else body).replace("\\", "\\\\")
+            # A `]` or `[` in the class is literal (a leading `]` is how a glob writes one), and
+            # a negated class's body follows `^/` in the regex, so each is escaped.
+            body = (body[1:] if neg else body).replace("\\", "\\\\").replace("]", "\\]").replace("[", "\\[")
             if body.startswith("^"):
                 body = "\\" + body
             out.append("[^/%s]" % body if neg else "[%s]" % body)
@@ -906,6 +914,11 @@ def glob_regex(glob):
     return re.compile(rx + r"\Z", re.I)
 
 
+def exclude_glob(rel, globs):
+    """The first of the exclude `globs` that leaves out the path `rel` (excluded_by), or None."""
+    return next((g for g in globs or [] if excluded_by(rel, [glob_regex(g)])), None)
+
+
 def excluded_by(rel, exclude_res):
     """Whether a path relative to the docs folder, or one of the folders it sits in, matches an
     exclude glob, so `drafts` and `**/attendance` leave out a whole folder."""
@@ -920,6 +933,9 @@ REMOVED_NEVER = "the never-index rule"
 REMOVED_EXCLUDED = "excluded by its docs entry's exclude globs"
 REMOVED_ENTRY = "its docs entry is no longer in the registry"
 REMOVED_MISSING = "its docs folder is missing"
+# How long a docs folder missing as a whole keeps its documents (settings.toml [docs]
+# missing_hold_hours overrides it), counted from the first run that found it missing.
+DEFAULT_MISSING_HOLD_S = 72 * 3600
 REMOVED_GONE = "deleted, or no longer selected by its docs entry's include globs"
 REMOVED_DROPPED = "dropped by the privacy scan"
 REMOVED_RENAMED = "converted again under a new name"
@@ -989,11 +1005,21 @@ def entry_key(path):
     return hashlib.sha256(os.path.realpath(os.path.expanduser(str(path))).encode("utf-8")).hexdigest()[:16]
 
 
-def uncovered(spec, chosen, private_path_re=None):
+# uncovered() walks the whole docs folder, so only commands a person runs count it (`index docs
+# list`, `index docs add`), never a refresh; it stops at UNCOVERED_LIMIT files. A count of
+# UNCOVERED_LARGE or more is more likely depth globs kept short on purpose (a folder of vendored
+# checkouts) than a mistake, and the warning says so.
+UNCOVERED_LIMIT = 10000
+UNCOVERED_LARGE = 1000
+
+
+def uncovered(spec, chosen, private_path_re=None, limit=None):
     """{include glob's last part: count} of files in the docs folder's subfolders whose name
     matches the last part of one of the entry's include globs, but that no include glob reaches:
     not in `chosen` (every file discover saw for this entry). Files the never-index rule, an
-    exclude glob or SKIP_DIRS leave out are not counted; they are left out on purpose."""
+    exclude glob or SKIP_DIRS leave out are not counted; they are left out on purpose. The walk
+    stops once the counts reach `limit` (default UNCOVERED_LIMIT; 0: no limit)."""
+    limit = UNCOVERED_LIMIT if limit is None else limit
     base = Path(os.path.expanduser(spec["path"]))
     if not base.is_dir():
         return {}
@@ -1018,19 +1044,32 @@ def uncovered(spec, chosen, private_path_re=None):
                                        allow=allow)):
                 continue
             out[last] = out.get(last, 0) + 1
+            if limit and sum(out.values()) >= limit:
+                return out
     return out
 
 
-def uncovered_text(counts):
-    """A warning line's text for uncovered() counts, or "" when there are none."""
-    if not counts:
+def uncovered_text(counts, deep_ok=False, limit=None):
+    """A warning line's text for uncovered() counts, or "" when there are none or the entry's
+    `deep_ok` acknowledges files below its globs' depth. A count of UNCOVERED_LARGE or more says
+    the depth globs may be deliberate; a count that reached `limit` (default UNCOVERED_LIMIT)
+    reads "at least"."""
+    if not counts or deep_ok:
         return ""
+    limit = UNCOVERED_LIMIT if limit is None else limit
     n = sum(counts.values())
     which = (" or ".join("%r (%d)" % kv for kv in counts.items()) if len(counts) > 1
              else "%r" % next(iter(counts)))
+    widen = " ".join("--include '**/%s'" % g for g in counts)
+    if n >= UNCOVERED_LARGE:
+        return ("%s%d files in subfolders match %s but no include glob reaches them. Include globs "
+                "that stop at a depth are often deliberate, to leave out vendored or checked-out "
+                "trees: if so, acknowledge it with `index docs add NAME --docs PATH --deep-ok` and "
+                "this warning stops; if not, add %s"
+                % ("at least " if limit and n >= limit else "", n, which, widen))
     return ("%d file%s in subfolders match%s %s but no include glob reaches %s; add %s"
             % (n, "" if n == 1 else "s", "es" if n == 1 else "", which,
-               "it" if n == 1 else "them", " ".join("--include '**/%s'" % g for g in counts)))
+               "it" if n == 1 else "them", widen))
 
 
 def discover_entry(spec, opts=None, skipped=None, private_path_re=None, never=None,
@@ -1084,7 +1123,7 @@ def options_key(opts):
 
 
 def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=False, opts=None,
-                 root=None):
+                 root=None, missing_hold_s=None):
     """Convert changed documents. `only` (a path) limits the run to that one source file and
     skips the deletion sweep. Returns dict(changed, removed, unchanged, errors, categories,
     skipped, by_type, dropped_columns, dropped). `opts` overrides DEFAULT_OPTS (the index's
@@ -1102,7 +1141,15 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
 
     `root` is the index's data folder (default: the corpus folder's parent). When the corpus
     folder or a folder between `root` and it is a symbolic link, nothing is converted, written
-    or swept (ValueError)."""
+    or swept (ValueError).
+
+    A docs entry whose whole folder is missing (an unmounted cloud drive, a renamed folder) keeps
+    its documents for `missing_hold_s` seconds (default DEFAULT_MISSING_HOLD_S) from the first
+    run that found it missing: they stay in the manifest and the corpus, counted in `held` and
+    in the entry's counts (`held`, `missing_since`, `remove_after`). Past the hold they are
+    removed under REMOVED_MISSING. Under changed scan or conversion rules nothing is held, since
+    a document that cannot be read cannot be scrubbed again. The manifest's `_missing` keeps each
+    missing entry's first-seen time, by entry_key."""
     root = Path(corpus_dir).parent if root is None else Path(root)
     link = link_below(root, corpus_dir)
     if link is not None:
@@ -1123,9 +1170,10 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
     private_re = getattr(getattr(scanner, "rules", None), "private_path_re", None)
     never, excluded = [], []
     entries_stats = {}
+    # No uncovered() walk here: a refresh reads only as deep as the include globs reach.
     for spec in specs:
         got, stats = discover_entry(spec, ctx.opts, found_skipped, private_re, never, excluded,
-                                    coverage=only is None)
+                                    coverage=False)
         entries_stats[entry_key(spec["path"])] = stats
         for p, label, rel in got:
             files[manifest_key(p)] = (p, label, rel)
@@ -1139,7 +1187,12 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
     new_entries = dict(stored) if only else {}
     res = dict(changed=[], removed=[], unchanged=0, errors=[], categories={}, skipped=skipped,
                by_type={}, dropped_columns=ctx.dropped, recalculated=0, recalc_failed=0,
-               dropped=[], never_index=len(never), removed_reasons={}, entries=entries_stats)
+               dropped=[], never_index=len(never), removed_reasons={}, entries=entries_stats,
+               held=0)
+    was_missing = manifest.get("_missing") if isinstance(manifest.get("_missing"), dict) else {}
+    missing_now = was_missing if only else {}
+    held = {} if only else _held_documents(specs, entries_stats, stored, files, scanner, was_missing,
+                                           missing_now, rules_changed, missing_hold_s)
 
     def removed(out, why):
         res["removed"].append(out)
@@ -1151,10 +1204,24 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
         want = str(want_path)
         targets = {k: v for k, v in files.items() if str(v[0].resolve()) == want}
         if not targets:
+            for spec in specs:
+                base = Path(os.path.expanduser(spec["path"]))
+                if any(str(Path(x).resolve()) == want for x in excluded) and want_path.is_relative_to(base.resolve()):
+                    g = exclude_glob(want_path.relative_to(base.resolve()), spec.get("exclude"))
+                    if g is not None:
+                        raise Excluded("%s is left out by the exclude glob %r of docs entry %s, so it is "
+                                       "not indexed; remove that glob from the entry to index it"
+                                       % (only, g, spec_label(spec)))
             is_file = not want_path.is_dir()
+            # The allowed names of the entries whose folder holds the file waive the folder test,
+            # as they do when discover walks that folder.
+            allow = frozenset().union(*(
+                allowed_names(s) for s in specs
+                if want_path.is_relative_to(Path(os.path.expanduser(s["path"])).resolve())
+                or only_path.absolute().is_relative_to(Path(os.path.expanduser(s["path"])).absolute())))
             if (any(str(Path(n).resolve()) == want for n in never)
-                    or never_index_hit(only_path.absolute().parts, private_re, is_file=is_file)
-                    or never_index_hit(want_path.parts, private_re, is_file=is_file)):
+                    or never_index_hit(only_path.absolute().parts, private_re, is_file=is_file, allow=allow)
+                    or never_index_hit(want_path.parts, private_re, is_file=is_file, allow=allow)):
                 raise NeverIndexed("%s is skipped by the never-index rule (a folder or file name that "
                                    "marks roster, grade, identity or instructor material), so it "
                                    "is never indexed" % only)
@@ -1263,13 +1330,16 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
                 res["categories"][c] = res["categories"].get(c, 0) + n
     if only is None:
         wanted = {e["out"] for k, e in new_entries.items() if k in files and e.get("out")}
+        wanted |= {e["out"] for e in held.values()}
         why_removed = removal_reasons(specs, scanner, never, excluded)
         gone = {e["out"]: why_removed(k, e["out"]) for k, e in stored.items()
-                if k not in files and e.get("out")}
+                if k not in files and k not in held and e.get("out")}
         for k, e in list(new_entries.items()):
             if k not in files:
                 removed(e.get("out") or k, why_removed(k, e.get("out")))
                 del new_entries[k]
+        new_entries.update(held)
+        res["held"] = len(held)
         if corpus_dir.exists():
             for p in corpus_dir.rglob("*.md"):
                 rp = str(p.relative_to(corpus_dir))
@@ -1281,6 +1351,46 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     manifest_path.write_text(json.dumps(dict(_scan_version=stored_version if only else scanner.version,
                                              _conv=manifest.get("_conv") if only else conv_key,
-                                             files=new_entries),
+                                             files=new_entries, _missing=missing_now),
                                         indent=1))
     return res
+
+
+def _held_documents(specs, entries_stats, stored, files, scanner, was_missing, missing_now,
+                    rules_changed, hold_s):
+    """{manifest key: stored entry} of the documents convert_docs keeps for docs entries whose
+    folder is missing as a whole and still within the hold; records each missing entry's
+    first-seen time in `missing_now` and its hold in its counts. A document is matched to its
+    entry by the first folder of its corpus path, the entry's label as scrub_names spells it, and
+    is held only when no entry whose folder is present has that label."""
+    if not any((entries_stats.get(entry_key(s["path"])) or {}).get("missing") for s in specs):
+        return {}
+    hold_s = DEFAULT_MISSING_HOLD_S if hold_s is None else hold_s
+    now = time.time()
+    spelled = scrub_names(scanner, {spec_label(s) for s in specs})
+    present, holding = set(), {}
+    for spec in specs:
+        label = spelled[spec_label(spec)][0].casefold()
+        key = entry_key(spec["path"])
+        st = entries_stats.get(key) or {}
+        if not st.get("missing"):
+            present.add(label)
+            continue
+        try:
+            since = float(was_missing.get(key, now))
+        except (TypeError, ValueError):
+            since = now
+        missing_now[key] = since
+        st["missing_since"] = since
+        if not rules_changed and now - since < hold_s:
+            st["remove_after"], st["held"] = since + hold_s, 0
+            holding[label] = st
+    out = {}
+    for k, e in stored.items():
+        if k in files or not e.get("out"):
+            continue
+        label = Path(e["out"]).parts[0].casefold()
+        if label in holding and label not in present:
+            out[k] = e
+            holding[label]["held"] += 1
+    return out

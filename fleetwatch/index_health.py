@@ -250,9 +250,24 @@ def _corpus_files(root, name, stamp, cache):
 
 
 def _lock_age(root, name):
-    """Seconds since the index's refresh lock was last touched, None when it holds none."""
-    mtime = _mtime(os.path.join(root, name, "state", "refresh.lock.d"))
-    return None if mtime is None else max(time.time() - mtime / 1e9, 0)
+    """Seconds since the index's refresh lock was last touched, None when it holds none or the
+    process the lock records is gone (the next refresh breaks such a lock)."""
+    path = os.path.join(root, name, "state", "refresh.lock.d")
+    mtime = _mtime(path)
+    if mtime is None:
+        return None
+    try:
+        pid = int(Path(path, "pid").read_text(encoding="utf-8").strip())
+    except (OSError, ValueError, UnicodeDecodeError):
+        pid = None
+    if pid is not None and pid > 0:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return None
+        except PermissionError:
+            pass
+    return max(time.time() - mtime / 1e9, 0)
 
 
 RUN_MARKER = os.path.join("logs", "refresh_run.json")

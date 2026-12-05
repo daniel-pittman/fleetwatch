@@ -61,6 +61,9 @@ it, because a guess could scrub less than you asked for or rename every stored e
 
     [docs]
     column_denylist = ["..."]         # replaces the composed default (core plus packs)
+    missing_hold_hours = 72           # a docs folder that is missing as a whole (an unmounted
+                                      # drive) keeps its documents this long after the first
+                                      # refresh that found it missing; 0 removes them at once
 
     [tagger]
     default_guidance_file = "x.txt"   # replaces the built-in summary guidance (or
@@ -221,6 +224,7 @@ def is_protected(group, protected):
     key = str(group or "").strip().casefold()
     return any(key == str(g).strip().casefold() for g in protected)
 DEFAULT_OWNER_KIND = "owner"
+DEFAULT_MISSING_HOLD_HOURS = 72
 # The other canonical sender kinds; the owner's kind may not take one of these names.
 RESERVED_KINDS = frozenset(("heartbeat", "subagent", "peer-session", "other", "interrupt"))
 KIND_RE = re.compile(r"[a-z][a-z0-9_-]*")
@@ -286,6 +290,7 @@ class IndexerSettings:
                                     # None: same as index_root
     catch_all_index: str = None     # optional index name for unrouted agent runs (protected group)
     routing_sources: tuple = None   # None: provider defaults; else ((provider, (Path, ...)), ...)
+    docs_missing_hold_hours: float = 72.0   # [docs] missing_hold_hours
 
     @property
     def owner_display(self):
@@ -388,6 +393,10 @@ def indexer(raw=None, cfg_dir=None):
     cols = docs.get("column_denylist")
     if cols is not None:
         cols = _strs(docs, "column_denylist", "docs.", ())
+    hold = docs.get("missing_hold_hours", DEFAULT_MISSING_HOLD_HOURS)
+    if isinstance(hold, bool) or not isinstance(hold, (int, float)) or hold != hold \
+            or hold < 0 or hold == float("inf"):
+        raise SettingsError("settings.toml: docs.missing_hold_hours must be a number of hours, 0 or more")
 
     tg = _table(raw, "tagger")
     guidance = _str(tg, "default_guidance", "tagger.")
@@ -429,4 +438,5 @@ def indexer(raw=None, cfg_dir=None):
         projects_dir=projects, build_python=build_py, heartbeat_patterns=beats,
         automated_prefixes=prefixes, protected_groups=protected, group_guess=tuple(guess.items()),
         rule_packs=tuple(packs), column_denylist=cols, default_guidance=guidance,
-        config_root=cfg_root, catch_all_index=catch_all, routing_sources=rsources)
+        config_root=cfg_root, catch_all_index=catch_all, routing_sources=rsources,
+        docs_missing_hold_hours=float(hold))
