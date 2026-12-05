@@ -1660,6 +1660,50 @@ class LockTests(LockWorld):
         self.assertIn("warning: resuming without a lock, as %s cannot be used:" % self.lock_file(s), err)
         self.assertGreater(len(self.lock_file(s)), 120)
 
+    def assert_unlocked_once(self, s, culprit, why):
+        code, out, err, _, ex = self.run_go(s)
+        self.assertEqual(code, 0, out + err)
+        ex.assert_called_once()
+        self.assertEqual(err.strip().splitlines(),
+                         ["warning: resuming without a lock, as %s cannot be used: %s" % (culprit, why)])
+
+    def test_a_lock_folder_others_can_write_is_not_trusted(self):
+        s, _ = self.transcript("Open Folder")
+        folder = os.path.dirname(self.lock_file(s))
+        os.makedirs(folder)
+        os.chmod(folder, 0o777)
+        self.assert_unlocked_once(s, folder, "others can write to it")
+        self.assertFalse(os.path.exists(self.lock_file(s)), "a lock file was made in an untrusted folder")
+        os.chmod(folder, 0o720)
+        self.assert_unlocked_once(s, folder, "others can write to it")
+
+    def test_a_lock_folder_that_is_a_link_or_someone_elses_is_not_trusted(self):
+        s, _ = self.transcript("Linked Folder")
+        folder = os.path.dirname(self.lock_file(s))
+        real = self.mkdir("elsewhere")
+        os.chmod(real, 0o700)
+        os.symlink(real, folder)
+        self.assert_unlocked_once(s, folder, "it is not a folder of its own")
+        self.assertEqual(os.listdir(real), [])
+        os.remove(folder)
+        os.makedirs(folder, mode=0o700)
+        with mock.patch.object(os, "geteuid", return_value=os.geteuid() + 1):
+            self.assert_unlocked_once(s, folder, "another user owns it")
+        self.assertFalse(os.path.exists(self.lock_file(s)))
+
+    def test_a_lock_file_that_is_not_a_regular_file_is_not_trusted(self):
+        s, _ = self.transcript("Pipe Lock")
+        os.makedirs(os.path.dirname(self.lock_file(s)), mode=0o700)
+        os.mkfifo(self.lock_file(s), 0o600)
+        self.assert_unlocked_once(s, self.lock_file(s), "it is not a regular file of yours")
+        os.remove(self.lock_file(s))
+        open(self.lock_file(s), "w").close()
+        # Only the file's owner differs: the folder passes, the file is refused before any flock is taken.
+        with mock.patch.object(resume, "_untrusted_folder", return_value=None), \
+                mock.patch.object(os, "geteuid", return_value=os.geteuid() + 1), \
+                mock.patch.object(resume.fcntl, "flock", side_effect=AssertionError("flock reached")):
+            self.assert_unlocked_once(s, self.lock_file(s), "it is not a regular file of yours")
+
     def test_resumes_with_different_state_folders_share_one_lock(self):
         # The lock sits beside the transcripts, so every fleetwatch that can reach the transcript finds it,
         # whatever its own state or config folder.

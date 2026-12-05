@@ -13,6 +13,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import sys
 import time
 
@@ -529,15 +530,23 @@ def reserve(entry, paths):
     path = lock_path(paths, sid)
     # Fails open: a read-only or broken lock folder would otherwise stop every resume, and the race the
     # lock closes needs two resumes of one session within seconds of each other.
+    folder = os.path.dirname(path)
     try:
-        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        untrusted = _untrusted_folder(folder)
     except OSError as exc:
-        return _unlocked(os.path.dirname(path), exc)
+        return _unlocked(folder, exc)
+    if untrusted:
+        return _unlocked(folder, untrusted)
     try:
         fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     except OSError as exc:
         return _unlocked(path, exc)
     try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid():
+            os.close(fd)
+            return _unlocked(path, "it is not a regular file of yours")
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         try:
@@ -559,6 +568,20 @@ def reserve(entry, paths):
     except OSError:
         pass
     return fd
+
+
+def _untrusted_folder(folder):
+    """Why an existing lock folder cannot be trusted, or None. Anyone who can write to it could swap a
+    session's lock file and let two resumes through, so it must be a real folder (not a link) that this
+    user owns and that no group or other user can write."""
+    st = os.lstat(folder)
+    if not stat.S_ISDIR(st.st_mode):
+        return "it is not a folder of its own"
+    if st.st_uid != os.geteuid():
+        return "another user owns it"
+    if st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        return "others can write to it"
+    return None
 
 
 def _unlocked(what, why):
