@@ -545,7 +545,7 @@ fleetwatch status clear --upcoming
 fleetwatch status clear --questions
 ```
 
-`done`, `remove` and `answer` accept an item ID prefix of at least four characters or a unique part of its text. An empty or ambiguous match is refused, with candidates listed. `todo remove` and `clear` are intentional removals; use `show` first to review the current file.
+`done`, `remove` and `answer` accept an item ID prefix of at least four characters or a unique part of its text. An empty or ambiguous match is refused, with candidates listed. `todo remove` and `clear` are intentional removals. `fleetwatch status clear --upcoming` explicitly clears every `upcoming` item without `--drop`. Use `show` first to review the current file.
 
 `done`, `remove`, `answer` and both `edit` commands take an ID or a unique part of the text. `todo edit` changes only the fields given (`--due`, `--text`, `--kind`), keeps the item's ID, and prints what changed, for example `changed abcd1234: due 2026-12-04 -> 2026-12-11`. It cannot clear a due date, and it accepts a later one without `--change`. A stored to-do with no due date needs `--due` with any edit. `question add` and `question edit --text` refuse empty text. `question edit --text` rewords a question and keeps its ID and `since`. An edit that changes nothing says so, exits 0 and writes nothing; an unknown ID exits nonzero and changes nothing.
 
@@ -567,8 +567,8 @@ echo '{"working_on": "adding retry to the invoice job", "questions": ["Should re
 - It writes `~/.claude/state/fleetwatch/<slug-of-current-name>.json` atomically, then deletes any other file in that folder with the same `sessionId` (the file under the old name after a rename). Other files with a different or missing `sessionId` are left alone.
 - A stopped session's status file under the same name is taken over by the new session, preserving its fields and item IDs on the first write. If both sessions are live, the command refuses the write and asks you to `/rename` one of them.
 - A session that already has a status file and is renamed onto a stopped session's name keeps its own file. On its next write the stopped session's open upcoming items, questions and watches are carried into it, keeping their IDs (an item whose ID it already holds, a done item, and a watch it already declares are skipped), and the write prints what was carried. The stopped file is moved to `.pruned/` unchanged, where `fleetwatch prune --restore NAME` can bring it back once no newer file holds that name.
-- Every stored upcoming item is protected from silent removal, completion by omission, or postponement. Pass `--drop ID-OR-TEXT` for an intentional removal. Pass `--change ID-OR-TEXT` to postpone an item or change its text or kind under the same ID. An open item with a due date must keep a due date, even with `--change`. The command reports removed questions and upcoming items.
-- To remove a stored item with an unreadable due date, omit it and pass `--drop ID-OR-TEXT`, or run `fleetwatch status todo done ID`.
+- Every stored upcoming item is protected from silent removal, completion by omission, or postponement. Pass `--drop ID-OR-TEXT` for an intentional removal. Pass `--change ID-OR-TEXT` to postpone an item or change its text or kind. An open item with a due date must keep a due date, even with `--change`. The command reports removed questions, upcoming items and reminders.
+- Include an item with `done: true` in a full write to mark explicit completion, just like `fleetwatch status todo done`. A completion needs no `--drop` or due date, even if the stored date is unreadable.
 - An `upcoming` item accepts `what`, `due`, `kind`, `id` and `done`. A date under `when`, `date`, `by` or `deadline` gets "did you mean due?". Unknown keys and unknown kinds are refused.
 - It refuses, exit 3 with nothing written, when the calling session looks like a helper. That includes a registry name that matches a worktree or run ID (`wt-`, `run-`, `t<N>-`, a bare ID) or an entrypoint starting with `sdk-`. The session that started the helper reports for it. `--force` writes anyway.
 - An interactive session with a generated name reports under its folder name and the first eight characters of its session ID, such as `billing abcd1234`. The board marks it `unnamed: /rename it`. After `/rename`, the next write moves the file to the chosen name.
@@ -592,7 +592,7 @@ An unchanged undated item already in the session's file can be resubmitted. `wri
 
 Existing status files still load, and future writes strip stored `yours` keys. Update scheduled payloads to omit `yours` and give new to-dos due dates. Update consumers of `fleetwatch --json` to stop reading the removed field.
 
-Stored `remind` strings can be carried forward and warn once per entry. To add a reminder or give an existing reminder a date, put it in `upcoming` with a `due` date and remove any original entry from `remind`.
+Stored `remind` strings are protected from omission and warn once per carried entry. To give one a date, move it to `upcoming` with the same text, `kind` set to `todo`, and a `due` date. To remove one deliberately, omit it and pass `--drop` with its unique text. Add new reminders in `upcoming` with a `due` date.
 
 ## Watches
 
