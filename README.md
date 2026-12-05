@@ -359,7 +359,7 @@ Tab 6 lists the options the board can change for you, so you need not find the f
 | Review message | `[jump] review_message` | the review prompt | one line Ctrl-T types into a session before jumping to it |
 | Opening tab | `[board] start_tab` | `needs` | the tab the board opens on: `needs`, `todos`, `sessions`, `resume`, `indexes` or `settings`; read when the board starts |
 | Refresh interval | `[board] interval` | `5` | seconds between refreshes, 1 to 3600; read on every refresh; the `--interval` flag wins |
-| To-do look-ahead | `[board] horizon_days` | `21` | how many days ahead the COMING UP list reaches before it folds later items into "N more" (`--once` and `--json`; the tabs list every dated item), 21 to 3650; read on every refresh; the `--horizon` flag wins |
+| To-do look-ahead | `[board] horizon_days` | `all` | hides dated to-dos due more than this many days out on Your to-dos, rows and counts alike: a whole number of days, 1 to 3650, or `all`; overdue, due-today and undated items never hide; the To-dos tab's sort line says how many are hidden; read on every refresh; `--once` and `--json` keep their own `--horizon` window |
 | Name suffixes | `[board] name_suffixes` | none | words cut from the end of session names; display only (see Settings) |
 
 - **Enter** opens a box holding the current value. It checks the value as you type and shows why one is refused (for the review message: a line break, a tab or another control character, an empty value, more than 2,000 characters; for a number: not a whole number or out of range); a pasted line break is refused outright. Enter saves only a valid value, and Esc leaves the file alone. Saving the default while the key is unset writes nothing, so a later release's better default still reaches you, and the option shows no star.
@@ -1081,7 +1081,7 @@ The board's own preferences live in `[board]` and can also be set on the Setting
 [board]
 start_tab = "needs"    # needs, todos, sessions, resume, indexes or settings; read when the board starts
 interval = 5           # seconds between refreshes, 1 to 3600; --interval overrides it
-horizon_days = 21      # how far ahead the COMING UP list of --once and --json reaches, 21 to 3650; --horizon overrides it
+horizon_days = 14      # hide dated to-dos due more than this many days out, 1 to 3650, or "all" (the default); --once and --json keep --horizon
 ```
 
 The timeline names each item's session in a short column. If your session names share a trailing word, list it and the column drops it (whole words, at the end of the name, one per name, none containing a space); an edit applies at the next draw, and a value that is not a list is ignored, as is any entry that is not a single word:

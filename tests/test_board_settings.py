@@ -10,6 +10,7 @@ from unittest import mock
 os.environ.setdefault("FLEETWATCH_NO_MIGRATE", "1")
 sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+import standin  # noqa: E402
 import test_app  # noqa: E402,F401  (sets FLEETWATCH_CONFIG_DIR before fleetwatch reads it)
 from test_app import World  # noqa: E402
 from fleetwatch import __main__ as cli, app as fapp, data, settings, settings_edit as se, views  # noqa: E402
@@ -24,14 +25,14 @@ class Defaults(unittest.TestCase):
     def test_each_default_is_what_the_board_does_with_no_setting(self):
         self.assertEqual(settings.start_tab({}), 0)
         self.assertEqual(settings.board_interval({}), 5.0)
-        self.assertEqual(settings.horizon_days({}), 21)
+        self.assertIsNone(settings.look_ahead_days({}))       # unset means all
         self.assertEqual(settings.name_suffixes({}), [])
         self.assertEqual(data.DEFAULT_INTERVAL_S, 5.0)
         self.assertEqual(data.DEFAULT_HORIZON_DAYS, 21)
         self.assertEqual(settings.DEFAULT_START_TAB, settings.BOARD_TABS[0])
 
     def test_each_option_lists_its_default_and_the_default_passes_its_own_validator(self):
-        wanted = {"start_tab": "needs", "interval": 5, "horizon_days": 21, "name_suffixes": []}
+        wanted = {"start_tab": "needs", "interval": 5, "horizon_days": "all", "name_suffixes": []}
         for key, default in wanted.items():
             opt = se.option("board", key)
             self.assertEqual(opt.default, default)
@@ -52,13 +53,17 @@ class Validators(unittest.TestCase):
         for bad in ("", "tab", "7", 3, None, ["needs"]):
             self.assertIn("must be one of needs, todos", settings.check_start_tab(bad), bad)
 
-    def test_interval_and_look_ahead_are_whole_numbers_in_a_range(self):
-        for check, ok, bad in ((settings.check_interval, (1, 5, 3600), (0, -1, 3601, 2.5, "5", True)),
-                               (settings.check_horizon_days, (21, 90, 3650), (20, 0, 3651, 30.0, "30", False))):
-            for v in ok:
-                self.assertIsNone(check(v), v)
-            for v in bad:
-                self.assertIsNotNone(check(v), v)
+    def test_interval_is_a_whole_number_in_a_range(self):
+        for v in (1, 5, 3600):
+            self.assertIsNone(settings.check_interval(v), v)
+        for v in (0, -1, 3601, 2.5, "5", True):
+            self.assertIsNotNone(settings.check_interval(v), v)
+
+    def test_look_ahead_is_all_or_a_whole_number_of_days_in_a_range(self):
+        for v in (1, 14, 3650, "all", " ALL "):
+            self.assertIsNone(settings.check_look_ahead(v), v)
+        for v in (0, -3, 3651, 2.5, "7", "soon", "", True, False, None, [7]):
+            self.assertIn("1 to 3650, or all", settings.check_look_ahead(v), v)
 
     def test_a_suffix_word_is_one_nonempty_word(self):
         self.assertIsNone(settings.check_suffix_word("Team"))
@@ -73,7 +78,15 @@ class Validators(unittest.TestCase):
         self.assertIn("whole number", se.option("board", "interval").check(True))
         self.assertIn("whole number", se.option("board", "interval").check("5"))
         self.assertIn("list", se.option("board", "name_suffixes").check("Team"))
-        self.assertIsNotNone(se.option("board", "horizon_days").check(20))
+        look = se.option("board", "horizon_days")
+        self.assertIsNotNone(look.check(0))
+        self.assertIsNone(look.check("all"))
+        self.assertEqual(look.parse(" 7 "), (7, None))
+        self.assertEqual(look.parse("ALL"), ("all", None))
+        self.assertIsNotNone(look.problem("soon"))
+        self.assertIsNone(look.problem("14"))
+        self.assertFalse(look.differs("ALL"))
+        self.assertTrue(look.differs(7))
 
 
 class Readers(unittest.TestCase):
@@ -81,18 +94,18 @@ class Readers(unittest.TestCase):
         raw = board('start_tab = "Sessions"\ninterval = 9\nhorizon_days = 45\nname_suffixes = [" Team ", "Lane"]\n')
         self.assertEqual(settings.start_tab(raw), 2)
         self.assertEqual(settings.board_interval(raw), 9.0)
-        self.assertEqual(settings.horizon_days(raw), 45)
+        self.assertEqual(settings.look_ahead_days(raw), 45)
         self.assertEqual(settings.name_suffixes(raw), ["Team", "Lane"])
 
     def test_an_invalid_value_gives_the_default(self):
-        for text in ('start_tab = "nowhere"\ninterval = 0\nhorizon_days = 7\n', 'start_tab = 2\ninterval = "9"\nhorizon_days = 30.5\n',
-                     "interval = true\nhorizon_days = true\n"):
+        for text in ('start_tab = "nowhere"\ninterval = 0\nhorizon_days = 0\n', 'start_tab = 2\ninterval = "9"\nhorizon_days = 30.5\n',
+                     'interval = true\nhorizon_days = true\n', 'horizon_days = "soon"\n', 'horizon_days = "all"\n'):
             raw = board(text)
-            self.assertEqual((settings.start_tab(raw), settings.board_interval(raw), settings.horizon_days(raw)),
-                             (0, 5.0, 21), text)
+            self.assertEqual((settings.start_tab(raw), settings.board_interval(raw), settings.look_ahead_days(raw)),
+                             (0, 5.0, None), text)
         for raw in ({"board": "x"}, {"board": 3}, {}):
-            self.assertEqual((settings.start_tab(raw), settings.board_interval(raw), settings.horizon_days(raw)),
-                             (0, 5.0, 21))
+            self.assertEqual((settings.start_tab(raw), settings.board_interval(raw), settings.look_ahead_days(raw)),
+                             (0, 5.0, None))
 
     def test_the_name_suffix_reader_drops_entries_the_tab_would_refuse(self):
         raw = board('name_suffixes = ["Team", "Two Words", "x\\ty", 3, "", "Lane"]\n')
@@ -136,7 +149,7 @@ class Writing(unittest.TestCase):
 
     def test_a_value_the_validator_refuses_is_never_written(self):
         self.put("[board]\n")
-        for key, bad in (("interval", 0), ("interval", True), ("horizon_days", 20), ("start_tab", "x"),
+        for key, bad in (("interval", 0), ("interval", True), ("horizon_days", 0), ("horizon_days", "7"), ("start_tab", "x"),
                          ("name_suffixes", ["Two Words"]), ("name_suffixes", [""]), ("name_suffixes", "Team")):
             with self.subTest(key=key, bad=bad):
                 with self.assertRaises(se.SettingsError):
@@ -266,20 +279,85 @@ class Wiring(unittest.TestCase):
     def test_the_flags_default_to_none_so_the_settings_can_apply(self):
         args = cli.build_parser().parse_args([])
         self.assertIsNone(args.interval)
-        self.assertIsNone(args.horizon)
+        self.assertEqual(args.horizon, 21)       # --once and --json keep their own window
         args = cli.build_parser().parse_args(["--interval", "2", "--horizon", "90d"])
         self.assertEqual((args.interval, args.horizon), (2.0, 90))
 
-    def test_gather_reads_the_look_ahead_each_poll_and_a_flag_wins(self):
+    def test_gather_reads_the_look_ahead_each_poll_and_leaves_the_horizon_alone(self):
         w = World()
         self.addCleanup(w.close)
         with mock.patch.object(fapp.iterm, "jump_context", lambda: {"ttys": {}, "iterm": None, "err": None}):
-            self.assertEqual(fapp.gather(w.paths, 86400, None).horizon, 21)
-            self.put("[board]\nhorizon_days = 60\n")
-            self.assertEqual(fapp.gather(w.paths, 86400, None).horizon, 60)
-            self.assertEqual(fapp.gather(w.paths, 86400, 90).horizon, 90)
-            self.put("[board]\nhorizon_days = 5\n")
-            self.assertEqual(fapp.gather(w.paths, 86400, None).horizon, 21)
+            self.assertIsNone(fapp.gather(w.paths, 86400, 21).look_ahead)
+            self.put("[board]\nhorizon_days = 7\n")
+            snap = fapp.gather(w.paths, 86400, 21)
+            self.assertEqual((snap.look_ahead, snap.horizon), (7, 21))
+            self.put('[board]\nhorizon_days = "all"\n')
+            self.assertIsNone(fapp.gather(w.paths, 86400, 21).look_ahead)
+            self.put("[board]\nhorizon_days = 0\n")
+            self.assertIsNone(fapp.gather(w.paths, 86400, 21).look_ahead)
+
+
+class LookAhead(unittest.TestCase):
+    """[board] horizon_days hides dated to-dos due far out on the board, rows and counts alike."""
+
+    def setUp(self):
+        self.w = World()
+        self.addCleanup(self.w.close)
+        self.w.reg("Far", "f1")
+        today = standin.iso(0)[:10]
+        self.w.status("far.json", session="Far", sessionId="f1", updated=standin.iso(-60), upcoming=[
+            {"what": "Due today thing", "due": today, "kind": "deadline"},
+            {"what": "Ten days out", "due": "2026-10-28", "kind": "milestone"},
+            {"what": "Far milestone", "due": "2027-03-01", "kind": "milestone"},
+            {"what": "No date at all"}])
+
+    def snap(self, look_ahead):
+        sections, stale, warnings = standin.collect_view(self.w.paths, show_all=True)
+        return fapp.Snapshot(sections, stale, standin.NOW, warnings, 21, look_ahead=look_ahead)
+
+    @staticmethod
+    def whats(snap):
+        return [r["what"] for r in data.timeline_rows(snap.view["timeline"])]
+
+    def test_the_default_shows_everything(self):
+        snap = self.snap(None)
+        self.assertEqual(snap.view["look_ahead_hidden"], 0)
+        self.assertIn("Ten days out", self.whats(snap))
+        self.assertIn("Far milestone", self.whats(snap))
+
+    def test_seven_days_hides_an_item_due_in_ten_but_never_an_overdue_today_or_undated_one(self):
+        snap = self.snap(7)
+        whats = self.whats(snap)
+        self.assertNotIn("Ten days out", whats)
+        self.assertNotIn("Far milestone", whats)
+        for kept in ("Overdue thing", "Due today thing", "No date at all", "Pens down for LA applications"):
+            self.assertIn(kept, whats)
+        self.assertEqual(snap.view["look_ahead_hidden"], 5)
+
+    def test_the_counts_match_the_rows_and_the_hidden_note_counts_what_left(self):
+        everything, seven = self.snap(None), self.snap(7)
+        self.assertEqual(seven.counts[1], len(self.whats(seven)))
+        self.assertEqual(everything.counts[1] - seven.counts[1], seven.view["look_ahead_hidden"])
+        self.assertEqual(everything.counts[0], seven.counts[0])      # Needs you lists only overdue, due today, undated
+
+    def test_one_day_still_keeps_today_and_overdue(self):
+        whats = self.whats(self.snap(1))
+        self.assertIn("Due today thing", whats)
+        self.assertIn("Overdue thing", whats)
+        self.assertNotIn("Pens down for LA applications", whats)
+
+    def test_a_held_item_stays_out_of_the_hidden_count(self):
+        from fleetwatch import holds
+        held = holds.Holds()
+        sections, stale, warnings = standin.collect_view(self.w.paths, show_all=True)
+        base = data.build_view(sections, standin.NOW, 21, stale, None, 7)
+        key = next(k for k in base["item_keys"] if k.startswith("f1:"))
+        # Hide every f1 item by keys, then check the count drops by the held far items only.
+        for k in [k for k in base["item_keys"] if k.startswith("f1:")]:
+            held.done([k])
+        view = data.build_view(sections, standin.NOW, 21, stale, held, 7)
+        self.assertEqual(view["look_ahead_hidden"], base["look_ahead_hidden"] - 2)
+        self.assertIn(key, view["item_keys"])       # a hold on a hidden item is not pruned
 
 
 if __name__ == "__main__":

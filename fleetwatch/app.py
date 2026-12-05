@@ -193,7 +193,7 @@ class Snapshot:
     """One collection: the view, counts, header, groups and the data the jump needs."""
 
     def __init__(self, sections, stale, now, warnings, horizon, jump=None, groups=None, cfg_warning=None,
-                 prune_plan=None, held=None, indexes=None, watch_rows=None, persona_health=None):
+                 prune_plan=None, held=None, indexes=None, watch_rows=None, persona_health=None, look_ahead=None):
         self.now = now
         self.watches = list(watch_rows or [])
         self.persona_health = persona_health or {}
@@ -201,7 +201,7 @@ class Snapshot:
         self.held = held or {}
         self.prune_plan = prune_plan or prune.Plan({}, now, config.default_prune())
         self.stale = stale
-        self.sections, self.horizon = sections, horizon
+        self.sections, self.horizon, self.look_ahead = sections, horizon, look_ahead
         self.base_warnings = list(warnings)
         self.jump = jump or {"ttys": {}, "iterm": None, "err": "not read"}
         self.groups = groups if groups is not None else config.Groups()
@@ -213,7 +213,7 @@ class Snapshot:
         done. The board calls this again whenever a hold changes, so every number follows the rows."""
         now, stale = self.now, self.stale
         self.holds = holds
-        self.view = data.build_view(self.sections, now, self.horizon, stale, holds)
+        self.view = data.build_view(self.sections, now, self.horizon, stale, holds, self.look_ahead)
         self.persona_flags = []
         for x in self.view["rows"]:
             check = views.session_persona(x["r"], self.persona_health, now)
@@ -400,9 +400,9 @@ def gather(paths, window_s, horizon):
     prune_settings, prune_warning = config.load_prune()
     warnings += [prune_warning] if prune_warning else []
     plan = prune.make_plan(paths, now, records, prune_settings)
-    horizon = settings.horizon_days() if horizon is None else horizon     # a --horizon flag is not None
     return Snapshot(sections, stale, now, warnings, horizon, iterm.jump_context(), groups, cfg_warning, plan,
-                    resume.held_map(records), index_health.load(), watches.board_rows(now), persona.board_health(now))
+                    resume.held_map(records), index_health.load(), watches.board_rows(now), persona.board_health(now),
+                    look_ahead=settings.look_ahead_days())
 
 
 class FoldList(ScrollView, can_focus=True):
@@ -1869,6 +1869,7 @@ class FleetwatchApp(ReviewGate, App):
             self.state["holds"] = self.holds.as_dict()
             self._save_state()
             snap.derive(self.holds)
+        self.update_sortlines()
         self.rebuild()
         self.show_header()
         self.show_radar()
@@ -1997,6 +1998,9 @@ class FleetwatchApp(ReviewGate, App):
             t = Text("sorted by: %s" % views.sort_label(i, self.sorts[i]), no_wrap=True, overflow="ellipsis")
             t.append("  (s changes)", style="dim")
             if i == views.TODO_TAB:
+                hidden = self.snapshot.view["look_ahead_hidden"] if self.snapshot is not None else 0
+                if hidden:
+                    t.append("  ·  %s hidden by look-ahead" % data.plural(hidden, "later to-do"), style="bold")
                 t.append(TODO_GROUP_NOTE[self.todo_group], style="dim")
             elif self.grouped and i != views.INDEXES_TAB:
                 t.append("  ·  grouped by project folder (G ungroups, m moves a session)", style="dim")
@@ -2074,7 +2078,7 @@ class FleetwatchApp(ReviewGate, App):
             if result is None:
                 return
             self.rebuild_settings()
-            self.follow_interval()
+            self.refresh_now()
             self.say({"saved": "saved %s to settings.toml" % opt.name,
                       "unchanged": "%s is unchanged" % opt.name,
                       "default": "that is the default; nothing was saved"}[result])
@@ -2101,7 +2105,7 @@ class FleetwatchApp(ReviewGate, App):
                 self.say(str(exc))
                 return
             self.rebuild_settings()
-            self.follow_interval()
+            self.refresh_now()
             self.say("reset %s; the default applies" % opt.name)
         self.push_screen(ConfirmScreen("Reset %s to its default?" % opt.label,
                                        "This removes %s from settings.toml." % opt.name), done)
@@ -2131,7 +2135,7 @@ class FleetwatchApp(ReviewGate, App):
                 self.say(str(exc))
                 return
             self.rebuild_settings()
-            self.follow_interval()
+            self.refresh_now()
             self.say("reset %d option%s; the defaults apply%s" % (
                 len(removed), "" if len(removed) == 1 else "s",
                 "; left %s, held in an inline table" % ", ".join(o.key for o in left) if left else ""))
@@ -2975,7 +2979,7 @@ class FleetwatchApp(ReviewGate, App):
         self.exit()
 
 
-def gather_jump(paths, window_s, horizon=None, state_path=None):
+def gather_jump(paths, window_s, horizon, state_path=None):
     """What the live-session finder needs and nothing else: the registry's records, the groups, the saved
     holds (so its counts are the board's) and the iTerm2 tab map. No indexes, watches, persona health,
     held map or prune plan, and nothing is written, the holds included."""
@@ -2984,8 +2988,8 @@ def gather_jump(paths, window_s, horizon=None, state_path=None):
     records = data.build_records(paths, now, warnings)
     sections, stale = data.classify(records, now, window_s, True)
     groups, cfg_warning = config.load_groups()
-    horizon = settings.horizon_days() if horizon is None else horizon
-    snap = Snapshot(sections, stale, now, warnings, horizon, iterm.jump_context(), groups, cfg_warning)
+    snap = Snapshot(sections, stale, now, warnings, horizon, iterm.jump_context(), groups, cfg_warning,
+                    look_ahead=settings.look_ahead_days())
     state, _ = config.load_state(state_path)
     snap.derive(holds.Holds(state.get("holds")))
     return snap
@@ -3153,7 +3157,7 @@ def request_exit(app):
         loop.call_soon_threadsafe(app.exit)
 
 
-def run_jump(paths, window_s=None, horizon=None):
+def run_jump(paths, window_s=None, horizon=data.DEFAULT_HORIZON_DAYS):
     """Run the jump finder; returns when a session was jumped to or the person left."""
     window_s = window_s or data.parse_window("24h")
     app = JumpApp(lambda: gather_jump(paths, window_s, horizon), paths=paths)

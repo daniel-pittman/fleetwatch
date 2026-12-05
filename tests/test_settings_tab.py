@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import test_app  # noqa: E402,F401  (sets FLEETWATCH_CONFIG_DIR before fleetwatch reads it)
 import standin  # noqa: E402
 from test_app import World, boot  # noqa: E402
-from fleetwatch import app as fapp, send, settings_edit, views  # noqa: E402
+from fleetwatch import app as fapp, send, settings, settings_edit, views  # noqa: E402
 from textual import events  # noqa: E402
 from textual.widgets import Input  # noqa: E402
 from waiting import settle  # noqa: E402
@@ -298,13 +298,64 @@ class SettingsBoardOptions(SettingsBase):
             await self.goto(app, pilot, "horizon_days")
             await pilot.press("enter")
             await settle(pilot, lambda: isinstance(app.screen, fapp.SettingEditScreen), "the edit box")
-            await pilot.press("ctrl+u", "1", "0")
-            await settle(pilot, lambda: "21 to 3650" in self.problem(app), "the range refusal")
+            await pilot.press("ctrl+u", "0")
+            await settle(pilot, lambda: "1 to 3650, or all" in self.problem(app), "the range refusal")
             await pilot.press("enter")
             await pilot.pause()
             return isinstance(app.screen, fapp.SettingEditScreen)
         self.assertTrue(self.run_app(steps))
         self.assertEqual(self.text(), COMMENTED)
+
+    def test_the_look_ahead_shows_all_by_default_saves_a_number_or_all_and_resets_to_all(self):
+        self.put(COMMENTED)
+
+        async def steps(app, pilot):
+            await self.goto(app, pilot, "horizon_days")
+            shown = self.tab_text(app)
+            await pilot.press("enter")
+            await settle(pilot, lambda: isinstance(app.screen, fapp.SettingEditScreen), "the edit box")
+            self.assertEqual(app.screen.query_one(Input).value, "all")
+            await pilot.press("ctrl+u", *"ALL", "enter")
+            await settle(pilot, lambda: not isinstance(app.screen, fapp.SettingEditScreen), "the box to close")
+            said = app.status_text
+            untouched = self.text()
+            await pilot.press("enter")
+            await settle(pilot, lambda: isinstance(app.screen, fapp.SettingEditScreen), "the edit box")
+            await pilot.press("ctrl+u", "7", "enter")
+            await settle(pilot, lambda: self.rows(app).get("To-do look-ahead (days)"), "the star")
+            saved = self.text()
+            await pilot.press("r")
+            await settle(pilot, lambda: isinstance(app.screen, fapp.ConfirmScreen), "the question")
+            await pilot.press("y")
+            await settle(pilot, lambda: not self.rows(app).get("To-do look-ahead (days)"), "the star to go")
+            return shown, said, untouched, saved
+        shown, said, untouched, saved = self.run_app(steps)
+        self.assertIn("To-do look-ahead (days) all Your to-dos hides", " ".join(shown.split()))
+        self.assertIn("that is the default", said)
+        self.assertEqual(untouched, COMMENTED)
+        self.assertEqual(saved, COMMENTED + "\n[board]\nhorizon_days = 7\n")
+        self.assertEqual(self.text(), COMMENTED + "\n[board]\n")
+
+    def test_the_to_dos_tab_says_how_many_to_dos_the_look_ahead_hides_and_the_counts_follow(self):
+        def loader():
+            snap = self.w.snapshot()
+            sections, stale, warnings = standin.collect_view(self.w.paths, show_all=True)
+            return fapp.Snapshot(sections, stale, standin.NOW, warnings, 21, look_ahead=settings.look_ahead_days())
+
+        async def go():
+            app = fapp.FleetwatchApp(loader, interval=3600, paths=self.w.paths)
+            async with app.run_test(size=(100, 30)) as pilot:
+                await boot(app, pilot)
+                note = lambda: str(app.query_one("#sort1").render())  # noqa: E731
+                full, full_note = app.tab_counts()[1], note()
+                self.put("[board]\nhorizon_days = 7\n")
+                app.refresh_now()
+                await settle(pilot, lambda: "hidden by look-ahead" in note(), "the hidden note")
+                return full, full_note, app.tab_counts()[1], note(), len(app.lists[1].visible_text().splitlines())
+        full, full_note, fewer, hidden_note, _ = asyncio.run(go())
+        self.assertNotIn("look-ahead", full_note)
+        self.assertEqual(fewer, full - 3)
+        self.assertIn("3 later to-dos hidden by look-ahead", hidden_note)
 
     def test_editing_a_number_saves_it_with_a_star_and_resetting_it_removes_it(self):
         self.put(COMMENTED)

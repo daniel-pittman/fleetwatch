@@ -33,6 +33,7 @@ class Option:
     preview_names: bool = False         # the preview takes the session names on the board
     normalize: Callable[[Any], Any] = None   # the one spelling saved and compared: start_tab's lower case
     default_text: str = None            # how the default reads when its value is empty, such as "none"
+    unset_text: str = "default"         # what the tab shows while the key is unset
 
     @property
     def name(self):
@@ -40,6 +41,8 @@ class Option:
 
     def check(self, value):
         """None when value may be saved, else the reason it may not."""
+        if isinstance(self.type, tuple):       # more than one type may be saved: the validator decides
+            return self.validator(value)
         if self.type is int and isinstance(value, bool) or not isinstance(value, self.type):
             return "is not text" if self.type is str else "is not a %s" % {
                 int: "whole number", list: "list"}.get(self.type, self.type.__name__)
@@ -63,6 +66,11 @@ class Option:
                 return None, "is not a whole number"
         if self.type is list:
             return [w.strip() for w in text.split("\n") if w.strip()], None
+        if isinstance(self.type, tuple):
+            try:
+                return int(text.strip()), None
+            except ValueError:
+                return self.canon(text), None
         return self.canon(text), None
 
     def problem(self, text):
@@ -105,10 +113,11 @@ OPTIONS = (
            % (settings.MIN_BOARD_INTERVAL_S, settings.MAX_BOARD_INTERVAL_S),
            settings.DEFAULT_BOARD_INTERVAL_S, settings.check_interval, type=int),
     Option("board", "horizon_days", "To-do look-ahead (days)",
-           "how many days ahead the COMING UP list reaches before it collapses later items into \"N more\" "
-           "(fleetwatch --once and --json), %d to %d; the --horizon flag overrides it"
-           % (settings.MIN_HORIZON_DAYS, settings.MAX_HORIZON_DAYS),
-           settings.DEFAULT_HORIZON_DAYS, settings.check_horizon_days, type=int),
+           "Your to-dos hides dated to-dos due more than this many days out, %d to %d, or all; overdue, "
+           "due-today and undated items always show; read on every refresh"
+           % (settings.MIN_LOOK_AHEAD_DAYS, settings.MAX_LOOK_AHEAD_DAYS),
+           settings.ALL_DAYS, settings.check_look_ahead, type=(int, str), unset_text="all",
+           normalize=lambda v: v.casefold() if isinstance(v, str) else v),
     Option("board", "name_suffixes", "Name suffixes",
            "words cut from the end of session names on the board; display only; one word per line",
            [], settings.check_name_suffixes, type=list, preview_names=True,

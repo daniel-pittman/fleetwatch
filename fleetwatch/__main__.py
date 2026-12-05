@@ -1,7 +1,7 @@
 import argparse
 import sys
 
-from . import data, migrate, settings
+from . import data, migrate
 
 
 def build_parser():
@@ -32,9 +32,8 @@ def build_parser():
                "  search, index       session memory (need the search and memory extras)")
     p.add_argument("--window", type=data.parse_window, default=data.parse_window("24h"),
                    help="activity window, e.g. 90m, 6h, 3d (default 24h)")
-    p.add_argument("--horizon", type=data.parse_horizon, default=None,
-                   help="COMING UP window, e.g. 30d or 90d (default: settings.toml [board] horizon_days, "
-                        "else %dd)" % data.DEFAULT_HORIZON_DAYS)
+    p.add_argument("--horizon", type=data.parse_horizon, default=data.DEFAULT_HORIZON_DAYS,
+                   help="COMING UP window, e.g. 30d or 90d (default %dd)" % data.DEFAULT_HORIZON_DAYS)
     p.add_argument("--all", action="store_true", help="include stale records, helpers and orphans")
     p.add_argument("--json", action="store_true", help="emit one JSON snapshot")
     p.add_argument("--once", action="store_true", help="print one snapshot and exit")
@@ -147,8 +146,7 @@ def main(argv=None):
     interactive = sys.stdout.isatty() and sys.stdin.isatty()
     if args.once or args.json or not interactive:
         from .render_text import snapshot
-        horizon = settings.horizon_days() if args.horizon is None else args.horizon
-        print(snapshot(args.window, args.all, horizon, args.json, paths, args.groups))
+        print(snapshot(args.window, args.all, args.horizon, args.json, paths, args.groups))
         return 0
     from .app import run
     chosen = run(paths, args.window, args.horizon, args.interval)

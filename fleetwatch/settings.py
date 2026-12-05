@@ -18,10 +18,10 @@ it, because a guess could scrub less than you asked for or rename every stored e
                                       # indexes or settings; default needs; read at start
     interval = 5                      # seconds between board refreshes, 1 to 3600; default 5; the
                                       # --interval flag overrides it; read on every refresh
-    horizon_days = 21                 # how many days ahead the COMING UP list reaches before it folds
-                                      # later items into "N more" (`fleetwatch --once`, `--json`; the
-                                      # board's tabs list every dated item), 21 to 3650; default 21; the
-                                      # --horizon flag overrides it
+    horizon_days = 14                 # the board's look-ahead: Your to-dos hides dated to-dos due more
+                                      # than this many days out (rows and counts), 1 to 3650, or "all";
+                                      # default "all". Overdue, due-today and undated items always
+                                      # show. `--once` and `--json` keep their own --horizon window
 
     [iterm]
     jump_window = false               # skip the second hotkey profile (Control-Shift-D, `fleetwatch
@@ -120,8 +120,8 @@ BOARD_TABS = ("needs", "todos", "sessions", "resume", "indexes", "settings")
 DEFAULT_START_TAB = "needs"
 DEFAULT_BOARD_INTERVAL_S = 5
 MIN_BOARD_INTERVAL_S, MAX_BOARD_INTERVAL_S = 1, 3600
-DEFAULT_HORIZON_DAYS = 21
-MIN_HORIZON_DAYS, MAX_HORIZON_DAYS = 21, 3650
+ALL_DAYS = "all"
+MIN_LOOK_AHEAD_DAYS, MAX_LOOK_AHEAD_DAYS = 1, 3650
 
 
 def _whole_number(value, low, high, unit):
@@ -143,9 +143,14 @@ def check_interval(value):
     return _whole_number(value, MIN_BOARD_INTERVAL_S, MAX_BOARD_INTERVAL_S, "seconds")
 
 
-def check_horizon_days(value):
-    """Nearer items always show, so a look-ahead under the default would change nothing."""
-    return _whole_number(value, MIN_HORIZON_DAYS, MAX_HORIZON_DAYS, "days")
+def check_look_ahead(value):
+    """None when value is "all" (any letter case) or a whole number of days in range, else the reason."""
+    if isinstance(value, str) and value.strip().casefold() == ALL_DAYS:
+        return None
+    if isinstance(value, int) and not isinstance(value, bool) and \
+            MIN_LOOK_AHEAD_DAYS <= value <= MAX_LOOK_AHEAD_DAYS:
+        return None
+    return "must be a whole number of days, %d to %d, or %s" % (MIN_LOOK_AHEAD_DAYS, MAX_LOOK_AHEAD_DAYS, ALL_DAYS)
 
 
 def check_suffix_word(word):
@@ -193,10 +198,11 @@ def board_interval(raw=None):
     return float(DEFAULT_BOARD_INTERVAL_S if check_interval(value) else value)
 
 
-def horizon_days(raw=None):
-    """Days ahead the COMING UP list reaches: `[board] horizon_days`, else 21."""
+def look_ahead_days(raw=None):
+    """How many days out a dated to-do may be due and still show on the board: `[board] horizon_days`;
+    None, which shows every to-do, when it is unset, "all" or not valid."""
     value = _board(raw).get("horizon_days")
-    return DEFAULT_HORIZON_DAYS if check_horizon_days(value) else value
+    return None if check_look_ahead(value) or isinstance(value, str) else value
 
 
 def tilde(path):
