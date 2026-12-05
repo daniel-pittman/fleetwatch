@@ -75,7 +75,10 @@ def check_text(text):
 def review_message(raw=None):
     """(text, warning): the `[jump] review_message` setting, read each time, else the default. A value that
     is not one sendable line of text gives the default and a warning that names the key and the problem."""
-    raw = settings.load() if raw is None else raw
+    if raw is None:
+        raw, error = settings.load_with_error()
+        if error is not None:
+            return DEFAULT_REVIEW_MESSAGE, "settings.toml could not be read (%s); using the default" % type(error).__name__
     table = raw.get("jump")
     if not isinstance(table, dict) or "review_message" not in table:
         return DEFAULT_REVIEW_MESSAGE, None

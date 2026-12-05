@@ -162,6 +162,12 @@ class FinderKey(Review):
         self.settings('[jump]\nreview_message = "ok"\n')
         self.assertEqual(send.review_message(), ("ok", None))
 
+    def test_a_settings_syntax_error_is_reported_when_using_the_default(self):
+        self.assertEqual(send.review_message(), (send.DEFAULT_REVIEW_MESSAGE, None))
+        self.settings('[jump]\nreview_message = "Unclosed\n')
+        self.assertEqual(send.review_message(), (send.DEFAULT_REVIEW_MESSAGE,
+                         "settings.toml could not be read (TOMLDecodeError); using the default"))
+
     def test_the_finder_says_so_when_the_setting_is_invalid_and_sends_the_default(self):
         self.refusal = REFUSAL                    # a refusal keeps the window open so the note can be read
         self.settings("[jump]\nreview_message = 7\n")

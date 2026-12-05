@@ -102,12 +102,19 @@ def settings_path():
 
 def load(path=None):
     """The parsed settings.toml as a dict; {} when it is missing or not valid TOML."""
+    return load_with_error(path)[0]
+
+
+def load_with_error(path=None):
+    """Return the settings and any read error. A missing file is an empty configuration."""
     try:
         with open(path or settings_path(), "rb") as fh:
             raw = tomllib.load(fh)
-    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
-        return {}
-    return raw if isinstance(raw, dict) else {}
+    except FileNotFoundError:
+        return {}, None
+    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
+        return {}, exc
+    return raw, None
 
 
 def _zone(name):
