@@ -21,7 +21,7 @@ from textual.widgets import ContentSwitcher, Input, OptionList, Static
 from textual.widgets.option_list import Option
 
 from . import (config, data, find, hangup, holds, index_health, iterm, park, persona, prune, radar, resume,
-               send, views, watches)
+               send, settings, settings_edit, views, watches)
 
 STATUS_SECONDS = 10.0
 RESCAN_SECONDS = 60.0
@@ -33,7 +33,7 @@ TAB_OPEN_RESCAN_SECONDS = 15.0
 # A window just opened takes a few seconds to show up as a live session. Until it can, this is what
 # stops a second press from putting two processes on one transcript.
 REOPEN_GUARD_SECONDS = 30.0
-FIND_NOUNS = ("a row on Needs you", "a to-do", "a session", "a session to resume", "an index")
+FIND_NOUNS = ("a row on Needs you", "a to-do", "a session", "a session to resume", "an index", "a setting")
 FIND_ROW_ROOM = 60                        # the find box's row width less its separators
 CURSOR = "reverse"
 OPEN, SHUT = "▾", "▸"
@@ -41,7 +41,7 @@ OPEN, SHUT = "▾", "▸"
 # (keys, what they do). The board wraps each description under its own column, so every line fits the
 # terminal, and the help screen scrolls for the rest.
 HELP_KEYS = [
-    ("1 to 5, Tab, Shift-Tab", "switch tabs (or click one)"),
+    ("1 to 6, Tab, Shift-Tab", "switch tabs (or click one)"),
     ("up/down, j/k", "move the cursor; PgUp/PgDn and the wheel scroll"),
     ("Enter, g", "jump to the row's session in iTerm2 (helpers: their own tab, else the parent's); on a "
                  "section header, fold it; on a row tagged 'not running', offer to reopen it"),
@@ -71,9 +71,9 @@ HELP_KEYS = [
     ("u", "on To-dos or a to-do row: show or hide the snoozed and done items (S or x on one puts it back); "
           "elsewhere, unpark the highlighted session"),
     ("P", "prune unnamed finished sessions' status files (y moves them, n adds the named ones, Esc cancels)"),
-    ("p", "park the highlighted session with a note"),
+    ("p", "park the highlighted session with a note; on the Settings tab (6), preview"),
     ("i", "on the Resume tab: details of the row (session ID, full folder, transcript)"),
-    ("r", "refresh now"),
+    ("r", "refresh now; on the Settings tab (6), reset the highlighted option to its default"),
     ("?", "show or hide this help"),
     ("q, Ctrl-C", "quit"),
 ]
@@ -94,6 +94,12 @@ HELP_RESUME = [
     ("o", "resume in a new iTerm window (Ctrl-O in the find box)"),
     ("/", "find by part of a name or folder; Enter resumes"),
     ("i", "details: session ID, full folder, transcript"),
+]
+HELP_SETTINGS = [
+    ("Enter", "edit the highlighted option in a one-line box that checks the value as you type and never "
+              "saves an invalid one; Ctrl-T uses the new value from its next press"),
+    ("r", "reset: remove the option from settings.toml so its default applies (asks first)"),
+    ("p", "preview: exactly the text Ctrl-T types, as the settings stand now"),
 ]
 HELP_HOTKEY = [("Ctrl-Shift-F", "hides this window; q quits fleetwatch; a resume always opens a new window")]
 HELP_COLUMN = 26
@@ -121,7 +127,9 @@ def help_lines(width):
     lines = ["fleetwatch keys", ""] + entries(HELP_KEYS) + [""]
     for note in HELP_NOTES:
         lines += textwrap.wrap(note, width) + [""]
-    lines += ["On the Resume tab (4):"] + entries(HELP_RESUME) + ["", "In the fleetwatch hotkey window:"]
+    lines += ["On the Resume tab (4):"] + entries(HELP_RESUME) + [""]
+    lines += ["On the Settings tab (6):"] + entries(HELP_SETTINGS)
+    lines += ["", "In the fleetwatch hotkey window:"]
     lines += entries(HELP_HOTKEY) + [""] + textwrap.wrap(HELP_CLOSE, width)
     return lines
 
@@ -153,6 +161,9 @@ RESUME_DROP = ("⌃⇧F", "s", "z", "␣", "u", "i", "p", "⌃K")
 INDEX_HINTS = [("⏎", "go to owner"), ("y", "copy"), ("⌃K", "find session"), ("␣", "details"), ("z", "fold all"),
                ("s", "sort"), ("?", "help"), ("q", "quit"), ("⌃⇧F", "hide")]
 INDEX_DROP = ("⌃⇧F", "s", "z", "␣", "⌃K")
+SETTINGS_HINTS = [("⏎", "edit"), ("r", "reset"), ("p", "preview"), ("⌃K", "find session"), ("?", "help"),
+                  ("q", "quit"), ("⌃⇧F", "hide")]
+SETTINGS_DROP = ("⌃⇧F", "⌃K")
 
 
 def footer_text(width, show_move, hints=HINTS, drop_order=DROP_ORDER):
@@ -648,13 +659,16 @@ class TabBar(Static):
         self.active, self.counts = active, list(counts)
         width = (width or self.size.width or 80) - 2
         for titles, self.compact in ((views.TAB_TITLES, False), (views.SHORT_TITLES, False),
-                                     (views.SHORT_TITLES, True), (views.TINY_TITLES, True)):
+                                     (views.SHORT_TITLES, True), (views.SHORTER_TITLES, True),
+                                     (views.TINY_TITLES, True)):
             for gap in (4, 2):
                 if self._fits(titles, gap, width):
                     return self._paint(titles, gap)
         self._paint(views.TINY_TITLES, 2)
 
     def _label(self, titles, i):
+        if self.counts[i] is None:          # a tab with nothing to count, such as Settings
+            return "%d %s" % (i + 1, titles[i])
         return ("%d %s %d" if self.compact else "%d %s · %d") % (i + 1, titles[i], self.counts[i])
 
     def _fits(self, titles, gap, width):
@@ -1366,6 +1380,97 @@ class SendScreen(ModalScreen):
             self.dismiss(False)
 
 
+class SettingRefused(Exception):
+    """A save the settings editor refused; its text is the reason, shown in the edit box."""
+
+
+class SettingEditScreen(ModalScreen):
+    """Edit one option in a one-line box, prefilled. The value is checked as it is typed and again on
+    Enter, and `save(value)` runs only for a valid one; it returns what happened ("saved", "unchanged" or
+    "default") or raises SettingRefused, whose reason shows here with the box kept open."""
+
+    DEFAULT_CSS = """
+    SettingEditScreen { align: center middle; }
+    SettingEditScreen #editor { width: 90; max-width: 96%; height: auto; border: round $primary;
+                                padding: 0 1; background: $surface; }
+    SettingEditScreen Input { margin-top: 1; }
+    """
+    BINDINGS = [Binding("escape", "cancel", show=False, priority=True)]
+
+    def __init__(self, opt, value, save):
+        super().__init__()
+        self.opt, self.value, self.save = opt, value, save
+
+    def compose(self):
+        with Vertical(id="editor"):
+            yield Static(Text("Edit: %s" % self.opt.label, style="bold", no_wrap=True, overflow="ellipsis"))
+            yield Static(Text(self.opt.description, style="dim"))
+            yield OneLineInput(value=self.value, id="value")
+            yield Static("", id="problem")
+            yield Static(Text("Enter saves to settings.toml, Esc cancels. %s." % self.opt.name, style="dim"))
+
+    def on_mount(self):
+        self.query_one("#value", Input).focus()
+
+    def problem(self, text):
+        self.query_one("#problem", Static).update(Text(text or "", style="bold"))
+
+    def on_input_changed(self, event):
+        event.stop()
+        self.problem(self.opt.check(event.value.strip()))
+
+    def on_input_submitted(self, event):
+        event.stop()
+        value = event.value.strip()
+        reason = self.opt.check(value)
+        if reason:
+            self.problem(reason)
+            return
+        try:
+            result = self.save(value)
+        except SettingRefused as exc:
+            self.problem(str(exc))
+            return
+        self.dismiss(result)
+
+    def action_cancel(self):
+        self.dismiss(None)
+
+
+class ConfirmScreen(ModalScreen):
+    """A yes-or-no question; nothing happens without the yes."""
+
+    DEFAULT_CSS = """
+    ConfirmScreen { align: center middle; }
+    ConfirmScreen #confirm { width: 72; max-width: 96%; height: auto; border: round $warning;
+                             padding: 0 1; background: $surface; }
+    """
+    BINDINGS = [Binding("enter,y", "confirm", show=False), Binding("escape,n", "cancel", show=False)]
+
+    def __init__(self, question, detail=""):
+        super().__init__()
+        self.question, self.detail = question, detail
+
+    def compose(self):
+        with Vertical(id="confirm"):
+            yield Static(Text(self.question, style="bold"))
+            if self.detail:
+                yield Static(Text(self.detail))
+            yield Static(Text("Enter or y: yes; Esc or n: no", style="dim"))
+
+    def action_confirm(self):
+        self.dismiss(True)
+
+    def action_cancel(self):
+        self.dismiss(False)
+
+
+class PreviewScreen(DetailScreen):
+    """A Settings option's preview; p closes it too."""
+
+    BINDINGS = [Binding("escape,q,p,enter,space", "close", show=False)]
+
+
 class ReviewGate:
     """One review request in flight per app: Ctrl-T pressed twice must not type the message twice, and
     the tab lookup and the send both take long enough for a second press to arrive."""
@@ -1396,7 +1501,7 @@ class FleetwatchApp(ReviewGate, App):
     #status { height: 1; padding: 0 1; }
     ContentSwitcher { height: 1fr; }
     .pane { height: 1fr; }
-    .sortline { height: 1; padding: 0 1; color: $text-muted; }
+    .sortline { height: 1; padding: 0 1; color: $text-muted; text-wrap: nowrap; text-overflow: ellipsis; }
     TabBar { padding: 0 1; }
     #footer { height: 1; padding: 0 1; }
     """
@@ -1406,6 +1511,7 @@ class FleetwatchApp(ReviewGate, App):
         Binding("3", "tab(2)", "Sessions", show=False),
         Binding("4", "tab(3)", "Resume", show=False),
         Binding("5", "tab(4)", "Indexes", show=False),
+        Binding("6", "tab(5)", "Settings", show=False),
         Binding("y", "copy_search", show=False),
         Binding("tab", "next_tab(1)", "Next tab", show=False, priority=True),
         Binding("shift+tab", "next_tab(-1)", "Previous tab", show=False, priority=True),
@@ -1476,6 +1582,7 @@ class FleetwatchApp(ReviewGate, App):
         self.needs_seen = []
         self.sortline_plain = []
         self.footer_plain = ""
+        self.settings_note = ""
         self._cfg_warned = None
 
     def compose(self) -> ComposeResult:
@@ -1486,8 +1593,12 @@ class FleetwatchApp(ReviewGate, App):
         with ContentSwitcher(initial="pane0"):
             for i, empty in enumerate(views.EMPTY):
                 with Vertical(id="pane%d" % i, classes="pane"):
-                    yield Static("", id="sort%d" % i, classes="sortline")
+                    line = Static("", id="sort%d" % i, classes="sortline")
+                    if i != views.SETTINGS_TAB:
+                        yield line
                     yield FoldList(empty, id="tab%d" % i)
+                    if i == views.SETTINGS_TAB:
+                        yield line          # under the list: where the options are saved
         yield Static("", id="footer")
         yield TabBar(id="tabs")
 
@@ -1495,6 +1606,8 @@ class FleetwatchApp(ReviewGate, App):
         self.update_footer(event.size.width)
         self.show_header()
         self.show_radar()
+        if getattr(self, "lists", None):
+            self.rebuild_settings()
 
     def show_radar(self):
         """The radar mark, floating over the bottom-right corner above the hint line and the tab bar.
@@ -1520,6 +1633,8 @@ class FleetwatchApp(ReviewGate, App):
         width = (width or self.size.width or 80) - 2
         if self.active == views.INDEXES_TAB:
             text = footer_text(width, False, INDEX_HINTS, INDEX_DROP)
+        elif self.active == views.SETTINGS_TAB:
+            text = footer_text(width, False, SETTINGS_HINTS, SETTINGS_DROP)
         elif self.active == views.RESUME_TAB:
             text = footer_text(width, False, HOTKEY_RESUME_HINTS if resume.in_hotkey_window() else RESUME_HINTS,
                                RESUME_DROP)
@@ -1560,6 +1675,7 @@ class FleetwatchApp(ReviewGate, App):
             lst.on_fold = self.save_folds
             lst.on_move = self.update_footer
         self.update_sortlines()
+        self.rebuild_settings()
         self.query_one(TabBar).update_tabs(self.tab_counts(), 0)
         self.lists[0].focus()
         self.event_loop = asyncio.get_running_loop()
@@ -1579,6 +1695,9 @@ class FleetwatchApp(ReviewGate, App):
     # ---- refresh
 
     def action_refresh_now(self):
+        if self.active == views.SETTINGS_TAB:
+            self.reset_setting()
+            return
         self.refresh_now()
 
     def refresh_now(self):
@@ -1633,6 +1752,7 @@ class FleetwatchApp(ReviewGate, App):
 
     def rebuild(self):
         """Lay the tabs out again from the current snapshot, sorts and grouping."""
+        self.rebuild_settings()
         snap = self.snapshot
         if snap is None:
             return
@@ -1655,7 +1775,7 @@ class FleetwatchApp(ReviewGate, App):
             counts[0] += len(index_health.problem_rows(self.snapshot.indexes.rows, self.snapshot.now))
             counts[0] += len(self.snapshot.watches)
             counts[0] += len(self.snapshot.persona_flags)
-        return counts + [len(self.resume_rows), len(self.snapshot.indexes.rows) if self.snapshot else 0]
+        return counts + [len(self.resume_rows), len(self.snapshot.indexes.rows) if self.snapshot else 0, None]
 
     def index_owner(self, h):
         return self.owner_of(h.owner_id, h.owner)
@@ -1735,6 +1855,9 @@ class FleetwatchApp(ReviewGate, App):
     def update_sortlines(self):
         self.sortline_plain = []
         for i in range(len(views.TAB_TITLES)):
+            if i == views.SETTINGS_TAB:
+                self.sortline_plain.append(self.settings_note)
+                continue
             t = Text("sorted by: %s" % views.sort_label(i, self.sorts[i]), no_wrap=True, overflow="ellipsis")
             t.append("  (s changes)", style="dim")
             if i == views.TODO_TAB:
@@ -1743,6 +1866,110 @@ class FleetwatchApp(ReviewGate, App):
                 t.append("  ·  grouped by project folder (G ungroups, m moves a session)", style="dim")
             self.sortline_plain.append(t.plain)
             self.query_one("#sort%d" % i, Static).update(t)
+
+    # ---- the Settings tab
+
+    def rebuild_settings(self):
+        """Read settings.toml again and show it on the Settings tab, with the line under the list that
+        names the file. Cheap enough for every refresh, which is how a hand edit shows up here."""
+        path = settings.settings_path()
+        raw, error = settings_edit.read(path)
+        shown = path
+        home = os.path.expanduser("~")
+        if home not in ("", "/") and (path == home or path.startswith(home + os.sep)):
+            shown = "~" + path[len(home):]
+        if error:
+            note = Text("%s: %s; fix it by hand, nothing is saved from here until it parses" % (shown, error),
+                        style="bold", no_wrap=True, overflow="ellipsis")
+        else:
+            # One line, the file name kept: a long path loses its leading folders first.
+            lead = "Saved in "
+            tail = "; other options are edited by hand there"
+            room = max((self.size.width or 80) - 4 - len(lead) - len(tail), 16)
+            if len(shown) > room:
+                shown = "…" + shown[-(room - 1):]
+            note = Text(lead + shown + tail, style="dim", no_wrap=True, overflow="ellipsis")
+        self.settings_note = note.plain
+        if len(self.sortline_plain) > views.SETTINGS_TAB:
+            self.sortline_plain[views.SETTINGS_TAB] = note.plain
+        self.query_one("#sort%d" % views.SETTINGS_TAB, Static).update(note)
+        lst = self.lists[views.SETTINGS_TAB] if getattr(self, "lists", None) else None
+        if lst is not None:
+            lst.set_nodes(views.settings_nodes(raw))
+
+    def setting_row(self, verb):
+        """(option, parsed file) for the highlighted Settings row, else None after saying why."""
+        node = self.current.current()
+        if node is None or not node.setting:
+            self.say("%s works on an option: highlight one on the Settings tab (6)" % verb)
+            return None
+        opt = settings_edit.option(*node.setting)
+        raw, error = settings_edit.read()
+        if error:
+            self.rebuild_settings()
+            self.say("%s; fix it by hand, nothing was saved" % error)
+            return None
+        return opt, raw
+
+    def edit_setting(self):
+        found = self.setting_row("Enter")
+        if found is None:
+            return
+        opt, raw = found
+        value, problem = settings_edit.current(opt, raw)
+        start = value.strip() if isinstance(value, str) and not problem else opt.default
+
+        def save(text):
+            if value is None and text == opt.default:
+                return "default"            # pinning today's default would hide a better one later
+            try:
+                return "saved" if settings_edit.set_value(opt, text) else "unchanged"
+            except settings_edit.SettingsError as exc:
+                raise SettingRefused(str(exc)) from None
+
+        def done(result):
+            if result is None:
+                return
+            self.rebuild_settings()
+            self.say({"saved": "saved %s to settings.toml" % opt.name,
+                      "unchanged": "%s is unchanged" % opt.name,
+                      "default": "that is the default; nothing was saved"}[result])
+        self.push_screen(SettingEditScreen(opt, start, save), done)
+
+    def reset_setting(self):
+        found = self.setting_row("r")
+        if found is None:
+            return
+        opt, raw = found
+        if settings_edit.current(opt, raw)[0] is None:
+            self.say("%s is already the default" % opt.name)
+            return
+
+        def done(yes):
+            if not yes:
+                return
+            try:
+                settings_edit.reset(opt)
+            except settings_edit.SettingsError as exc:
+                self.say(str(exc))
+                return
+            self.rebuild_settings()
+            self.say("reset %s; the default applies" % opt.name)
+        self.push_screen(ConfirmScreen("Reset %s to its default?" % opt.label,
+                                       "This removes %s from settings.toml." % opt.name), done)
+
+    def preview_setting(self):
+        node = self.current.current()
+        opt = settings_edit.option(*node.setting) if node is not None and node.setting else None
+        if opt is None or opt.preview is None:
+            self.say("p previews the highlighted option on the Settings tab (6)")
+            return
+        text, warning = opt.preview()
+        body = Text(opt.preview_note + "\n\n", style="dim")
+        body.append(text)
+        if warning:
+            body.append("\n\n" + warning, style="bold")
+        self.push_screen(PreviewScreen(body))
 
     # ---- remembered choices
 
@@ -1841,6 +2068,9 @@ class FleetwatchApp(ReviewGate, App):
         self.push_screen(HelpScreen())
 
     def action_sort(self):
+        if self.active == views.SETTINGS_TAB:
+            self.say("the Settings tab lists its options in one order")
+            return
         self.sorts[self.active] = views.next_sort(self.active, self.sorts[self.active])
         self.state["sort"][str(self.active)] = self.sorts[self.active]
         self._save_state()
@@ -2203,7 +2433,9 @@ class FleetwatchApp(ReviewGate, App):
 
     def action_enter(self):
         node = self.current.current()
-        if node is not None and node.index and not node.section:
+        if self.active == views.SETTINGS_TAB:
+            self.edit_setting()
+        elif node is not None and node.index and not node.section:
             self.go_to_index_owner(node.index)
         elif node is not None and node.watch and not node.section:
             self.go_to_watch_owner(*node.watch)
@@ -2375,6 +2607,9 @@ class FleetwatchApp(ReviewGate, App):
         return None, None
 
     def action_park(self):
+        if self.active == views.SETTINGS_TAB:
+            self.preview_setting()
+            return
         sid, name = self._row_session()
         if sid is None:
             self.say("no session is highlighted")

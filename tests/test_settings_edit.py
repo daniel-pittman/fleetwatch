@@ -88,6 +88,11 @@ class Writing(Workspace):
                                      'other = 1                    # kept\nreview_message = "Review, please."\n')
         self.assertEqual(self.text(), expected)
 
+    def test_a_comment_under_an_empty_table_header_stays_above_the_new_key(self):
+        self.put("[jump]\n# the message\n\n# about board\n[board]\n")
+        self.save("x")
+        self.assertEqual(self.text(), '[jump]\n# the message\nreview_message = "x"\n\n# about board\n[board]\n')
+
     def test_an_existing_key_changes_in_place_and_keeps_its_comment(self):
         self.put('[jump]\nreview_message = "old"   # mine\nother = 2\n')
         self.save("new")

@@ -213,7 +213,7 @@ class HeaderCountsAgreeWithRowsTests(BoardCase):
 
 
 class HelpAt80ColumnsTests(BoardCase):
-    KEYS = ("1 to 5, Tab, Shift-Tab", "Enter, g", "click", "double click", "/", "Ctrl-K", "Space", "z", "e / c", "y", "s", "G", "m",
+    KEYS = ("1 to 6, Tab, Shift-Tab", "Enter, g", "click", "double click", "/", "Ctrl-K", "Space", "z", "e / c", "y", "s", "G", "m",
             "S", "x", "u", "P", "p", "i", "r", "?", "q, Ctrl-C", "right arrow, left arrow")
 
     def test_every_line_fits_each_width(self):

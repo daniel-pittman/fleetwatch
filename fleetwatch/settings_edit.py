@@ -28,6 +28,8 @@ class Option:
     default: Any
     validator: Callable[[Any], Any]     # None when a value may be saved, else the reason it may not
     type: type = str
+    preview: Callable[[], tuple] = None   # () -> (what the setting does now, a warning or None)
+    preview_note: str = ""
 
     @property
     def name(self):
@@ -50,7 +52,8 @@ class Option:
 OPTIONS = (
     Option("jump", "review_message", "Review message (Ctrl-T)",
            "what Ctrl-T types into a session's prompt before jumping to it; one line",
-           send.DEFAULT_REVIEW_MESSAGE, send.check_text),
+           send.DEFAULT_REVIEW_MESSAGE, send.check_text, preview=send.review_message,
+           preview_note="Ctrl-T types this into the session's prompt, then presses Return:"),
 )
 FILE_ONLY = frozenset({"paths", "groups", "routing", "send", "archive", "bulletin", "scanner", "docs",
                        "tagger", "transcripts", "iterm"})
@@ -169,11 +172,14 @@ def _splice(text, section, key, value):
     at = next((i for i, s in enumerate(stmts) if s.kind == "table" and s.path == (section,)), None)
     if at is not None:
         # The end of the table: after its last key, so the comments that lead the next table stay with it.
-        last = stmts[at]
+        # A table with no keys yet takes the key under the comment lines that run on from its header.
+        last, keys = stmts[at], False
         for s in stmts[at + 1:]:
             if s.kind in ("table", "array"):
                 break
             if s.kind == "kv":
+                last, keys = s, True
+            elif not keys and last.end == s.start and text[s.start:s.end].lstrip(" \t").startswith("#"):
                 last = s
         end = last.end
         lead = nl if end and text[end - 1] != "\n" else ""
