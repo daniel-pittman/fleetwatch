@@ -271,6 +271,33 @@ class GhClosedPrs(Base):
         self.assertEqual(len(items), 98)
         self.assertFalse(any("page=2" in c for c in self.calls()), self.calls())
 
+    def test_overlapping_pages_are_read_again_and_keep_the_moved_pr_once(self):
+        now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+        recent = (now - datetime.timedelta(hours=1)).strftime(FMT)
+        older = (now - datetime.timedelta(hours=2)).strftime(FMT)
+        outside = (now - datetime.timedelta(days=2)).strftime(FMT)
+        first = [closed_pr(n, recent, recent) for n in range(1, 100)]
+        excluded = closed_pr(100, older, outside)
+        moved = closed_pr(101, recent, older)
+        routes = {
+            self.path: {"__responses__": [first + [excluded], [moved] + first]},
+            self.path + " page=2": {"__responses__": [[excluded], [excluded]]},
+        }
+        result = self.read(routes)
+        items = self.items(result)
+        self.assertEqual(set(items), {"closed-%d" % n for n in [*range(1, 100), 101]})
+        self.assertEqual(len(result.stdout.splitlines()), len(items))
+        self.assertEqual(sum("&page=1" in c for c in self.calls()), 2)
+        self.assertEqual(sum("&page=2" in c for c in self.calls()), 2)
+
+    def test_persistent_page_overlap_fails_without_reporting_partial_results(self):
+        now = datetime.datetime.now(datetime.timezone.utc).strftime(FMT)
+        first = [closed_pr(n, now, now) for n in range(1, 101)]
+        result = self.read({self.path: first, self.path + " page=2": first[-1:]})
+        self.assertFailed(result)
+        self.assertIn("overlapping", result.stderr)
+        self.assertEqual(sum("&page=1" in c for c in self.calls()), 3)
+
     def test_author_labels_permissions_cache_and_500_failure(self):
         now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
         ts = (now - datetime.timedelta(hours=1)).strftime(FMT)
@@ -599,11 +626,13 @@ class EngineWithExample(Base):
         self.assertEqual(second.returncode, 10, second.stdout + second.stderr)
         self.assertIn("CHANGED closed_prs closed-17", second.stdout)
 
-    def test_read_only_pr_modules_list_every_pr_and_report_labels_once(self):
+    def test_read_only_pr_modules_keep_bot_labels_and_report_permission_notice_once(self):
         now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
         ts = (now - datetime.timedelta(hours=1)).strftime(FMT)
-        opened = [pr(21, user="alex"), pr(22, user="pat"), pr(23, user="robot[bot]")]
-        closed = [closed_pr(n, ts, ts, user=p["user"]["login"]) for n, p in enumerate(opened, 17)]
+        opened = [pr(21, user="alex"), pr(22, user="pat"), pr(23, user="robot[bot]"),
+                  dict(pr(24), user={"login": "release-bot", "type": "Bot"})]
+        closed = [closed_pr(n, ts, ts, user=p["user"]["login"], user_type=p["user"].get("type", "User"))
+                  for n, p in enumerate(opened, 17)]
         denied = "repos/%s/collaborators/pat/permission" % REPO
         routes = {
             "repos/%s/pulls state=open" % REPO: opened,
@@ -624,7 +653,9 @@ class EngineWithExample(Base):
             self.assertEqual(first.stdout.count(f"NEW {module} labels "), 1)
         self.assertEqual(first.stdout.count("Author labels need push access"), 2)
         self.assertNotIn("(outside)", first.stdout)
-        self.assertNotIn("(bot)", first.stdout)
+        for name in ("robot", "release-bot"):
+            self.assertEqual(first.stdout.count(f"by {name} (bot)"), 2)
+            self.assertFalse(any(f"/collaborators/{name}" in call for call in self.calls()))
         self.assertEqual(fw("commit", "demo").returncode, 0)
         quiet = fw("check", "demo")
         self.assertEqual(quiet.returncode, 0, quiet.stdout + quiet.stderr)

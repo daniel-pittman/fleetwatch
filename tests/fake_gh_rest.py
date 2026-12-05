@@ -4,7 +4,8 @@ FAKE_GH_FIXTURE names a JSON file mapping an endpoint path (no query) to the bod
 "PATH page=N" to the body for page N; when "PATH state=S" is present it is preferred for requests
 with query parameter state=S (and "PATH state=S page=N" for later pages). A page past the first with
 no entry is an empty list. A body of {"__fail__": 1} fails with HTTP 502 (or HTTP N when given an
-HTTP status code >= 100). FAKE_GH_LOG gets one line per call, the endpoint as asked for.
+HTTP status code >= 100). A body of {"__responses__": [...]} serves successive responses to the
+same request, repeating the last response thereafter. FAKE_GH_LOG gets one line per call.
 """
 import json
 import os
@@ -44,6 +45,11 @@ def main(argv):
         print("gh: Not Found (HTTP 404)", file=sys.stderr)
         return 1
     body = routes[key]
+    if isinstance(body, dict) and "__responses__" in body:
+        with open(os.environ["FAKE_GH_LOG"], encoding="utf-8") as fh:
+            calls = sum(line.rstrip() == " ".join(argv) for line in fh)
+        responses = body["__responses__"]
+        body = responses[min(calls, len(responses)) - 1]
     if isinstance(body, dict) and "__fail__" in body:
         status = body["__fail__"]
         code = status if isinstance(status, int) and not isinstance(status, bool) and status >= 100 else 502
