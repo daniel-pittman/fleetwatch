@@ -15,11 +15,13 @@ pip install ruff
 The `search` extra installs sentence-transformers and torch. Tests do not need it:
 they build their indexes with the TF-IDF backend and never download a model.
 
-The document-format check also runs `pandoc`, LibreOffice's `soffice` and `tesseract`
-(`brew install pandoc tesseract poppler && brew install --cask libreoffice`, or the
-`pandoc tesseract-ocr poppler-utils libreoffice-*` packages on Debian and Ubuntu). Without
-them that one check is reported as skipped, naming each missing program; CI installs them
-and fails if any is missing.
+The document-format check uses `pandoc`, `tesseract` and a stand-in for `soffice`. Install
+`pandoc tesseract poppler` with Homebrew or `pandoc tesseract-ocr poppler-utils` on Debian
+and Ubuntu. The check reports any missing required program and skips when one is absent.
+CI sets `FLEETWATCH_REQUIRE_DOC_TOOLS=1` so missing required programs fail the check.
+
+To exercise real LibreOffice conversions, install LibreOffice and make sure `soffice` is on
+`PATH`. Then run `FLEETWATCH_TEST_REAL_SOFFICE=1 python -m unittest tests.test_indexer_checks.IndexerChecks.test_doc_formats`.
 
 ## Before you open a pull request
 

@@ -1,12 +1,13 @@
 """Tests for the rich-format document converter (fleetwatch/memory/doc_corpus.py).
 
-Builds small synthetic fixtures in a temp dir (pandoc, python-pptx, openpyxl, soffice, the
+Builds small synthetic fixtures in a temp dir (pandoc, python-pptx, openpyxl, the soffice stand-in, the
 standard library) and checks each converter, the row cap, the column denylist, the same-stem
 skip, failure handling and the manifest. Exits 1 on any failure.
 
     python tests/indexer_checks/doc_formats.py (or through python -m unittest discover -s tests)
 
-The fixtures and checks need three programs on PATH. When an unexcused program is missing
+The fixtures and checks need pandoc and tesseract on PATH. FLEETWATCH_TEST_REAL_SOFFICE=1
+also requires soffice. When an unexcused program is missing,
 the check prints one `skip:` line per missing program and exits SKIP_EXIT, which the unittest
 wrapper reports as a skip; with FLEETWATCH_REQUIRE_DOC_TOOLS set (the CI legs that install
 them) an unexcused missing program is a failure instead. A program named in
@@ -21,6 +22,9 @@ import sys
 import tempfile
 from email.message import EmailMessage
 from pathlib import Path
+from unittest.mock import patch
+
+from soffice_standin import convert as standin_convert
 
 from fleetwatch.memory import doc_corpus as dc  # noqa: E402
 from fleetwatch.memory.privacy_scan import RuleSet  # noqa: E402
@@ -32,8 +36,8 @@ TOOLS = (("pandoc", "builds the docx, odt, rtf and epub fixtures"),
          ("tesseract", "OCR of an image"))
 
 
-def missing_tools():
-    return [(name, why) for name, why in TOOLS if not shutil.which(name)]
+def missing_tools(real_soffice):
+    return [(name, why) for name, why in TOOLS if (real_soffice or name != "soffice") and not shutil.which(name)]
 
 
 def excused_tools():
@@ -58,9 +62,8 @@ def pandoc(src_md, dest):
 
 
 def soffice(src, fmt, outdir, profile):
-    subprocess.run(["soffice", "--headless", "--norestore", "-env:UserInstallation=file://%s" % profile,
-                    "--convert-to", fmt, "--outdir", str(outdir), str(src)],
-                   check=True, capture_output=True, timeout=180)
+    dc.run_cmd(["soffice", "--headless", "--norestore", "-env:UserInstallation=file://%s" % profile,
+                "--convert-to", fmt, "--outdir", str(outdir), str(src)], 180)
 
 
 # The column denylist the refresh driver composes with the default packs (core + education).
@@ -134,8 +137,8 @@ def build_fixtures(root, tmp, have_pandoc=True):
         pandoc(md, root / "notes.docx")
 
 
-def main():
-    gone = missing_tools()
+def check_formats(real_soffice):
+    gone = missing_tools(real_soffice)
     missing = {name for name, _ in gone}
     if gone:
         for name, why in gone:
@@ -300,6 +303,22 @@ def main():
 
     print("\n%d failure(s)" % len(FAILS) if FAILS else "\nall passed")
     return 1 if FAILS else 0
+
+
+def main():
+    if os.environ.get("FLEETWATCH_TEST_REAL_SOFFICE") == "1":
+        return check_formats(real_soffice=True)
+
+    run_cmd = dc.run_cmd
+
+    def run_with_standin(cmd, timeout, **kw):
+        if cmd[0] == "soffice":
+            standin_convert(cmd[1:])
+            return b""
+        return run_cmd(cmd, timeout, **kw)
+
+    with patch.object(dc, "run_cmd", run_with_standin):
+        return check_formats(real_soffice=False)
 
 
 def formula_tests(have_soffice=True):
