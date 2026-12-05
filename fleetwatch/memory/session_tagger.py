@@ -361,6 +361,14 @@ def render(r, prev_id, next_id, t, tc, rules=DEFAULT_RULES):
     return render_exchange(r, prev_id, next_id, t, facet_tags(r, t, tc), rules)
 
 
+def corpus_file(r, corpus_dir, rules=DEFAULT_RULES):
+    """The corpus file of exchange record `r`: a day folder by its local date in rules.tz, named
+    for its id and sender kind."""
+    local = datetime.fromisoformat(r["ts"].replace("Z", "+00:00")).astimezone(rules.tz)
+    return corpus_dir / local.strftime("%Y-%m") / local.strftime("%Y%m%d") / (
+        "%s.%s.md" % (r["id"], r["sender_kind"]))
+
+
 def write_corpus(records, cache, tc, corpus_dir, rules=DEFAULT_RULES):
     """Write one file per exchange; returns (n_records, n_changed). Files for exchanges that
     no longer exist are removed. Only a file whose text changed is touched. Day folders are
@@ -369,9 +377,7 @@ def write_corpus(records, cache, tc, corpus_dir, rules=DEFAULT_RULES):
     for i, r in enumerate(records):
         prev_id = records[i - 1]["id"] if i else None
         next_id = records[i + 1]["id"] if i + 1 < len(records) else None
-        local = datetime.fromisoformat(r["ts"].replace("Z", "+00:00")).astimezone(rules.tz)
-        path = corpus_dir / local.strftime("%Y-%m") / local.strftime("%Y%m%d") / (
-            "%s.%s.md" % (r["id"], r["sender_kind"]))
+        path = corpus_file(r, corpus_dir, rules)
         wanted.add(path)
         # A tag renders only for the text it was made from: a withheld exchange, or one whose
         # text changed since it was tagged (stricter scan rules), shows no summary or topics.

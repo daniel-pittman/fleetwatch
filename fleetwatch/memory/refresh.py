@@ -780,12 +780,15 @@ class Index:
         corpus_session = self.dir / "corpus" / "session"
         sess_changed = 0
         n_live = len(live)
-        # The file count catches exchanges of a session that left the index, or whose stored
-        # records an earlier run dropped, whatever this run parsed. The rewrite keeps every
-        # live and held session; only files no stored record backs are removed.
-        stale = corpus_session.exists() and sum(1 for _ in corpus_session.rglob("*.md")) != len(live)
-        if st["new"] or st.get("removed") or stale or tag_stats["tagged"] or rescrubbed \
-                or withheld or not corpus_session.exists():
+        # The corpus is compared with the files the live records name, whatever this run parsed:
+        # a file no live record backs (a session that left the index, or stored records an
+        # earlier run dropped) is `orphaned`, and the rewrite removes it; a live record with no
+        # file yet is `unwritten`. The rewrite keeps every live and held session.
+        on_disk = set(corpus_session.rglob("*.md")) if corpus_session.exists() else set()
+        wanted = {session_tagger.corpus_file(r, corpus_session, PARSE_RULES) for r in live}
+        orphaned, unwritten = bool(on_disk - wanted), bool(wanted - on_disk)
+        if st["new"] or st.get("removed") or orphaned or unwritten or tag_stats["tagged"] \
+                or rescrubbed or withheld or not corpus_session.exists():
             n_live, sess_changed = session_tagger.write_corpus(live, cache, self.tc, corpus_session,
                                                                PARSE_RULES)
         beat()
@@ -821,15 +824,17 @@ class Index:
                         {"fingerprint": self.rules_fingerprint()}))
             except BaseException:
                 # The old index still holds what this run removed or scrubbed: a session that
-                # left, withheld or rescrubbed records, dropped exchanges, a never-index or
-                # deleted document. A failed or interrupted rebuild, such as one whose remaining
-                # corpus yields no chunks, must not leave that searchable, so after a removal the
-                # old index goes and the next refresh rebuilds it (the build-pending marker
-                # stays). The same goes when the privacy rules changed since the database was
-                # built: it holds text the new rules redact. A run that only added or updated
-                # text under the same rules keeps the old index: it is older than the corpus,
-                # never wider, and the next refresh rebuilds it.
-                if (st.get("removed") or withheld or rescrubbed or stale or docs["removed"]
+                # left, a corpus file no live record backs, withheld or rescrubbed records, an
+                # exchange the scan dropped (one that grew can be dropped for text its indexed
+                # part already held), a never-index, deleted or dropped document. A failed or
+                # interrupted rebuild, such as one whose remaining corpus yields no chunks, must
+                # not leave that searchable, so after a removal the old index goes and the next
+                # refresh rebuilds it (the build-pending marker stays). The same goes when the
+                # privacy rules changed since the database was built: it holds text the new
+                # rules redact. A run that only added exchanges, grew one, or added or updated
+                # documents under the same rules keeps the old index: it is older than the
+                # corpus, never wider, and the next refresh rebuilds it.
+                if (st.get("removed") or withheld or rescrubbed or orphaned or docs["removed"]
                         or rules_changed or st.get("dropped_new") or docs.get("dropped")):
                     self.index_file.unlink(missing_ok=True)
                 raise
