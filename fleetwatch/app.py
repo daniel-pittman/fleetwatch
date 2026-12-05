@@ -153,6 +153,10 @@ DROP_ORDER = ("⌃⇧F", "r", "G", "z", "s", "m", "⌃T", "⌃K", "t")     # lea
 # Needs you and Your to-dos carry to-do rows, which S snoozes and x marks done.
 TODO_HINTS = HINTS[:4] + [("S", "snooze"), ("x", "done")] + HINTS[4:]
 TODO_DROP = ("⌃⇧F", "r", "G", "m", "z", "s", "S", "x", "⌃T", "⌃K", "t")
+# While something is held, `u` (show held items) joins the hints so the key stays visible when the held
+# note does not fit. It drops after the secondary hints (Space, S, x) and before ⌃T, ⌃K, t and `?`.
+TODO_HINTS_HELD = TODO_HINTS[:6] + [("u", "held")] + TODO_HINTS[6:]
+TODO_DROP_HELD = ("⌃⇧F", "r", "G", "m", "z", "s", "␣", "S", "x", "u", "⌃T", "⌃K", "t")
 RESUME_HINTS = [("⏎", "resume here"), ("o", "new window"), ("/", "find"), ("⌃K", "find session"),
                 ("p", "park"), ("u", "unpark"),
                 ("i", "details"), ("␣", "fold"), ("z", "fold all"), ("s", "sort"), ("?", "help"), ("q", "quit"),
@@ -1670,13 +1674,16 @@ class FleetwatchApp(ReviewGate, App):
             show_move = node is not None and node.session is not None
             todos = self.active in (0, views.TODO_TAB)
             hints, drop = (TODO_HINTS, TODO_DROP) if todos else (HINTS, DROP_ORDER)
+            held = todos and self.held_note()
+            if held:
+                hints, drop = TODO_HINTS_HELD, TODO_DROP_HELD
             text = footer_text(width, show_move, hints, drop)
-            if todos and (note := self.held_note()):
-                # The count may displace secondary hints, but keep the action keys that fit without it.
+            if held:
+                # The count may displace secondary hints, but keep the action keys and `u` that fit without it.
                 visible = {hint.split()[0] for hint in text.plain.split("  ")}
-                protected = visible & {"S", "x", "⌃T", "⌃K", "t"}
+                protected = visible & {"S", "x", "u", "⌃T", "⌃K", "t"}
                 limit = next((i for i, key in enumerate(drop) if key in protected), len(drop))
-                for candidate in (note, self.held_note(short=True)):
+                for candidate in (held, self.held_note(short=True)):
                     room = width - cell_len(candidate)
                     fitted = footer_text(room, show_move, hints, drop[:limit])
                     if fitted.cell_len <= room:

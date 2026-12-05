@@ -44,7 +44,7 @@ class Bindings(unittest.TestCase):
             self.assertIn(HELP_NAME[key], text, "the help never names the %s key" % key)
 
     def test_the_hint_line_of_every_tab_points_at_the_help(self):
-        for hints in (fapp.HINTS, fapp.TODO_HINTS, fapp.RESUME_HINTS, fapp.HOTKEY_RESUME_HINTS, fapp.INDEX_HINTS,
+        for hints in (fapp.HINTS, fapp.TODO_HINTS, fapp.TODO_HINTS_HELD, fapp.RESUME_HINTS, fapp.HOTKEY_RESUME_HINTS, fapp.INDEX_HINTS,
                       fapp.SETTINGS_HINTS):
             self.assertIn(("?", "help"), hints)
 
@@ -93,6 +93,9 @@ class Footer(unittest.TestCase):
                                 wanted += SETTINGS_TAB
                             keys = {hint.split(" ")[0] for hint in text.split("  ")}
                             self.assertFalse(set(wanted) - keys, "tab %d at %s: %r" % (tab + 1, size, text))
+                            if tab in (0, views.TODO_TAB):
+                                self.assertEqual("u" in keys, with_hold,
+                                                 "u (show held) on tab %d at %s: %r" % (tab + 1, size, text))
         asyncio.run(go())
 
     def test_each_tab_shows_its_keys_at_80_and_100_columns(self):
