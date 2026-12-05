@@ -58,27 +58,37 @@ class Footer(unittest.TestCase):
         self.w = World()
         self.addCleanup(self.w.close)
 
-    def test_each_tab_shows_its_keys_at_80_and_100_columns(self):
+    def check_tab_keys(self, with_hold=False):
         async def go():
             for size in SIZES:
                 app = fapp.FleetwatchApp(self.w.snapshot, interval=3600, paths=self.w.paths)
+                if with_hold:
+                    key = next(key for key in self.w.snapshot().view["item_keys"] if key.startswith("s1:"))
+                    app.holds.done([key])
                 async with app.run_test(size=size) as pilot:
                     await boot(app, pilot)
+                    if with_hold:
+                        self.assertEqual(app.holds.counts(app.snapshot.view["held"], app.snapshot.now), (0, 1))
                     await settle(pilot, lambda: app.resume_data is not None, "the resume data")
                     for tab in range(len(views.TAB_TITLES)):
                         await pilot.press(str(tab + 1))
                         await settle(pilot, lambda: app.active == tab, "tab %d" % (tab + 1))
                         await pilot.pause()
-                        text = app.footer_plain
-                        self.assertLessEqual(len(text), size[0] - 2, (size, tab, text))
-                        wanted = EVERY_TAB + (ROW_TABS if tab < views.RESUME_TAB else ())
-                        if size[0] >= 100 and tab in (0, views.TODO_TAB):
-                            wanted += TODO_TABS_AT_100
-                        words = text.split("  ")
-                        for key in wanted:
-                            self.assertTrue(any(w.split(" ")[0] == key for w in words),
-                                            "tab %d at %s: %r" % (tab + 1, size, text))
+                        with self.subTest(size=size, tab=tab):
+                            text = app.footer_plain
+                            self.assertLessEqual(len(text), size[0] - 2, text)
+                            wanted = EVERY_TAB + (ROW_TABS if tab < views.RESUME_TAB else ())
+                            if size[0] >= 100 and tab in (0, views.TODO_TAB):
+                                wanted += TODO_TABS_AT_100
+                            keys = {hint.split(" ")[0] for hint in text.split("  ")}
+                            self.assertFalse(set(wanted) - keys, text)
         asyncio.run(go())
+
+    def test_each_tab_shows_its_keys_at_80_and_100_columns(self):
+        self.check_tab_keys()
+
+    def test_a_hold_leaves_the_tab_keys_visible_at_80_and_100_columns(self):
+        self.check_tab_keys(with_hold=True)
 
 
 class JumpWindow(unittest.TestCase):

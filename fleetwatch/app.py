@@ -162,7 +162,7 @@ def footer_text(width, show_move, hints=HINTS, drop_order=DROP_ORDER):
 
     def render(hints):
         return "  ".join("%s %s" % h for h in hints)
-    while len(render(keep)) > width and drop:
+    while cell_len(render(keep)) > width and drop:
         gone = drop.pop(0)
         keep = [h for h in keep if h[0] != gone]
     return Text(render(keep), style="dim", no_wrap=True, overflow="ellipsis")
@@ -1527,15 +1527,18 @@ class FleetwatchApp(ReviewGate, App):
             show_move = node is not None and node.session is not None
             todos = self.active in (0, views.TODO_TAB)
             hints, drop = (TODO_HINTS, TODO_DROP) if todos else (HINTS, DROP_ORDER)
-            note = self.held_note() if todos else ""
-            text = footer_text(width - len(note), show_move, hints, drop)
-            # The long note never costs the ⌃K and ⌃T hints.
-            if note and (len(text.plain) + len(note) > width or "⌃K" not in text.plain
-                         or "⌃T" not in text.plain):
-                note = self.held_note(short=True)
-                text = footer_text(width - len(note), show_move, hints, drop)
-            if note:
-                text.append(note, style="dim")
+            text = footer_text(width, show_move, hints, drop)
+            if todos and (note := self.held_note()):
+                # The count may displace secondary hints, but keep the action keys that fit without it.
+                visible = {hint.split()[0] for hint in text.plain.split("  ")}
+                protected = visible & {"S", "x", "⌃T", "⌃K", "t"}
+                limit = next((i for i, key in enumerate(drop) if key in protected), len(drop))
+                for candidate in (note, self.held_note(short=True)):
+                    room = width - cell_len(candidate)
+                    fitted = footer_text(room, show_move, hints, drop[:limit])
+                    if fitted.cell_len <= room:
+                        text = fitted.append(candidate, style="dim")
+                        break
         self.footer_plain = text.plain
         self.query_one("#footer", Static).update(text)
 
