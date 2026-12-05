@@ -1049,6 +1049,16 @@ shell and may read any index. A process that deliberately detaches from its agen
 agent environment markers, and allocates a pseudo-terminal is classified as the owner; it could also
 read the corpus files directly.
 
+**Owner-only settings are files you can edit, and so can anything running as you.** The registry
+records who approved an allowed name, and a refresh honors an item with no `approved_by` as your own
+hand edit. Any process with your file access, an agent included, can write such an item into a
+`registry.d` file directly, or edit any other registry setting, and fleetwatch cannot tell that
+edit from yours: the owner-only rules apply to fleetwatch's commands, not to the files. Closing that
+would take signed registry entries or storage an agent cannot write. Review changes to the registry
+(each `docs add` and `docs remove` keeps the previous text as `<name>.yaml.bak`), and keep a
+protected group for anything that must not be waived: a protected index refuses `allow_names`
+however they were written.
+
 **Groups are declared in the registry.** The first `fleetwatch index add` creates `<config>/indexes/registry.yaml` with its group; `index add --group` refuses a group the registry does not declare, so add others by hand:
 
 ```yaml
