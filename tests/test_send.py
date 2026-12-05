@@ -1380,8 +1380,7 @@ class Board(AppWorld):
             app.status_text = ""
             await pilot.press("ctrl+t")
             await settle(pilot, lambda: self.screen_name(app) == "SessionPicker", "the picker")
-            values = app.screen.values
-            await pilot.press(*(["down"] if values[1] == sids[picked] else []), "enter")
+            await pilot.press(*(["down"] if node.tell[1][0] == sids[picked] else []), "enter")
             await settle(pilot, lambda: bool(app.status_text), "the footer")
             self.assertEqual(app.status_text, "%s is not in an iTerm2 tab" % picked)
             await pilot.pause(0.3)                                # asserts a non-event: nothing runs after the refusal
@@ -1389,6 +1388,80 @@ class Board(AppWorld):
             self.assertEqual(app.jump_calls, [])
         self.drive_tab("2", body)
         self.assertEqual(self.rig.calls(), [], "nothing was typed and no tab was raised")
+
+    def test_ctrl_t_refuses_when_the_picked_sessions_terminal_or_state_changes(self):
+        other, _ = self.add_second("Other One", "elsewhere")
+        pid, tty = self.second
+        actual_ttys = {standin.PARENT_PID: TTY, pid: tty}
+
+        async def body(app, pilot):
+            await self.walk_to(app, pilot, lambda n: n.todo and len(n.tell) == 2, "the shared item")
+            for change in ("terminal", "state"):
+                with self.subTest(change=change):
+                    await pilot.press("ctrl+t")
+                    await settle(pilot, lambda: self.screen_name(app) == "SessionPicker", "the picker")
+                    keys = ["down"] if "Other One" in app.screen.names[1] else []
+                    worker = app._do_review
+                    entered, proceed = threading.Event(), threading.Event()
+
+                    def delayed(*args, **kwargs):
+                        entered.set()
+                        if proceed.wait(10):
+                            worker(*args, **kwargs)
+
+                    app.status_text = ""
+                    self.aim_rig_at(pid, tty)
+                    with mock.patch.object(app, "_do_review", delayed):
+                        try:
+                            await pilot.press(*keys, "enter")
+                            await settle(pilot, entered.is_set, "the review worker")
+                            if change == "terminal":
+                                self.extra_ttys[pid] = actual_ttys[pid] = self.TTY3
+                                self.aim_rig_at(pid, self.TTY3)
+                                await refresh(app, pilot)
+                            else:
+                                self.reg_status("busy", other)  # The registry changes between board refreshes.
+                        finally:
+                            proceed.set()
+                        await settle(pilot, lambda: not app.review_busy, "the worker to finish")
+                    self.assertIn("pick again", app.status_text)
+                    self.assertEqual(self.rig.calls(), [])
+                    self.assertEqual(app.jump_calls, [])
+                    self.extra_ttys[pid] = actual_ttys[pid] = tty
+                    self.reg_status("idle", other)
+                    await refresh(app, pilot)
+
+            await pilot.press("ctrl+t")
+            await settle(pilot, lambda: self.screen_name(app) == "SessionPicker", "the picker after a refresh")
+            await pilot.press(*(["down"] if "Other One" in app.screen.names[1] else []), "enter")
+            await settle(pilot, lambda: "jumped to Other One" in (app.status_text or ""), "the successful review")
+            self.assertEqual([c["argv"][1] for c in self.rig.calls()], [tty, tty, tty])
+            self.assertEqual(app.jump_calls, [tty])
+
+        with mock.patch.object(iterm, "read_ttys", side_effect=lambda: dict(actual_ttys)):
+            self.drive_tab("2", body)
+
+    def test_a_picker_selection_without_a_session_id_reports_why_for_tell_and_review(self):
+        self.reg("Other One", sid(), pid=os.getppid(), cwd=self.mkdir("elsewhere"))
+        self.status_file("report.json", "Other One", None)
+
+        async def body(app, pilot):
+            await self.walk_to(app, pilot, lambda n: n.todo and len(n.tell) == 2, "the shared item")
+            for key in ("t", "ctrl+t"):
+                with self.subTest(key=key):
+                    app.status_text = ""
+                    await pilot.press(key)
+                    await settle(pilot, lambda: self.screen_name(app) == "SessionPicker", "the picker")
+                    await pilot.press("escape")
+                    self.assertEqual(app.status_text, "")
+                    await pilot.press(key)
+                    await settle(pilot, lambda: self.screen_name(app) == "SessionPicker", "the picker")
+                    keys = ["down"] if "cannot tell which session" in app.screen.names[1] else []
+                    await pilot.press(*keys, "enter")
+                    await settle(pilot, lambda: self.screen_name(app) == "Screen", "the picker to close")
+                    self.assertEqual(app.status_text, "cannot tell which session this row is")
+        self.drive_tab("2", body)
+        self.assertEqual(self.rig.calls(), [])
 
     def test_an_item_one_of_two_same_name_sessions_holds_tells_its_owner(self):
         self.status_file("live.json", "Live One", self.s, "only the first has this")
@@ -1415,6 +1488,25 @@ class Board(AppWorld):
             json.dump(dict({"session": name, "sessionId": h, "updated": standin.iso(-60)}, **body), fh)
 
     HELPER = (standin.CHILD_PID, "/dev/ttys097")
+
+    def test_ctrl_t_on_a_single_helpers_todo_without_a_tab_jumps_to_its_parent(self):
+        helper = self.add_helper(own_tab=False)
+        self.helper_file(helper, remind=["Check the draft"])
+
+        async def body(app, pilot):
+            await self.walk_to(app, pilot, lambda n: n.todo and n.todo[1] == "Check the draft", "the helper's to-do")
+            await pilot.press("enter")
+            await settle(pilot, lambda: app.jump_calls == [TTY], "the Enter jump")
+            await settle(pilot, lambda: app.status_text == "jumped to Live One", "the Enter result")
+            app.status_text = ""
+            await pilot.press("ctrl+t")
+            await settle(pilot, lambda: bool(app.status_text), "the review result")
+            self.assertEqual(app.status_text, "jumped to Live One; review request not sent: wt-send-helper is not in an iTerm2 tab")
+            self.assertEqual(app.jump_calls, [TTY, TTY])
+        for tab in ("1", "2"):
+            with self.subTest(tab=tab):
+                self.drive_tab(tab, body)
+        self.assertEqual([c["argv"] for c in self.rig.calls()], [["-", TTY]] * 4)
 
     def test_a_helper_row_tells_the_helper_in_its_own_tab(self):
         h = self.add_helper(own_tab=True)
@@ -1714,10 +1806,10 @@ class Board(AppWorld):
         async def body(app, pilot):
             seen = []
             for pick in (a, b):
-                await self.walk_to(app, pilot, lambda n: n.todo and len(n.tell) == 2, "the shared item")
+                node = await self.walk_to(app, pilot, lambda n: n.todo and len(n.tell) == 2, "the shared item")
                 await pilot.press("t")
                 await settle(pilot, lambda: self.screen_name(app) == "SessionPicker", "the picker")
-                labels, values = app.screen.names, app.screen.values
+                labels, values = app.screen.names, [entry[0] for entry in node.tell]
                 self.assertEqual(len(set(labels)), 2, labels)
                 # The destination leads each line, so the two still differ when the line is cut short.
                 cut = len("ttys099 · 0f0f0f0f-a")

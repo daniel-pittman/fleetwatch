@@ -351,14 +351,15 @@ def find_entries(snap):
     return out
 
 
-def review_send(snap, paths, sid, name):
+def review_send(snap, paths, sid, name, tty):
     """Type the review message into the prompt of the session whose ID is `sid`, by the path `t` uses
     (Snapshot.send_target, then send.deliver, which refuses what `t` refuses). Blocks: run it off the
     event loop. Returns (sent, note, warning): the note is what the person should be told about the send,
     and the warning (None when there is none) is the part of it that says the setting was not used."""
     text, warning = send.review_message()
-    tty, reason, rec = snap.send_target(sid, name)
-    if tty is None:
+    target, reason, rec = snap.send_target(sid, name)
+    if target != tty:
+        reason = reason or "%s is no longer on that terminal" % name
         sent, why = False, reason
     else:
         sent, why = send.deliver(data.clean(rec["name"]) or name, rec["pid"], sid, tty, text, paths)
@@ -1253,8 +1254,8 @@ class GroupPicker(ModalScreen):
 
 
 class SessionPicker(ModalScreen):
-    """Pick which of several sessions holding the same item to jump to, or to tell. Dismisses with the
-    value at the chosen label's place, the label itself when no values are given."""
+    """Pick which of several sessions holding the same item to jump to or message. Returns the option
+    index, or None on cancel."""
 
     DEFAULT_CSS = """
     SessionPicker { align: center middle; }
@@ -1264,23 +1265,21 @@ class SessionPicker(ModalScreen):
     """
     BINDINGS = [Binding("escape", "cancel", show=False)]
 
-    def __init__(self, names, title="Go to which session?", values=None):
+    def __init__(self, names, title="Go to which session?"):
         super().__init__()
         self.names, self.title_text = names, title
-        self.values = values if values is not None else names
 
     def compose(self):
         with Vertical(id="picker"):
             yield Static(Text(self.title_text, style="bold", no_wrap=True))
-            yield OptionList(*[Option(Text(n, no_wrap=True, overflow="ellipsis"), id="s:%d" % i)
-                               for i, n in enumerate(self.names)], id="choices")
+            yield OptionList(*[Option(Text(n, no_wrap=True, overflow="ellipsis")) for n in self.names], id="choices")
 
     def on_mount(self):
         self.query_one("#choices", OptionList).focus()
 
     def on_option_list_option_selected(self, event):
         event.stop()
-        self.dismiss(self.values[int(event.option.id.split(":")[1])])
+        self.dismiss(event.option_index)
 
     def action_cancel(self):
         self.dismiss(None)
@@ -2013,11 +2012,31 @@ class FleetwatchApp(ReviewGate, App):
             return
         self.run_worker(lambda: self._do_review(sid, name, tty, shown, True), thread=True, group="jump")
 
-    def _do_review(self, sid, name, tty, shown, close_find=False):
+    def _do_review(self, sid, name, tty, shown, close_find=False, *, picked=None, refusal=None):
         """In a worker thread: send first, so the message is in the prompt when the tab comes forward,
-        then jump. A refused send still jumps, and the note says why nothing was typed."""
+        then jump. A picker selection must still name the same session, process, terminal and state.
+        A single-choice fallback only jumps, and the note explains the refusal."""
         try:
-            sent, note, _ = review_send(self.snapshot, self.paths or data.default_paths(), sid, name)
+            snap = self.snapshot
+            paths = self.paths or data.default_paths()
+            if picked is not None:
+                changed = "%s's terminal or state changed; pick again" % name
+                pid, state = picked["pid"], picked.get("registry_state") or ""
+                current_tty, _, current = snap.send_target(sid, name)
+                if (current_tty != tty or current["pid"] != pid or current["state"] != picked["state"]
+                        or iterm.read_ttys().get(pid) != tty or send.fresh_state(paths, pid, sid) != state):
+                    self.call_from_thread(self.say, changed)
+                    return
+            if refusal is None:
+                sent, note, _ = review_send(snap, paths, sid, name, tty)
+            else:
+                sent, note = False, "review request not sent: %s" % refusal
+            if picked is not None:
+                current_state = send.fresh_state(paths, pid, sid)
+                if (iterm.read_ttys().get(pid) != tty or current_state is None or current_state is send.AMBIGUOUS
+                        or not sent and current_state != state):
+                    self.call_from_thread(self.say, "%s; %s" % (changed, note))
+                    return
             self.jump_calls.append(tty)
             ok, reason = iterm.jump_to_tty(tty)
             if ok and close_find:
@@ -2048,7 +2067,8 @@ class FleetwatchApp(ReviewGate, App):
         if self.snapshot is None:
             return
         if len(node.sessions) > 1:
-            self.push_screen(SessionPicker(node.sessions), self._picked)
+            self.push_screen(SessionPicker(node.sessions),
+                             lambda i: self._picked(node.sessions[i]) if i is not None else None)
             return
         tty, reason, name = self.snapshot.target(node.session, node.helper, node.sid, node.helper_sid)
         if tty is None:
@@ -2082,8 +2102,7 @@ class FleetwatchApp(ReviewGate, App):
             else:
                 sids = [c["sid"] for c in choices if c["tty"] is not None]
                 labels = [self._choice_label(c, sids) for c in choices]
-                self.push_screen(SessionPicker(labels, "Tell which session?", [c["sid"] for c in choices]),
-                                 lambda sid: self._tell_picked(sid, node))
+                self.push_screen(SessionPicker(labels, "Tell which session?"), lambda i: self._tell_picked(i, node))
 
     def action_review(self):
         """Ctrl-T on a row: send the row's session the review message (the target `t` would pick, by its
@@ -2108,38 +2127,50 @@ class FleetwatchApp(ReviewGate, App):
             else:
                 sids = [c["sid"] for c in choices if c["tty"] is not None]
                 labels = [self._choice_label(c, sids) for c in choices]
-                self.push_screen(SessionPicker(labels, "Ask which session to review?", [c["sid"] for c in choices]),
-                                 lambda sid: self._review_picked(sid, node))
+                self.push_screen(SessionPicker(labels, "Ask which session to review?"),
+                                 lambda i: self._review_picked(choices[i]) if i is not None else None)
 
-    def _review_picked(self, sid, node):
-        if sid is None or self.snapshot is None:
+    def _review_picked(self, choice):
+        sid, tty, name = choice["sid"], choice["tty"], choice["name"]
+        if tty is None:
+            current_tty, _, _ = self.snapshot.send_target(sid, name)
+            self.say("%s's terminal or state changed; pick again" % name if current_tty else choice["reason"])
             return
-        for choice in self.snapshot.send_choices(node):
-            if choice["sid"] == sid:
-                self._review(choice, node, single=False)
-                return
+        if self.claim_review():
+            self.run_worker(lambda: self._do_review(sid, name, tty, name, picked=choice["rec"]), thread=True,
+                            group="jump")
 
-    def _review(self, choice, node, single=True):
-        """Jump to the tab of the session that was asked. A row with one choice whose tab is not reachable
-        goes where Enter would; a session picked from several, or one that is not the row's own, never
-        does: that reason is said in the footer and nothing is typed or raised."""
+    def _review(self, choice, node):
+        """Jump to the single session that was asked, or use Enter's destination when it has no tab."""
         if not self.claim_review():
             return
-        own = node.helper_sid if node.helper else node.sid
-        if choice["tty"] is not None:
-            tty, reason, shown = choice["tty"], None, choice["name"]
-        elif not single or own is None or choice["sid"] != own:
-            tty, reason, shown = None, choice["reason"], None
-        elif node.resume or node.session is None and node.helper is None:
-            tty, reason, shown = None, choice["reason"], None
-        else:
-            tty, reason, shown = self.snapshot.target(node.session, node.helper, node.sid, node.helper_sid)
+        sid, tty, name = choice["sid"], choice["tty"], choice["name"]
+        refusal = choice["reason"]
+        shown = name
+        if tty is None:
+            tty, shown = self._review_fallback(node, sid)
         if tty is None:
             self.release_review()
-            self.say(reason)
+            self.say(refusal)
             return
-        self.run_worker(lambda: self._do_review(choice["sid"], choice["name"], tty, shown), thread=True,
-                        group="jump")
+        self.run_worker(lambda: self._do_review(sid, name, tty, shown, refusal=refusal), thread=True, group="jump")
+
+    def _review_fallback(self, node, sid):
+        if node.resume or not sid:
+            return None, None
+        snap = self.snapshot
+        own = node.helper_sid if node.helper else node.sid
+        if sid == own and (node.session or node.helper):
+            tty, _, shown = snap.target(node.session, node.helper, node.sid, node.helper_sid)
+            return tty, shown
+        if node.todo and len(node.sessions) <= 1:
+            # To-do rows carry the reporter in tell and show the item under its top-level session.
+            helper = snap.helpers_by_sid.get(sid)
+            parent = helper and helper.get("parent")
+            if parent and data.clean(parent["name"]) == node.session and (not node.sid or parent["sessionId"] == node.sid):
+                tty, _ = snap._tty(parent, node.session)
+                return tty, node.session
+        return None, None
 
     def _choice_label(self, choice, sids):
         """A picker line. Where the text would go comes first, so it stays in view when the line is cut."""
@@ -2148,14 +2179,9 @@ class FleetwatchApp(ReviewGate, App):
         return "%s  %s  %s" % (send_where(choice["tty"], choice["sid"], sids), choice["name"],
                                resume.short_folder(choice["rec"].get("cwd"), 40))
 
-    def _tell_picked(self, sid, node):
-        """The picker's answer: the session ID of one of the row's own choices, resolved again."""
-        if sid is None or self.snapshot is None:
-            return
-        for choice in self.snapshot.send_choices(node):
-            if choice["sid"] == sid:
-                self._tell(choice, node)
-                return
+    def _tell_picked(self, index, node):
+        if index is not None and self.snapshot is not None:
+            self._tell(self.snapshot.send_choices(node)[index], node)
 
     def _tell(self, choice, node):
         if choice["tty"] is None:
@@ -2681,7 +2707,7 @@ class JumpApp(ReviewGate, App):
         sent, note, warning = True, None, None
         try:
             if review is not None:
-                sent, note, warning = review_send(self.snapshot, self.paths, *review)
+                sent, note, warning = review_send(self.snapshot, self.paths, *review, tty)
             self.jump_calls.append(tty)
             ok, reason = iterm.jump_to_tty(tty)
             if not ok:
