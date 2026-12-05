@@ -626,7 +626,7 @@ def _lock(folder):
     truncated, so a lock file linked to another file cannot change that file."""
     import fcntl
     import stat
-    path = folder / ".docs-add.lock"
+    path = folder / indexes.refresh().REGISTRY_LOCK_NAME
     try:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     except OSError as e:

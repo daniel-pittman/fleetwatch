@@ -86,6 +86,69 @@ class DocsEntries(unittest.TestCase):
         self.assertEqual(info["docs_changed"], 2, self.out)
         self.assertEqual(info["docs_removed"], 0)
 
+    def test_a_docs_entry_added_while_the_run_works_on_another_index_is_kept_and_indexed(self):
+        """Two indexes in one whole-registry run: the session adds a docs entry to the second
+        while the run is inside the first."""
+        self.join()
+        code, out, err = self.run_cli("add", "--session", "Other", "--session-id", base.SID2,
+                                      "--name", "aaa-first", "--group", "oss")
+        self.assertEqual(code, 0, err)
+        for name in ("aaa-first", NAME):
+            cdir = Path(refresh.CONFIG_ROOT) / name
+            (cdir / indexes.OVERRIDES).write_text(yaml.safe_dump({"similarity": dict(base.SIM)}))
+        reg = indexes.load_registry()
+        real_run_one = refresh.run_one
+        seen = []
+
+        def run_one(reg_now, name, opts):
+            seen.append((name, len(reg_now["indexes"][NAME].get("docs") or [])))
+            if name == "aaa-first":
+                self.add_docs("--include", "**/*.md")
+            return real_run_one(reg_now, name, opts)
+        with mock.patch.object(refresh, "run_one", run_one), \
+                mock.patch.object(refresh.Index, "build", DocsEntries.build_in_process), \
+                mock.patch.object(refresh, "record_streak"), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
+                self.assertRaises(SystemExit):
+            refresh._run_all(reg, ["aaa-first", NAME], self.opts())
+        self.assertEqual(seen, [("aaa-first", 0), (NAME, 1)])
+        info = json.loads((refresh.ROOT / NAME / "state" / "last_run.json").read_text())
+        self.assertEqual((info["docs_changed"], info["docs_removed"]), (2, 0))
+        self.assertTrue(self.search("lanterns"))
+
+    def test_a_registry_read_waits_for_a_docs_change_in_progress(self):
+        import fcntl
+        import threading
+        self.join()
+        lock = open(refresh.REGISTRY_DIR / refresh.REGISTRY_LOCK_NAME, "a")
+        self.addCleanup(lock.close)
+        fcntl.flock(lock, fcntl.LOCK_EX)        # what `docs add` holds while it rewrites
+        got = []
+        reader = threading.Thread(target=lambda: got.append(refresh.current_entry({}, NAME)))
+        reader.start()
+        reader.join(0.5)
+        self.assertEqual(got, [])
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        reader.join(10)
+        self.assertEqual(got[0]["group"], "oss")
+
+    def test_the_docs_pass_reads_the_registry_again(self):
+        """An entry added after this index's refresh read its entry, but before its docs pass
+        (the refresh holds the index's lock, so no other refresh can run in between), is
+        converted by that pass."""
+        self.join()
+        self.add_docs("--include", "**/*.md")
+        self.run_all()
+        real = refresh.Index.transcripts
+
+        def transcripts(ix, *a, **kw):
+            self.add_docs(folder=self.emails, label="mail")
+            return real(ix, *a, **kw)
+        with mock.patch.object(refresh.Index, "transcripts", transcripts):
+            info = self.run_all()
+        self.assertEqual((info["docs_changed"], info["docs_removed"], info["docs_unchanged"]),
+                         (1, 0, 2), self.out)
+
     def test_notes_indexed_by_a_manual_refresh_survive_the_older_run_reaching_the_index(self):
         """The sequence #94 reported: the scheduled run reads the registry, the session adds a
         docs entry and refreshes it by hand, then the scheduled run reaches the index."""

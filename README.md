@@ -815,8 +815,10 @@ missing, the file was deleted or no longer matches the entry's globs, or the pri
 it. The run prints one line per reason ("removed 3 docs: its docs folder is missing") and
 `last_run.json` counts them under `doc_removed_reasons`. A whole-registry refresh (`index refresh
 --all`, what the schedule runs) can take a long time on a busy machine, so it reads each index's
-registry entry again when it reaches that index: a docs entry added while the run is under way is
-indexed by that run, and an index removed from the registry since the run started is skipped.
+registry entry again when it reaches that index, and the docs pass reads the index's docs entries
+once more just before it removes anything, both while holding the lock `index docs add|remove`
+takes to rewrite an entry: a docs entry added while the run is under way is indexed by that run,
+never pruned, and an index removed from the registry since the run started is skipped.
 
 **Documents always reach the search index.** A session index's search config is generated from its registry entry, and a top-level key in the config folder's `search_overrides.yaml` replaces the generated key whole. When an overridden `roots` list leaves out the docs corpus (the folder migration writes one from an older config that had no documents), the docs root is added back as soon as the entry has a docs entry. A build that indexes no chunk from `corpus/docs` while it holds converted documents fails the run with the reason (in `index status` and `last_run.json`) instead of counting the documents as changed, and the next refresh builds again.
 

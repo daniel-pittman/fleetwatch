@@ -505,6 +505,17 @@ class Index:
     def docs_specs(self):
         return self.entry.get("docs") or []
 
+    def current_docs_specs(self):
+        """The docs entries as the registry holds them now (current_entry), checked against the
+        protected-group rules like the entry this Index started from; the entry's own when the
+        registry no longer defines the index."""
+        now = current_entry({"indexes": {self.name: self.entry}}, self.name) or self.entry
+        docs = now.get("docs") or []
+        if docs != self.docs_specs():
+            check_protected(self.name, self.entry.get("group"), self.scanner,
+                            doc_options=self.entry.get("doc_options"), docs=docs)
+        return docs
+
     def doc_options(self):
         """The index's doc_options over the column denylist the settings compose."""
         return dict(dict(column_denylist=COLUMN_DENYLIST), **(self.entry.get("doc_options") or {}))
@@ -725,8 +736,12 @@ class Index:
                     by_type={}, skipped=[], dropped_columns={})
         # With no docs entries left, the pass still runs when an earlier run filed documents,
         # so the documents of a removed entry leave the index with their reason.
-        if self.docs_specs() or (self.state / "docs-manifest.json").exists():
-            docs = doc_corpus.convert_docs(self.docs_specs(), self.dir / "corpus" / "docs",
+        # The docs entries are read from the registry again here, just before the pass that
+        # removes what no entry selects, so an entry added since the run read the registry is
+        # converted, never pruned.
+        specs = self.current_docs_specs()
+        if specs or (self.state / "docs-manifest.json").exists():
+            docs = doc_corpus.convert_docs(specs, self.dir / "corpus" / "docs",
                                            self.state / "docs-manifest.json", self.scanner,
                                            full=opts.full, opts=self.doc_options(), root=self.dir)
         beat()
@@ -1525,9 +1540,32 @@ def current_entry(reg, name):
     run started, so they are not repeated per index."""
     if not (REGISTRY.exists() or REGISTRY_DIR.is_dir()):
         return reg["indexes"].get(name)
-    with contextlib.redirect_stderr(io.StringIO()):
+    with registry_read_lock(), contextlib.redirect_stderr(io.StringIO()):
         fresh = load_registry()
     return fresh["indexes"].get(name)
+
+
+# The lock `fleetwatch index docs add|remove` holds (exclusively) while it rewrites a registry.d
+# file; index_cli._lock opens the same name. A refresh takes it shared to read the registry.
+REGISTRY_LOCK_NAME = ".docs-add.lock"
+
+
+@contextlib.contextmanager
+def registry_read_lock():
+    """A shared flock on the registry.d write lock while the registry is read, so a read never
+    lands between a docs change's read and its write. Opened without following a link and never
+    truncated; when the lock cannot be opened, the read goes ahead unlocked (each registry file
+    is replaced atomically, so it never sees half a file)."""
+    try:
+        fd = os.open(REGISTRY_DIR / REGISTRY_LOCK_NAME, os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    except OSError:
+        yield
+        return
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH)
+        yield
+    finally:
+        os.close(fd)
 
 
 def refreshed_since(name, t0):
