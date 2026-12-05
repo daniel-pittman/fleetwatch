@@ -2,6 +2,7 @@
 import errno
 import io
 import fcntl
+import grp
 import importlib.util
 import json
 import os
@@ -205,16 +206,32 @@ class PersonaTests(unittest.TestCase):
                 self.assertEqual(2, code)
                 self.assertIn("wrong owner", output)
 
-    def test_state_accepts_a_home_writable_by_the_primary_group(self):
+    def test_state_checks_membership_of_a_group_writable_home(self):
         home = Path(os.environ["HOME"])
         home.mkdir()
-        os.chown(home, -1, os.getgid())
         home.chmod(0o775)
-        with patch.dict(os.environ):
-            del os.environ["XDG_STATE_HOME"]
-            code, output, _ = self.call("check", "daily")
-        self.assertEqual(code, 10, output)
-        self.assertTrue((home / ".local/state/fleetwatch/persona/daily/last-check.json").is_file())
+        gid = home.stat().st_gid
+        owner = SimpleNamespace(pw_name="qzvex", pw_uid=os.geteuid(), pw_gid=gid, pw_dir=str(home))
+        peer = SimpleNamespace(pw_name="zqvut", pw_uid=os.geteuid() + 1, pw_gid=gid)
+        check = home / ".local/state/fleetwatch/persona/daily/last-check.json"
+        for name, members, accounts, expected in (
+            ("staff", [], [owner, peer], 2),
+            ("staff", [peer.pw_name], [owner], 2),
+            (owner.pw_name, [], [owner], 10),
+        ):
+            group = grp.struct_group((name, "", gid, members))
+            with self.subTest(members=members, accounts=accounts), patch.dict(os.environ), \
+                    patch.object(persona.pwd, "getpwuid", return_value=owner), \
+                    patch.object(persona.pwd, "getpwall", return_value=accounts), \
+                    patch("grp.getgrgid", return_value=group), patch.object(os, "getgid", return_value=gid):
+                del os.environ["XDG_STATE_HOME"]
+                code, output, _ = self.call("check", "daily")
+                self.assertEqual(code, expected, output)
+                if expected == 2:
+                    self.assertIn("group or world writable", output)
+                    self.assertFalse(check.exists())
+                else:
+                    self.assertTrue(check.is_file())
 
     def test_state_refuses_a_world_writable_ancestor_without_sticky_bit(self):
         self.state.mkdir()

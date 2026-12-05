@@ -2,6 +2,7 @@
 import argparse
 import contextlib
 import fcntl
+import grp
 import hashlib
 import json
 import os
@@ -236,9 +237,20 @@ def _state_writable_by_others(st, ancestor):
     mode = st.st_mode
     if not ancestor:
         return bool(mode & (stat.S_IWGRP | stat.S_IWOTH))
-    if mode & stat.S_IWOTH:
-        return not mode & stat.S_ISVTX
-    return bool(mode & stat.S_IWGRP) and st.st_gid != os.getgid()
+    if mode & stat.S_IWOTH and not mode & stat.S_ISVTX:
+        return True
+    if not mode & stat.S_IWGRP or mode & stat.S_IWOTH:
+        return False
+    try:
+        user = pwd.getpwuid(os.geteuid())
+        group = grp.getgrgid(st.st_gid)
+        members = set(group.gr_mem)
+        members.update(pw.pw_name for pw in pwd.getpwall() if pw.pw_gid == st.st_gid)
+        if user.pw_gid == st.st_gid:
+            members.add(user.pw_name)
+    except (KeyError, OSError):
+        return True
+    return bool(members - {user.pw_name}) or not (members or group.gr_name == user.pw_name)
 
 
 def _check_state_entry(path, st, *, directory=False, ancestor=False):
