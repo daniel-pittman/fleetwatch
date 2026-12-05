@@ -1,5 +1,7 @@
 """Docs labels: a label accepted before the one-path-part rule still refreshes, and a default label
 the rule refuses says how to fix it."""
+import contextlib
+import io
 import os
 import tempfile
 import unittest
@@ -32,12 +34,24 @@ class Labels(unittest.TestCase):
             with self.assertRaises(ValueError, msg=bad):
                 list(doc_corpus.discover(self.spec(bad)))
 
-    def test_a_default_label_with_dots_tells_the_user_to_pass_label(self):
+    def test_a_default_label_with_dots_is_cleaned_to_a_plain_name(self):
         odd = self.dir / "v1..2"
         odd.mkdir()
-        with self.assertRaises(indexes.IndexesError) as cm:
-            index_cli._docs_entries([str(odd)], None, None, single_label=None)
-        self.assertIn("--label", str(cm.exception))
+        self.assertEqual(index_cli._docs_entries([str(odd)], None, None, single_label=None)[0]["label"],
+                         "v1.2")
+
+    def test_a_refused_label_names_a_clean_one_on_stdout_too(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(indexes.IndexesError) as cm:
+            index_cli._docs_entries([str(self.dir / "docs")], None, ["CV [draft]"])
+        self.assertIn("try --label 'CV -draft-'", str(cm.exception))
+        self.assertIn("docs CV [draft]: nothing was changed: ", out.getvalue())
+
+    def test_a_label_with_parentheses_is_accepted(self):
+        docs = index_cli._docs_entries([str(self.dir / "docs")], None, ["CV (Overleaf)"])
+        self.assertEqual(docs[0]["label"], "CV (Overleaf)")
+        found = list(doc_corpus.discover(docs[0]))
+        self.assertEqual([lab for _p, lab, _r in found], ["CV (Overleaf)"])
 
     def test_a_label_the_user_gave_is_not_told_to_pass_label_again(self):
         odd = self.dir / "docs"

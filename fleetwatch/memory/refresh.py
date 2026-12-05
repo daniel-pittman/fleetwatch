@@ -36,6 +36,7 @@ import argparse
 import contextlib
 import fcntl
 import glob as globmod
+import io
 import json
 import os
 import re
@@ -43,6 +44,7 @@ import resource
 import shlex
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -113,14 +115,15 @@ def load_settings():
 load_settings()
 
 
-def protection_problems(group, scanner, settings=None, doc_options=None):
+def protection_problems(group, scanner, settings=None, doc_options=None, docs=None):
     """Why an index in `group` may not refresh with this scanner, as a list of messages
     (empty when it may). A protected group (settings.toml [groups] protected) needs every
     redaction on: no keep_patterns, person names and anonymous-id pairing on, rule packs that
     supply both institution id patterns and anonymous-id rules (so a pack that went missing
     can never leave its ids in the corpus), and, when the entry's `doc_options` sets its own
     column_denylist, every column the composed list drops. Its `doc_options` may not set a
-    column_keep: a keep word re-admits every denied header that also holds it."""
+    column_keep: a keep word re-admits every denied header that also holds it. Its `docs`
+    entries may not carry allow_names: a protected index never waives the never-index words."""
     settings = settings or SETTINGS
     if not fleetwatch_settings.is_protected(group, settings.protected_groups):
         return []
@@ -144,12 +147,15 @@ def protection_problems(group, scanner, settings=None, doc_options=None):
     if doc_corpus.column_words((doc_options or {}).get("column_keep")):
         out.append("doc_options.column_keep is not allowed for a %s index; it re-admits denied "
                    "columns" % group)
+    if any(isinstance(d, dict) and d.get("allow_names") for d in docs or []):
+        out.append("docs allow_names is not allowed for a %s index; it waives the never-index "
+                   "words" % group)
     return out
 
 
-def check_protected(name, group, scanner, settings=None, doc_options=None):
+def check_protected(name, group, scanner, settings=None, doc_options=None, docs=None):
     """Raise ValueError naming every protection_problems() entry for index `name`."""
-    problems = protection_problems(group, scanner, settings, doc_options)
+    problems = protection_problems(group, scanner, settings, doc_options, docs)
     if problems:
         raise ValueError("%s: %s" % (name, "; ".join(problems)))
 
@@ -487,7 +493,8 @@ class Index:
                                CONFIG_ROOT / entry["privacy"]["denylist"]
                                if entry["privacy"].get("denylist") else None,
                                RuleSet(SETTINGS.rule_packs))
-        check_protected(name, entry.get("group"), self.scanner, doc_options=entry.get("doc_options"))
+        check_protected(name, entry.get("group"), self.scanner, doc_options=entry.get("doc_options"),
+                        docs=entry.get("docs"))
         self.tc = session_tagger.TagConfig(yaml.safe_load((CONFIG_ROOT / entry["tags"]).read_text()),
                                            SETTINGS.default_guidance,
                                            source_name(entry.get("transcripts") or {}))
@@ -497,6 +504,17 @@ class Index:
 
     def docs_specs(self):
         return self.entry.get("docs") or []
+
+    def current_docs_specs(self):
+        """The docs entries as the registry holds them now (current_entry), checked against the
+        protected-group rules like the entry this Index started from; the entry's own when the
+        registry no longer defines the index."""
+        now = current_entry({"indexes": {self.name: self.entry}}, self.name) or self.entry
+        docs = now.get("docs") or []
+        if docs != self.docs_specs():
+            check_protected(self.name, self.entry.get("group"), self.scanner,
+                            doc_options=self.entry.get("doc_options"), docs=docs)
+        return docs
 
     def doc_options(self):
         """The index's doc_options over the column denylist the settings compose."""
@@ -589,8 +607,34 @@ class Index:
         p = run_bounded(argv, self.dir)
         if p.returncode != 0:
             raise RuntimeError("engine build failed: " + p.stderr.strip()[-400:])
+        self.check_docs_built()
         line = next((ln for ln in p.stdout.splitlines() if ln.startswith("Indexed")), "")
         return round(time.time() - t, 1), line
+
+    # A converted document at least this long always yields a search chunk; shorter ones (an
+    # empty note's "(empty)") may yield none, so they never fail the check.
+    DOCS_CHECK_MIN_BYTES = 200
+
+    def check_docs_built(self):
+        """Raise RuntimeError when corpus/docs holds converted documents but the index just
+        built has no chunk from them: a search config whose roots leave out the docs corpus
+        would otherwise count every document as changed while none is searchable."""
+        docs = self.dir / "corpus" / "docs"
+        if (not docs.is_dir() or not self.index_file.exists()
+                or not any(f.stat().st_size >= self.DOCS_CHECK_MIN_BYTES for f in docs.rglob("*.md"))):
+            return
+        try:
+            con = sqlite3.connect("file:%s?mode=ro" % self.index_file, uri=True)
+            try:
+                n = con.execute("SELECT count(*) FROM chunks WHERE path LIKE 'corpus/docs/%'").fetchone()[0]
+            finally:
+                con.close()
+        except sqlite3.Error:
+            return      # an index file of another layout; its own build reports its roots
+        if not n:
+            raise RuntimeError("the engine build indexed no chunk from corpus/docs although it holds "
+                               "converted documents; check `roots` in the index's "
+                               "search_overrides.yaml or search_config.yaml")
 
     def write_report(self, records, skipped, doc_cats, docs_dropped=()):
         cats, per_cat = {}, {}
@@ -690,8 +734,14 @@ class Index:
 
         docs = dict(changed=[], removed=[], unchanged=0, errors=[], categories={},
                     by_type={}, skipped=[], dropped_columns={})
-        if self.docs_specs():
-            docs = doc_corpus.convert_docs(self.docs_specs(), self.dir / "corpus" / "docs",
+        # With no docs entries left, the pass still runs when an earlier run filed documents,
+        # so the documents of a removed entry leave the index with their reason.
+        # The docs entries are read from the registry again here, just before the pass that
+        # removes what no entry selects, so an entry added since the run read the registry is
+        # converted, never pruned.
+        specs = self.current_docs_specs()
+        if specs or (self.state / "docs-manifest.json").exists():
+            docs = doc_corpus.convert_docs(specs, self.dir / "corpus" / "docs",
                                            self.state / "docs-manifest.json", self.scanner,
                                            full=opts.full, opts=self.doc_options(), root=self.dir)
         beat()
@@ -709,10 +759,12 @@ class Index:
             except BaseException:
                 # The old index still holds what this run removed or scrubbed: a session that
                 # left, withheld or rescrubbed records, dropped exchanges, a never-index or
-                # deleted document. A failed rebuild, such as one whose remaining corpus yields
-                # no chunks, must not leave that searchable, so after any corpus change the old
-                # index goes and the next refresh rebuilds it.
-                if (changed or st.get("removed") or withheld or rescrubbed or stale
+                # deleted document. A failed or interrupted rebuild, such as one whose remaining
+                # corpus yields no chunks, must not leave that searchable, so after a removal the
+                # old index goes and the next refresh rebuilds it (the build-pending marker
+                # stays). A run that only added or updated text keeps the old index: it is older
+                # than the corpus, never wider, and the next refresh rebuilds it.
+                if (st.get("removed") or withheld or rescrubbed or stale or docs["removed"]
                         or any(r.get("dropped") for r in records) or docs.get("dropped")):
                     self.index_file.unlink(missing_ok=True)
                 raise
@@ -737,6 +789,8 @@ class Index:
             corpus_files_changed=sess_changed, tags=tag_stats, tags_cached=len(cache),
             docs_changed=len(docs["changed"]), docs_removed=len(docs["removed"]),
             docs_unchanged=docs["unchanged"], doc_errors=docs["errors"],
+            doc_removed_reasons=docs.get("removed_reasons", {}),
+            doc_entries=docs.get("entries", {}),
             doc_converted_by_type=docs["by_type"],
             doc_skipped=[list(x) for x in docs["skipped"]],
             doc_never_index=docs.get("never_index", 0),
@@ -927,6 +981,28 @@ def print_docs_detail(name, info):
         n = info["doc_never_index"]
         print("[%s] skipped %d file%s by the never-index rule (folder or file name)"
               % (name, n, "" if n == 1 else "s"))
+    for why, n in sorted((info.get("doc_removed_reasons") or {}).items()):
+        print("[%s] removed %d doc%s: %s" % (name, n, "" if n == 1 else "s", why))
+
+
+def docs_entry_warnings(entry, info):
+    """Warning lines about an index's docs entries from a run's per-entry counts: a docs folder
+    that is missing, and files in subfolders no include glob reaches (doc_corpus.uncovered)."""
+    out = []
+    stats = info.get("doc_entries") or {}
+    for d in entry.get("docs") or []:
+        if not isinstance(d, dict) or not d.get("path"):
+            continue
+        st = stats.get(doc_corpus.entry_key(d["path"])) or {}
+        label = d.get("label") or Path(os.path.expanduser(str(d["path"]))).name
+        for n in doc_corpus.ignored_allow_names(d):
+            out.append("docs %s: allowed name %s ignored: it was not approved by the owner at a "
+                       "terminal, so the never-index rule still applies to it" % (label, n))
+        if st.get("missing"):
+            out.append("docs %s: the folder %s is missing" % (label, d["path"]))
+        elif st.get("uncovered"):
+            out.append("docs %s: %s" % (label, doc_corpus.uncovered_text(st["uncovered"])))
+    return out
 
 
 def run_one(reg, name, opts, plan=None):
@@ -971,6 +1047,8 @@ def run_one(reg, name, opts, plan=None):
         print("[%s] sessions without a transcript: %d held from stored records, %d removed "
               "from the index" % (name, info.get("sessions_held", 0), info.get("sessions_removed", 0)))
     print_docs_detail(name, info)
+    for line in docs_entry_warnings(reg["indexes"][name], info):
+        print("[%s] warning: %s" % (name, line))
     print("[%s] tags: %d attempted, %d tagged, %d failed, %d deferred (%d cached)"
           % (name, t["attempted"], t["tagged"], t["failed"], t["deferred"], info["tags_cached"]))
     if t.get("usage"):
@@ -1077,6 +1155,8 @@ def cmd_status(reg, full_reg=None):
               % (j["finished"], age, j["wall_s"], "ran %ss" % j["build_s"] if j["built"] else "skipped"))
         print("   %d exchanges (%d new last run), docs: %d changed / %d removed / %d unchanged"
               % (j["exchanges"], j["new_exchanges"], j["docs_changed"], j["docs_removed"], j["docs_unchanged"]))
+        for line in docs_entry_warnings(e, j):
+            print("   warning: " + line)
         if isinstance(j.get("exchanges_by_provider"), dict):
             print("   exchanges by provider: " + format_counts(j["exchanges_by_provider"]))
         ar = j.get("agent_runs") if isinstance(j.get("agent_runs"), dict) else (
@@ -1427,7 +1507,12 @@ def _run_all(reg, names, opts):
         write_run_marker(t0, None, done, routing_s=routing_s)
     failed, skipped = [], []
     for name in names:
-        res = run_one(reg, name, opts)
+        entry = current_entry(reg, name)
+        if entry is None:
+            print("[%s] removed from the registry since this run started; skipped" % name, flush=True)
+            skipped.append(name)
+            continue
+        res = run_one(dict(reg, indexes=dict(reg["indexes"], **{name: entry})), name, opts)
         if res == SKIPPED:
             skipped.append(name)
         elif res:
@@ -1447,6 +1532,43 @@ def _run_all(reg, names, opts):
         now_iso(), len(names) - len(failed) - len(skipped), len(skipped), len(failed),
         " (%s)" % ", ".join(failed) if failed else "", total_s, routing_s), flush=True)
     sys.exit(0 if not failed else 1)
+
+
+def current_entry(reg, name):
+    """Index `name`'s registry entry as the registry files hold it now, or None when the files
+    no longer define it. A whole-registry run can reach an index hours after it started; an entry
+    read at the start would miss a docs entry added since, and convert_docs removes every
+    document a docs entry it is not given would have selected. With no registry on disk (a
+    caller that passed `reg` in), `reg`'s own entry is used. Load warnings were printed when the
+    run started, so they are not repeated per index."""
+    if not (REGISTRY.exists() or REGISTRY_DIR.is_dir()):
+        return reg["indexes"].get(name)
+    with registry_read_lock(), contextlib.redirect_stderr(io.StringIO()):
+        fresh = load_registry()
+    return fresh["indexes"].get(name)
+
+
+# The lock `fleetwatch index docs add|remove` holds (exclusively) while it rewrites a registry.d
+# file; index_cli._lock opens the same name. A refresh takes it shared to read the registry.
+REGISTRY_LOCK_NAME = ".docs-add.lock"
+
+
+@contextlib.contextmanager
+def registry_read_lock():
+    """A shared flock on the registry.d write lock while the registry is read, so a read never
+    lands between a docs change's read and its write. Opened without following a link and never
+    truncated; when the lock cannot be opened, the read goes ahead unlocked (each registry file
+    is replaced atomically, so it never sees half a file)."""
+    try:
+        fd = os.open(REGISTRY_DIR / REGISTRY_LOCK_NAME, os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    except OSError:
+        yield
+        return
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH)
+        yield
+    finally:
+        os.close(fd)
 
 
 def refreshed_since(name, t0):

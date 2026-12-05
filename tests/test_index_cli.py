@@ -1213,7 +1213,7 @@ class AddDocs(unittest.TestCase):
         self.as_owner_session()
         code, out, err = self.run_cli("docs", "add", "fleet-dev-session", "--docs", str(odd))
         self.assertEqual(code, 0, err)
-        self.assertEqual(self.entry()["docs"][-1]["label"], "my notes -old-")
+        self.assertEqual(self.entry()["docs"][-1]["label"], "my notes (old)")
 
     # -- #41 item 3: two --docs paths
     def test_two_docs_paths_make_two_docs_entries(self):
@@ -1242,8 +1242,8 @@ class AddDocs(unittest.TestCase):
     # -- #41 item 2: glob warning and counts
     def test_add_warns_when_no_glob_reaches_subfolders_and_counts_matches(self):
         out = self.join("--docs", str(self.notes), "--include", "*.md")
-        self.assertIn("warning: no --include glob contains '**/'", out)
-        self.assertIn("1 subfolder (sub)", out)
+        self.assertIn("warning: docs docs: 1 file in subfolders matches '*.md' but no include glob "
+                      "reaches it; add --include '**/*.md'", out)
         self.assertIn("docs docs: 1 of 2 files match", out)
 
     def test_no_warning_with_a_recursive_glob_or_without_subfolders(self):
@@ -1279,7 +1279,7 @@ class AddDocs(unittest.TestCase):
         code, out, err = self.run_cli("docs", "add", "fleet-dev-session", "--docs", str(self.notes),
                                       "--include", "*.md")
         self.assertEqual(code, 0, err)
-        self.assertIn("warning: no --include glob contains '**/'", out)
+        self.assertIn("warning: docs notes: 1 file in subfolders matches '*.md'", out)
         self.assertIn("1 of 2 files match", out)
 
     def test_another_session_cannot_add_docs_to_an_index_it_can_read(self):
@@ -1645,7 +1645,9 @@ class AddDocs(unittest.TestCase):
         self.as_owner_session()
         before = self.digest()
         code, out, err = self.run_cli("docs", "add", "fleet-dev-session", "--docs", str(self.notes))
-        self.assertEqual((code, "already has the include glob" in err), (2, True))
+        self.assertEqual(code, 0, err)
+        self.assertIn("already lists %s as docs entry docs" % self.notes, out)
+        self.assertIn("nothing was changed", out)
         code, out, err = self.run_cli("docs", "add", "fleet-dev-session", "--docs", str(self.emails),
                                       "--label", "docs")
         self.assertEqual((code, "labeled" in err), (2, True))
@@ -1737,15 +1739,20 @@ class AddDocs(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(self.entry()["docs"][0]["include"], ["**/*.md", "*.txt"])
 
-    def test_a_glob_already_in_the_entry_is_refused_and_nothing_changes(self):
+    def test_a_glob_already_in_the_entry_is_reported_and_only_new_globs_are_added(self):
         self.join("--docs", str(self.notes), "--include", "top*.md")
         self.as_owner_session()
         before = self.digest()
-        for globs in (("top*.md",), ("new*.md", "top*.md")):
-            code, out, err = self.widen(*globs)
-            self.assertEqual(code, 2, globs)
-            self.assertIn("already has the include glob", err)
+        code, out, err = self.widen("top*.md")
+        self.assertEqual(code, 0, err)
+        self.assertIn("already has the include glob 'top*.md'", out)
+        self.assertIn("nothing was changed", out)
         self.assertEqual(self.digest(), before)
+        code, out, err = self.widen("new*.md", "top*.md")
+        self.assertEqual(code, 0, err)
+        self.assertIn("already has the include glob 'top*.md'", out)
+        self.assertIn("widened docs entry docs (%s) of index fleet-dev-session with new*.md" % self.notes, out)
+        self.assertEqual(self.entry()["docs"][0]["include"], ["top*.md", "new*.md"])
 
     def test_widening_applies_the_never_index_and_ownership_checks(self):
         self.join("--docs", str(self.notes), "--include", "top*.md")
