@@ -1,8 +1,8 @@
 """`fleetwatch resume`: find a custom-named main session by name and bring it back in its own folder.
 
-Transcripts are only read here. The one write under the projects folder is copying back a transcript
-that survives only in the archive. Everything in this module runs off the UI thread, because a first
-scan reads whole files.
+Transcripts are only read here. The writes under the projects folder are copying back a transcript
+that survives only in the archive, and the per-session resume locks in their own folder (LOCK_FOLDER).
+Everything in this module runs off the UI thread, because a first scan reads whole files.
 """
 import argparse
 import fcntl
@@ -16,7 +16,7 @@ import signal
 import sys
 import time
 
-from . import config, data, find, iterm, park, prune, settings
+from . import config, data, find, iterm, park, prune
 
 SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 SESSION_FILE = re.compile(SESSION_ID.pattern + r"\.jsonl")
@@ -32,7 +32,12 @@ RETRY_MARGIN_S = 2
 MAX_RETRIES = 2
 MAX_WAIT_S = 180
 INTERRUPTED = 130         # the shell's code for a command stopped by Control-C; a refusal is 1 or 3
-LOCK_FOLDER = "resume-locks"   # under fleetwatch's state folder: one lock file per session ID
+# One lock file per session ID, in a folder at the root of the projects folder. The lock lives with the
+# transcripts, not in fleetwatch's state folder, so every fleetwatch that reaches a transcript shares one
+# lock for it whatever its own state or config folder. Claude Code writes each resumed session's transcript
+# under the projects folder, so a resume can always create it there; the archive copies only transcripts
+# and session folders, never this one.
+LOCK_FOLDER = ".fleetwatch-resume-locks"
 HOLDER_SETTLE_S = 0.2     # far longer than a new holder takes between its flock and writing its pid
 MAX_EPOCH = 4e10          # year 3000; parked.json is hand-editable and date_label must not overflow
 LOOP_NOTE = "%s ran on a scheduled loop. A cron does not survive a session ending, so start its loop " \
@@ -505,8 +510,8 @@ def restore_from_archive(entry, paths):
     return dict(entry, path=dest, archived=False)
 
 
-def lock_path(sid):
-    return os.path.join(settings.state_dir(), LOCK_FOLDER, sid + ".lock")
+def lock_path(paths, sid):
+    return os.path.join(paths["projects"], LOCK_FOLDER, sid + ".lock")
 
 
 def reserve(entry, paths):
@@ -521,7 +526,7 @@ def reserve(entry, paths):
     sid = entry["sid"]
     if not isinstance(sid, str) or not SESSION_ID.fullmatch(sid):
         return None                     # the gate refuses it as missing; it never becomes part of a path
-    path = lock_path(sid)
+    path = lock_path(paths, sid)
     try:
         os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
         fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)

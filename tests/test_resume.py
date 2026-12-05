@@ -1521,7 +1521,7 @@ class LockWorld(StandIns):
     """Helpers for the resume-lock tests."""
 
     def lock_file(self, session):
-        return os.path.join(self.state, "fleetwatch", "resume-locks", session + ".lock")
+        return os.path.join(self.paths["projects"], ".fleetwatch-resume-locks", session + ".lock")
 
     def free_from_another_process(self, session):
         """True when a separate process could take the session's lock right now."""
@@ -1641,15 +1641,42 @@ class LockTests(LockWorld):
 
     def test_an_unusable_lock_folder_warns_once_and_resumes(self):
         s, _ = self.transcript("Read Only State")
-        with open(os.path.join(self.root, "not-a-folder"), "w") as fh:
+        with open(os.path.dirname(self.lock_file(s)), "w") as fh:
             fh.write("x")
-        with mock.patch.dict(os.environ, {"XDG_STATE_HOME": os.path.join(self.root, "not-a-folder")}):
-            code, out, err, _, ex = self.run_go(s)
+        code, out, err, _, ex = self.run_go(s)
         self.assertEqual(code, 0, out + err)
         ex.assert_called_once()
         self.assertEqual(len(err.strip().splitlines()), 1, err)
         self.assertIn("warning", err)
         self.assertIn("without a lock", err)
+
+    def test_resumes_with_different_state_folders_share_one_lock(self):
+        # The lock sits beside the transcripts, so every fleetwatch that can reach the transcript finds it,
+        # whatever its own state or config folder.
+        s, _ = self.transcript("Two Configs")
+        ready, release = os.path.join(self.root, "ready"), os.path.join(self.root, "release")
+        first = subprocess.Popen([sys.executable, "-c", HOLD_SCRIPT, json.dumps(self.paths), s, ready, release],
+                                 cwd=ROOT, env=dict(os.environ, PYTHONPATH=ROOT,
+                                                    XDG_STATE_HOME=os.path.join(self.root, "state-a")))
+        self.addCleanup(stop, first)
+        self.assertTrue(wait_for(ready), "the first resume never reached its launch")
+        self.assertTrue(os.path.exists(self.lock_file(s)))
+        with mock.patch.dict(os.environ, {"XDG_STATE_HOME": os.path.join(self.root, "state-b")}):
+            code, out, _, _, ex = self.run_go(s)
+        self.assertEqual(code, 3, out)
+        self.assertIn("being resumed in another window", out)
+        ex.assert_not_called()
+        open(release, "w").close()
+        self.assertEqual(first.wait(timeout=30), 0)
+
+    def test_the_lock_folder_is_not_a_transcript_to_the_scan_or_the_archive(self):
+        from fleetwatch import archive
+        s, _ = self.transcript("Beside Them")
+        self.run_go(s)
+        self.assertTrue(os.path.exists(self.lock_file(s)))
+        self.assertEqual(list(resume.scan(self.paths)), [s])
+        self.assertFalse([rel for rel in archive.transcript_files(self.paths["projects"])
+                          if resume.LOCK_FOLDER in rel])
 
     def test_the_execd_claude_holds_the_lock_until_it_exits(self):
         s, _ = self.transcript("Long Runner")
