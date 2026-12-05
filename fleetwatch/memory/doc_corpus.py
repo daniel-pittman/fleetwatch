@@ -884,12 +884,18 @@ def glob_part_regex(part):
     return "".join(out)
 
 
+def normalize_glob(glob):
+    """A docs glob without empty and `.` path parts: `./drafts` and `./private/**` mean
+    `drafts` and `private/**`, the path as written relative to the docs folder."""
+    return "/".join(x for x in str(glob).split("/") if x not in ("", "."))
+
+
 def glob_regex(glob):
     """A docs glob as a regex over a path relative to the docs folder, written with `/`: `*`,
     `?` and character classes stay inside one path part, and a `**` part matches any number of
     parts, none included. Matched without case, so an exclude glob never misses a file a
     case-insensitive file system lists under another spelling."""
-    parts = [x for x in str(glob).split("/") if x]
+    parts = normalize_glob(glob).split("/") if normalize_glob(glob) else []
     rx = ""
     for n, part in enumerate(parts):
         last = n == len(parts) - 1

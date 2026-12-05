@@ -351,8 +351,9 @@ def cmd_add(reg, args):
 
 def _check_globs(flag, globs):
     """Refuse an empty, absolute or malformed glob given to `flag` (--include or --exclude)."""
+    from .memory import doc_corpus
     for g in globs:
-        if not g or os.path.isabs(os.path.expanduser(g)):
+        if not g or os.path.isabs(os.path.expanduser(g)) or not doc_corpus.normalize_glob(g):
             raise IndexesError("%s glob %r is not allowed: a glob is relative to its --docs "
                                "folder and not empty" % (flag, g))
         # Python 3.13 and later accept "**x" and read it as "*", where 3.11 and 3.12 raise,
@@ -384,12 +385,16 @@ def _docs_entries(paths, include, labels, single_label="docs", exclude=None, all
     labeled by folder name (`single_label=None` labels one by folder name too), and every label
     and folder must be distinct. `exclude` globs and `allow` (allow_names items) go on every
     entry."""
+    from .memory import doc_corpus
     include = list(include or ["**/*.md"])
     exclude = list(exclude or [])
     allow = list(allow or [])
     labels = list(labels or [])
     _check_globs("--include", include)
     _check_globs("--exclude", exclude)
+    # `./drafts` is saved as `drafts`: a `.` part would match no path the folder lists.
+    include = [doc_corpus.normalize_glob(g) for g in include]
+    exclude = [doc_corpus.normalize_glob(g) for g in exclude]
     if labels and len(labels) != len(paths):
         raise IndexesError("give one --label per --docs folder, or none (got %d labels for %d folders)"
                            % (len(labels), len(paths)))

@@ -252,6 +252,34 @@ class DocsEntries(unittest.TestCase):
                           ("x/a.tmp.md", False), ("notes/a.md", False)):
             self.assertEqual(doc_corpus.excluded_by(rel, rx), want, rel)
 
+    def test_a_dot_slash_exclude_is_saved_without_the_dot_and_excludes(self):
+        (self.notes / "drafts").mkdir()
+        (self.notes / "drafts" / "wip.md").write_text("# Wip\n\nThe pelican draft.\n")
+        (self.notes / "private").mkdir()
+        (self.notes / "private" / "x.md").write_text("# X\n\nThe osprey page.\n")
+        self.join()
+        self.add_docs("--include", "**/*.md", "--exclude", "./drafts", "--exclude", "./private/**",
+                      "--exclude", ".//sub/./")
+        self.assertEqual(self.entry()["docs"][0]["exclude"], ["drafts", "private/**", "sub"])
+        info = self.run_all()
+        self.assertEqual(info["docs_changed"], 1)
+        self.assertTrue(self.search("lanterns"))
+        self.assertFalse(self.search("pelican") or self.search("osprey") or self.search("seed"))
+
+    def test_an_entry_saved_with_a_dot_slash_exclude_still_excludes(self):
+        rx = [doc_corpus.glob_regex(g) for g in ("./drafts", "./private/**", "a/./b.md", "./*.tmp")]
+        for rel, want in (("drafts/a.md", True), ("private/x/y.md", True), ("a/b.md", True),
+                          ("z.tmp", True), ("other/a.md", False)):
+            self.assertEqual(doc_corpus.excluded_by(rel, rx), want, rel)
+
+    def test_a_glob_of_only_dots_is_refused(self):
+        self.join()
+        self.as_owner_session()
+        for g in (".", "./", "././"):
+            code, out, err = self.run_cli("docs", "add", NAME, "--docs", str(self.notes), "--exclude", g)
+            self.assertEqual(code, 2, g)
+            self.assertIn("--exclude glob", err)
+
     def test_a_bad_exclude_glob_is_refused(self):
         self.join()
         self.as_owner_session()
