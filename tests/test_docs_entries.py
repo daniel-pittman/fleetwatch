@@ -142,13 +142,13 @@ class DocsEntries(unittest.TestCase):
         self.add_docs("--include", "**/*.md")
         self.run_all()
         db = refresh.ROOT / NAME / "index" / ("%s.sqlite" % NAME)
-        (self.notes / "new.md").write_text("# New\n\nA note about the quillfeather survey.\n")
+        (self.notes / "new.md").write_text("# New\n\nA note about the lapwing survey.\n")
         self.run_all(build=DocsEntries.interrupted)     # the SystemExit ends the run
         self.assertTrue(db.exists())
         self.assertTrue(self.search("lanterns"))
         self.assertTrue((refresh.ROOT / NAME / "state" / "build-pending").exists())
         self.run_all()
-        self.assertTrue(self.search("quillfeather"))
+        self.assertTrue(self.search("lapwing"))
 
     def test_an_interrupted_build_after_a_removal_still_drops_the_old_database(self):
         self.join()
