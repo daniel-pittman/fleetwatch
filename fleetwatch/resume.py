@@ -634,14 +634,14 @@ def _busy(entry, paths, path, fd):
     switches to another session keeps it, and so does a child that outlives the claude. Such a lock is
     passed over with a warning, judged by the pid its holder recorded.
     """
-    records = None
+    # Running, a background session, or liveness that cannot be read: each has its own refusal, which says
+    # more than "being resumed in another window" would.
     try:
         records = _refuse_if_held(entry, paths)
     except Blocked as b:
-        if b.kind in ("live", "background"):
-            return b
+        return b
     pid = _holder_pid(fd)
-    why = None if records is None else _moved_on(pid, entry["sid"], records)
+    why = _moved_on(pid, entry["sid"], records)
     # A new holder writes its pid just after taking the lock, so the previous holder's pid can be read in
     # between. It counts only when it is still there a moment later.
     if why:

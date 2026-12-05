@@ -1861,6 +1861,16 @@ class StaleLockTests(LockWorld):
         self.assertIn("still running", out)
         ex.assert_not_called()
 
+    def test_a_held_lock_when_liveness_cannot_be_read_says_so(self):
+        s, _ = self.transcript("Cannot Tell")
+        self.holder(s)
+        with mock.patch.dict(self.paths, {"command": "false"}):
+            code, out, err, _, ex = self.run_go(s)
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("can't tell whether Cannot Tell is running", out)
+        self.assertNotIn("being resumed in another window", out)
+        ex.assert_not_called()
+
     def test_an_empty_pid_keeps_the_refusal(self):
         s, _ = self.transcript("No Pid")
         fd = self.hold(s)
