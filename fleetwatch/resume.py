@@ -692,10 +692,15 @@ def _busy(entry, paths, path, fd):
     # A new holder writes its pid just after taking the lock, so the previous holder's pid can be read in
     # between. It counts only when it is still there a moment later.
     if why:
-        time.sleep(HOLDER_SETTLE_S)
+        _settle()
         if _holder_pid(fd) == pid:
             return why
     raise _resuming(entry, path)
+
+
+def _settle():
+    """The pause before a recorded pid counts as its holder's; tests replace it to act inside the pause."""
+    time.sleep(HOLDER_SETTLE_S)
 
 
 def _resuming(entry, path):

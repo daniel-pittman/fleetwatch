@@ -1818,6 +1818,23 @@ with mock.patch.object(resume, "exec_here", started):
 """
 
 
+# A new holder caught between taking the lock and recording its pid: it writes the pid only when told to.
+STALL_SCRIPT = r"""
+import fcntl, os, sys, time
+path, ready, go, written = sys.argv[1:5]
+fd = os.open(path, os.O_RDWR)
+fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+open(ready, "w").close()
+while not os.path.exists(go):
+    time.sleep(0.01)
+os.ftruncate(fd, 0)
+os.pwrite(fd, b"%d\n" % os.getpid(), 0)
+open(written, "w").close()
+while True:
+    time.sleep(60)
+"""
+
+
 class StaleLockTests(LockWorld):
     """A held lock refuses only while its holder may still be resuming this session."""
 
@@ -1928,6 +1945,33 @@ class StaleLockTests(LockWorld):
         self.assertEqual(code, 3, out + err)
         self.assertIn("being resumed in another window", out)
         ex.assert_not_called()
+
+    def test_a_holder_stalled_between_its_flock_and_its_pid_write_is_refused(self):
+        # The file still holds the previous holder's pid, which has exited, while a new holder has the flock
+        # and has not yet written its own. The settle pause re-reads the pid and sees the new one.
+        s, _ = self.transcript("Settling")
+        os.makedirs(os.path.dirname(self.lock_file(s)), mode=0o700)
+        with open(self.lock_file(s), "w") as fh:
+            fh.write("%d\n" % standin.DEAD_PID)
+        ready, go, written = (os.path.join(self.root, n) for n in ("stall-ready", "stall-go", "stall-written"))
+        proc = subprocess.Popen([sys.executable, "-c", STALL_SCRIPT, self.lock_file(s), ready, go, written])
+        self.addCleanup(stop, proc)
+        self.assertTrue(wait_for(ready), "the stalled holder never took the lock")
+        paused = []
+
+        def settle():
+            paused.append(self.lock_file(s))
+            open(go, "w").close()
+            self.assertTrue(wait_for(written), "the stalled holder never wrote its pid")
+
+        with mock.patch.object(resume, "_settle", settle):
+            code, out, err, _, ex = self.run_go(s)
+        self.assertEqual(paused, [self.lock_file(s)])
+        self.assertEqual(code, 3, out + err)
+        self.assertIn("being resumed in another window", out)
+        ex.assert_not_called()
+        with open(self.lock_file(s)) as fh:
+            self.assertEqual(fh.read(), "%d\n" % proc.pid)
 
     def test_a_live_unregistered_holder_is_still_refused_and_the_message_names_the_lock(self):
         s, _ = self.transcript("Still Starting")
