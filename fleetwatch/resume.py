@@ -527,15 +527,16 @@ def reserve(entry, paths):
     if not isinstance(sid, str) or not SESSION_ID.fullmatch(sid):
         return None                     # the gate refuses it as missing; it never becomes part of a path
     path = lock_path(paths, sid)
+    # Fails open: a read-only or broken lock folder would otherwise stop every resume, and the race the
+    # lock closes needs two resumes of one session within seconds of each other.
     try:
         os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    except OSError as exc:
+        return _unlocked(os.path.dirname(path), exc)
+    try:
         fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     except OSError as exc:
-        # Fails open: a read-only or broken state folder would otherwise stop every resume, and the race
-        # the lock closes needs two resumes of one session within seconds of each other.
-        print("warning: resuming without a lock, as %s cannot be used: %s" % (
-            data.clean(os.path.dirname(path)), data.clean(exc)[:120]), file=sys.stderr)
-        return None
+        return _unlocked(path, exc)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
@@ -548,9 +549,7 @@ def reserve(entry, paths):
         return None
     except OSError as exc:
         os.close(fd)
-        # Fails open for the same reason: a filesystem without flock support.
-        print("warning: resuming without a lock: %s" % data.clean(exc)[:120], file=sys.stderr)
-        return None
+        return _unlocked(path, exc)       # a filesystem without flock support
     # The holder's pid lets a later resume tell a lock held for this session from one whose holder has
     # moved on. os.getpid() is also the claude's pid after exec_here. A failed write leaves the holder
     # unknown, which keeps the plain refusal.
@@ -560,6 +559,16 @@ def reserve(entry, paths):
     except OSError:
         pass
     return fd
+
+
+def _unlocked(what, why):
+    """Say in one line that the resume goes ahead without a lock, naming the folder or file at fault in
+    full; only the reason is cut. Returns None, reserve's "no lock"."""
+    if isinstance(why, OSError):
+        why = why.strerror or str(why)
+    print("warning: resuming without a lock, as %s cannot be used: %s" % (
+        data.clean(what), data.clean(str(why))[:80]), file=sys.stderr)
+    return None
 
 
 def release(fd):

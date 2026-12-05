@@ -1650,6 +1650,16 @@ class LockTests(LockWorld):
         self.assertIn("warning", err)
         self.assertIn("without a lock", err)
 
+    def test_an_unusable_lock_file_is_named_whole_in_the_warning(self):
+        s, _ = self.transcript("Odd Lock File")
+        os.makedirs(self.lock_file(s))          # the folder is fine; the lock file itself cannot be opened
+        code, out, err, _, ex = self.run_go(s)
+        self.assertEqual(code, 0, out + err)
+        ex.assert_called_once()
+        self.assertEqual(len(err.strip().splitlines()), 1, err)
+        self.assertIn("warning: resuming without a lock, as %s cannot be used:" % self.lock_file(s), err)
+        self.assertGreater(len(self.lock_file(s)), 120)
+
     def test_resumes_with_different_state_folders_share_one_lock(self):
         # The lock sits beside the transcripts, so every fleetwatch that can reach the transcript finds it,
         # whatever its own state or config folder.
