@@ -17,7 +17,8 @@ files, messages, and history use the checkout's origin remote. Without a known
 target, all private terms apply.
 
 When FLEETWATCH_LEAK_TERMS is not set, ~/.config/fleetwatch-leak-terms.txt is used if it
-exists. CI has neither, so it applies the public rules only.
+exists. FLEETWATCH_LEAK_EXTRA_TERMS optionally adds files in the same format, separated
+by os.pathsep. It defaults to empty. Each missing extra file is skipped with a warning.
 
 Usage:
     leak_check.py                     scan every tracked file
@@ -40,6 +41,7 @@ import sys
 from urllib.parse import urlsplit
 
 ENV_TERMS = "FLEETWATCH_LEAK_TERMS"
+ENV_EXTRA_TERMS = "FLEETWATCH_LEAK_EXTRA_TERMS"
 DEFAULT_TERMS = os.path.join("~", ".config", "fleetwatch-leak-terms.txt")
 REPO_ID = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 TERM_ALLOW = re.compile(r"allow (" + REPO_ID.pattern + r"):\s*(.+)")
@@ -133,13 +135,22 @@ def allowed(path, category, excerpt):
     return any(path == p and category == c and (e is None or e == excerpt) for p, c, e in ALLOWED)
 
 
-def load_terms(path=None, *, repo=None):
-    """Load lowercase substrings and whole-word patterns from the private term file."""
-    path = path or os.environ.get(ENV_TERMS)
-    if not path:
-        return []
+def read_term_lines(path):
     with open(os.path.expanduser(path), encoding="utf-8") as fh:
-        lines = [ln.split("#", 1)[0].strip() for ln in fh]
+        return [line.split("#", 1)[0].strip() for line in fh]
+
+
+def load_terms(path=None, *, repo=None):
+    """Load substring and whole-word rules from the primary and any extra term files."""
+    path = path or terms_path()
+    lines = read_term_lines(path) if path else []
+    for index, extra in enumerate(os.environ.get(ENV_EXTRA_TERMS, "").split(os.pathsep), 1):
+        if not extra:
+            continue
+        try:
+            lines.extend(read_term_lines(extra))
+        except FileNotFoundError:
+            print("warning: skipping missing file in %s entry %d" % (ENV_EXTRA_TERMS, index), file=sys.stderr)
 
     entries = []
     exempt = set()
@@ -423,8 +434,8 @@ def main(argv):
         if args.authors is None:
             repo = origin_repo(root)
     path = terms_path()
-    terms = load_terms(path, repo=repo) if path else []
-    if not path:
+    terms = load_terms(path, repo=repo)
+    if not path and not os.environ.get(ENV_EXTRA_TERMS):
         print("note: no private term list (%s is not set and %s does not exist); public rules only"
               % (ENV_TERMS, DEFAULT_TERMS), file=sys.stderr)
     if args.text is not None:

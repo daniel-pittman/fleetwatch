@@ -94,6 +94,8 @@ messages, added lines and author and committer addresses of the commits you are 
 ln -sf ../../scripts/pre-push .git/hooks/pre-push
 ```
 
+### Private term lists
+
 `scripts/leak_check.py` reads the private list from `FLEETWATCH_LEAK_TERMS`, or from
 `~/.config/fleetwatch-leak-terms.txt` when that file exists, in every mode. The list stays
 on your machine: CI never sees it and applies the public rules only. The script scans the
@@ -109,6 +111,11 @@ The exemption applies to both plain and `word:` entries for that term. Use
 `--text body.md --repo example-org/widget` to identify the target when scanning a
 body. Tracked-file, `--messages`, and `--history` scans use the checkout's `origin`
 remote. The term applies as usual when the target is another repository or is unknown.
+
+Set `FLEETWATCH_LEAK_EXTRA_TERMS` to add files in the same format. Separate paths
+with `os.pathsep`, which is `:` on macOS and Linux and `;` on Windows. The variable
+defaults to an empty list of files. The script warns once for each missing extra file
+and continues scanning with the available sources.
 
 ## What runs on a pull request
 

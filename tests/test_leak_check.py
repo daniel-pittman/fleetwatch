@@ -31,7 +31,7 @@ PENDING_COUPLING = set()
 class TreeIsClean(unittest.TestCase):
     @unittest.skipUnless(_in_git_checkout(), "needs a git checkout")
     def test_tracked_files_hold_no_personal_or_secret_material(self):
-        found = leak_check.scan_tree(ROOT, leak_check.load_terms())
+        found = leak_check.scan_tree(ROOT, leak_check.load_terms(repo=leak_check.origin_repo(ROOT)))
         lines = ["%s:%s %s" % (path, n, cat + (" (%s)" % e if cat == "coupling" else ""))
                  for path, hits in sorted(found.items()) for cat, n, e in hits
                  if not (cat == "coupling" and (path, e) in PENDING_COUPLING)]
@@ -42,6 +42,16 @@ class TreeIsClean(unittest.TestCase):
         found = leak_check.scan_tree(ROOT)
         coupling = {(path, e) for path, hits in found.items() for cat, _, e in hits if cat == "coupling"}
         self.assertLessEqual(coupling, PENDING_COUPLING)
+
+
+class TermListDocumentation(unittest.TestCase):
+    def test_both_guides_cover_all_term_list_formats(self):
+        with open(os.path.join(ROOT, "CONTRIBUTING.md"), encoding="utf-8") as fh:
+            contributing = fh.read()
+        for title, guide in (("script docstring", leak_check.__doc__), ("CONTRIBUTING.md", contributing)):
+            for rule in ("substring", "word:", "allow ", "FLEETWATCH_LEAK_EXTRA_TERMS"):
+                with self.subTest(guide=title, rule=rule):
+                    self.assertTrue(rule in guide, f"Missing term-list rule {rule!r}")
 
 
 class NothingTolerated(unittest.TestCase):
@@ -254,7 +264,9 @@ class ScriptRun(unittest.TestCase):
         self.tmp = t.name
         self.home = os.path.join(self.tmp, "home")
         os.makedirs(self.home)
-        self.env = {k: v for k, v in os.environ.items() if k != leak_check.ENV_TERMS}
+        self.env = dict(os.environ)
+        self.env.pop(leak_check.ENV_TERMS, None)
+        self.env.pop(leak_check.ENV_EXTRA_TERMS, None)
         self.env.update(HOME=self.home, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
                         GIT_CEILING_DIRECTORIES=self.tmp)
 
@@ -332,6 +344,41 @@ class TextMode(ScriptRun):
         self.assertEqual(hit.returncode, 1, hit.stdout + hit.stderr)
         self.assertEqual(hit.stdout, "line 1: email\nline 1: private term\n")
         self.assertEqual(hit.stderr, "")
+
+    def test_all_extra_term_files_are_loaded_without_a_primary_list(self):
+        first = self.write_file("first.txt", f"# ignored\nword: {INVENTED_TERM} # also ignored\n")
+        second = self.write_file("second.txt", "paperbadger\n")
+        env = dict(self.env, FLEETWATCH_LEAK_EXTRA_TERMS=os.pathsep.join((first, second)))
+        body = self.body(f"ignored\n{INVENTED_TERM}song\n{INVENTED_TERM.upper()}\npaperbadgers\n")
+        hit = self.run_script("--text", body, env=env)
+        self.assertEqual(hit.returncode, 1, hit.stdout + hit.stderr)
+        self.assertEqual(hit.stdout, "line 3: private term\nline 4: private term\n")
+        self.assertEqual(hit.stderr, "")
+
+    def test_an_extra_file_can_exempt_a_term_from_the_primary_list(self):
+        repo = "example-org/widget"
+        terms = self.write_file("terms.txt", f"{INVENTED_TERM}\n")
+        extra = self.write_file("extra.txt", f"allow {repo}: {INVENTED_TERM}\n")
+        env = dict(self.env, FLEETWATCH_LEAK_TERMS=terms, FLEETWATCH_LEAK_EXTRA_TERMS=extra)
+        body = self.body(INVENTED_TERM)
+        clean = self.run_script("--text", body, "--repo", repo, env=env)
+        self.assertEqual((clean.returncode, clean.stdout, clean.stderr), (0, "", ""))
+        hit = self.run_script("--text", body, "--repo", "example-org/other", env=env)
+        self.assertEqual((hit.returncode, hit.stdout, hit.stderr), (1, "line 1: private term\n", ""))
+
+    def test_a_missing_extra_file_warns_and_leaves_other_sources_active(self):
+        missing = os.path.join(self.tmp, f"{INVENTED_TERM}.txt")
+        extra = self.write_file("extra.txt", f"{INVENTED_TERM}\n")
+        env = dict(self.env, FLEETWATCH_LEAK_EXTRA_TERMS=os.pathsep.join((missing, extra)))
+        clean = self.run_script("--text", self.body("a clean line"), env=env)
+        self.assertEqual((clean.returncode, clean.stdout), (0, ""))
+        hit = self.run_script("--text", self.body(INVENTED_TERM), env=env)
+        self.assertEqual((hit.returncode, hit.stdout), (1, "line 1: private term\n"))
+        for proc in (clean, hit):
+            self.assertEqual(len(proc.stderr.splitlines()), 1, proc.stderr)
+            self.assertIn("warning:", proc.stderr)
+            self.assertIn("FLEETWATCH_LEAK_EXTRA_TERMS", proc.stderr)
+            self.assertNotIn(INVENTED_TERM, proc.stderr)
 
     def test_stdin_is_read_with_a_dash(self):
         proc = self.run_script("--text", "-", stdin="ok\n%s\n" % PLANTED_HOME)
