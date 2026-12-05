@@ -545,7 +545,7 @@ fleetwatch status clear --questions
 
 `done`, `remove` and `answer` accept an item ID prefix of at least four characters or a unique part of its text. An empty or ambiguous match is refused, with candidates listed. `todo remove` and `clear` are intentional removals; use `show` first to review the current file.
 
-`done`, `remove`, `answer` and both `edit` commands take an ID or a unique part of the text. `todo edit` changes only the fields given (`--due`, `--text`, `--kind`), keeps the item's ID, and prints what changed, for example `changed abcd1234: due 2026-12-04 -> 2026-12-11`. It cannot clear a due date, and it accepts a later one without `--change`. `question edit --text` rewords a question and keeps its ID and `since`. An edit that changes nothing says so and exits 0; an unknown ID exits nonzero and changes nothing.
+`done`, `remove`, `answer` and both `edit` commands take an ID or a unique part of the text. `todo edit` changes only the fields given (`--due`, `--text`, `--kind`), keeps the item's ID, and prints what changed, for example `changed abcd1234: due 2026-12-04 -> 2026-12-11`. It cannot clear a due date, and it accepts a later one without `--change`. A stored to-do with no due date needs `--due` with any edit. `question add` and `question edit --text` refuse empty text. `question edit --text` rewords a question and keeps its ID and `since`. An edit that changes nothing says so, exits 0 and writes nothing; an unknown ID exits nonzero and changes nothing.
 
 `todo add` requires `--due`. Stored undated items still appear under **Needs a date** and can be carried through single changes. Finish one with `fleetwatch status todo done ID-OR-TEXT`, or include it with a `due` date in a full write.
 

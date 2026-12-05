@@ -927,6 +927,70 @@ class StatusEdit(Tree):
         self.assertEqual(self.doc()["questions"][0]["since"], "2026-11-01T09:00:00-07:00")
 
 
+    def store(self, **doc):
+        with open(self.target, "w") as fh:
+            json.dump(dict({"session": "My Session", "sessionId": "sid-9", "updated": "2026-11-01T09:00:00-07:00"}, **doc), fh)
+
+    def test_an_empty_question_is_refused_when_added_or_reworded(self):
+        before = self.raw()
+        for text in ("", "   ", "\t \n"):
+            with self.subTest(text=text):
+                self.assertEqual(self.command("question", "add", text)[0], 2)
+                code, _, err = self.command("question", "edit", self.question["id"], "--text", text)
+                self.assertEqual(code, 2)
+                self.assertIn("must not be empty", err)
+        self.assertEqual(self.raw(), before)
+
+    def test_editing_a_stored_undated_todo_needs_a_due_date(self):
+        self.store(upcoming=[{"what": "Old undated", "id": "0badf00d", "kind": "milestone"}])
+        before = self.raw()
+        for field in (("--text", "Renamed"), ("--kind", "meeting")):
+            code, _, err = self.command("todo", "edit", "0badf00d", *field)
+            self.assertEqual(code, 2, field)
+            self.assertIn("--due", err)
+        self.assertEqual(self.raw(), before)
+        code, _, err = self.command("todo", "edit", "0badf00d", "--text", "Renamed", "--due", "2026-12-11")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(self.doc()["upcoming"][0]["due"], "2026-12-11")
+
+    def test_a_pre_1_5_item_with_the_yours_key_can_be_edited_and_loses_it(self):
+        self.store(upcoming=[{"what": "Before 1.5", "id": "0badf00d", "due": "2026-12-04", "kind": "todo", "yours": True}])
+        code, out, err = self.command("todo", "edit", "0badf00d", "--due", "2026-12-11")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(self.doc()["upcoming"], [{"what": "Before 1.5", "id": "0badf00d", "due": "2026-12-11",
+                                                  "kind": "todo"}])
+
+    def test_a_stored_item_with_no_kind_reads_as_data_reads_it(self):
+        self.store(upcoming=[{"what": "No kind", "id": "0badf00d", "due": "2026-12-04"}])
+        self.assertEqual(data.upcoming_kind({"what": "No kind"}), "milestone")
+        code, out, _ = self.command("todo", "edit", "0badf00d", "--kind", "todo")
+        self.assertEqual(code, 0)
+        self.assertIn("kind milestone -> todo", out)
+        self.assertEqual(self.doc()["upcoming"][0]["kind"], "todo")
+        self.store(upcoming=[{"what": "No kind", "id": "0badf00d", "due": "2026-12-04"}])
+        before = self.raw()
+        code, out, _ = self.command("todo", "edit", "0badf00d", "--kind", "milestone")
+        self.assertEqual((code, out), (0, "nothing to change\n"))
+        self.assertEqual(self.raw(), before)
+
+    def test_nothing_to_change_touches_no_file_not_even_a_stopped_sessions(self):
+        mine, bar, stopped = StatusIntent.rename_onto_stopped_name(self)
+        folder = self.paths["status"]
+        files = {name: (Path(folder, name).read_bytes(), os.stat(os.path.join(folder, name)).st_mtime_ns)
+                 for name in os.listdir(folder)}
+        todo = mine["upcoming"][0]
+        for argv in (("todo", "edit", todo["id"], "--due", todo["due"]),
+                     ("question", "edit", mine["questions"][0]["id"], "--text", mine["questions"][0]["q"])):
+            code, out, err = self.command(*argv)
+            self.assertEqual((code, out, err), (0, "nothing to change\n", ""), argv)
+            self.assertEqual(sorted(os.listdir(folder)), sorted(files), argv)
+            self.assertFalse(os.path.exists(os.path.join(folder, prune.PRUNED)), argv)
+            for name, (content, mtime) in files.items():
+                path = os.path.join(folder, name)
+                self.assertEqual((Path(path).read_bytes(), os.stat(path).st_mtime_ns), (content, mtime), (argv, name))
+        self.assertEqual(self.doc()["updated"], mine["updated"])
+
+
 class StatusDocs(unittest.TestCase):
     readme = Path(__file__).resolve().parents[1] / "README.md"
 
