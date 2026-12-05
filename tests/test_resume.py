@@ -1704,6 +1704,22 @@ class LockTests(LockWorld):
                 mock.patch.object(resume.fcntl, "flock", side_effect=AssertionError("flock reached")):
             self.assert_unlocked_once(s, self.lock_file(s), "it is not a regular file of yours")
 
+    def test_a_link_planted_at_the_lock_path_is_never_followed(self):
+        s, _ = self.transcript("Planted Link")
+        os.makedirs(os.path.dirname(self.lock_file(s)), mode=0o700)
+        target = os.path.join(self.root, "outside.txt")
+        with open(target, "w") as fh:
+            fh.write("keep me\n")
+        os.symlink(target, self.lock_file(s))
+        code, out, err, _, ex = self.run_go(s)
+        self.assertEqual(code, 0, out + err)
+        ex.assert_called_once()
+        self.assertEqual(len(err.strip().splitlines()), 1, err)
+        self.assertIn("as %s cannot be used:" % self.lock_file(s), err)
+        with open(target) as fh:
+            self.assertEqual(fh.read(), "keep me\n")
+        self.assertTrue(os.path.islink(self.lock_file(s)))
+
     def test_resumes_with_different_state_folders_share_one_lock(self):
         # The lock sits beside the transcripts, so every fleetwatch that can reach the transcript finds it,
         # whatever its own state or config folder.
