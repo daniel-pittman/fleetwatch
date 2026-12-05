@@ -801,6 +801,23 @@ def supported_exts(opts):
     return exts | IMAGE_EXTS if opts.get("ocr") else exts
 
 
+def spec_label(spec):
+    """The label a docs entry's documents are filed under: its `label`, else its folder's name."""
+    return check_label(migrate_label(spec.get("label"))
+                       or Path(os.path.expanduser(spec["path"])).name)
+
+
+# Why convert_docs removed a document from the corpus. Every removal is counted under one of
+# these in the result's `removed_reasons`, so a run never drops a document without saying why.
+REMOVED_NEVER = "the never-index rule"
+REMOVED_ENTRY = "its docs entry is no longer in the registry"
+REMOVED_MISSING = "its docs folder is missing"
+REMOVED_GONE = "deleted, or no longer selected by its docs entry's include globs"
+REMOVED_DROPPED = "dropped by the privacy scan"
+REMOVED_RENAMED = "converted again under a new name"
+REMOVED_ORPHAN = "a corpus file no source accounts for"
+
+
 def discover(spec, opts=None, skipped=None, private_path_re=None, never=None):
     """Yield (source Path, label, relative Path) for every file the spec selects. A selected
     file that is not converted is appended to `skipped` as ((source, label, relative), reason);
@@ -811,7 +828,7 @@ def discover(spec, opts=None, skipped=None, private_path_re=None, never=None):
     opts = dict(DEFAULT_OPTS, **(opts or {}))
     exts = supported_exts(opts)
     base = Path(os.path.expanduser(spec["path"]))
-    label = check_label(migrate_label(spec.get("label")) or base.name)
+    label = spec_label(spec)
     seen = set()
     if not base.exists():
         return
@@ -848,6 +865,30 @@ def discover(spec, opts=None, skipped=None, private_path_re=None, never=None):
                     skipped.append(((p, label, rel), "same-stem source beside it"))
                 continue
             yield p, label, rel
+
+
+def removal_reasons(specs, scanner, never):
+    """A function (manifest key, corpus path or None) -> the REMOVED_* reason for a stored
+    document no docs entry selected this run. The corpus path's first folder is its entry's
+    label as scrub_names spells it, compared without case as the corpus folders are."""
+    labels = {}
+    for s in specs:
+        labels[spec_label(s)] = Path(os.path.expanduser(s["path"])).is_dir()
+    spelled = scrub_names(scanner, labels)
+    live = {spelled[lb][0].casefold() for lb in labels}
+    missing = {spelled[lb][0].casefold() for lb, present in labels.items() if not present}
+    never_keys = {manifest_key(p) for p in never}
+
+    def why(key, out):
+        if key in never_keys:
+            return REMOVED_NEVER
+        label = Path(out).parts[0].casefold() if out else None
+        if label is not None and label not in live:
+            return REMOVED_ENTRY
+        if label is not None and label in missing:
+            return REMOVED_MISSING
+        return REMOVED_GONE
+    return why
 
 
 def options_key(opts):
@@ -906,7 +947,11 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
     new_entries = dict(stored) if only else {}
     res = dict(changed=[], removed=[], unchanged=0, errors=[], categories={}, skipped=skipped,
                by_type={}, dropped_columns=ctx.dropped, recalculated=0, recalc_failed=0,
-               dropped=[], never_index=len(never))
+               dropped=[], never_index=len(never), removed_reasons={})
+
+    def removed(out, why):
+        res["removed"].append(out)
+        res["removed_reasons"][why] = res["removed_reasons"].get(why, 0) + 1
     targets = files
     if only:
         only_path = Path(os.path.expanduser(only))
@@ -995,7 +1040,7 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
                                         scan=cats, skip=why)
                 if old_out and safe_corpus_path(corpus_dir, old_out, root).exists():
                     safe_corpus_path(corpus_dir, old_out, root).unlink()
-                    res["removed"].append(old_out)
+                    removed(old_out, REMOVED_DROPPED)
                 continue
             body = fields[0].rstrip() + "\n"
             if untitled:
@@ -1016,7 +1061,7 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
             if (only and old_out and old_out != out and safe_corpus_path(corpus_dir, old_out, root).exists()
                     and not any(e.get("out") == old_out for k, e in new_entries.items() if k != key)):
                 safe_corpus_path(corpus_dir, old_out, root).unlink()
-                res["removed"].append(old_out)
+                removed(old_out, REMOVED_RENAMED)
             new_entries[key] = dict(mtime=st.st_mtime, size=st.st_size, sha1=sha,
                                     out=out, scan=cats, text_sha=tsha)
             res["changed"].append(out)
@@ -1026,9 +1071,12 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
                 res["categories"][c] = res["categories"].get(c, 0) + n
     if only is None:
         wanted = {e["out"] for k, e in new_entries.items() if k in files and e.get("out")}
+        why_removed = removal_reasons(specs, scanner, never)
+        gone = {e["out"]: why_removed(k, e["out"]) for k, e in stored.items()
+                if k not in files and e.get("out")}
         for k, e in list(new_entries.items()):
             if k not in files:
-                res["removed"].append(e.get("out") or k)
+                removed(e.get("out") or k, why_removed(k, e.get("out")))
                 del new_entries[k]
         if corpus_dir.exists():
             for p in corpus_dir.rglob("*.md"):
@@ -1036,7 +1084,7 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
                 if rp not in wanted:
                     p.unlink()
                     if rp not in res["removed"]:
-                        res["removed"].append(rp)
+                        removed(rp, gone.get(rp, REMOVED_ORPHAN))
     res["recalculated"], res["recalc_failed"] = ctx.recalculated, ctx.recalc_failed
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     manifest_path.write_text(json.dumps(dict(_scan_version=stored_version if only else scanner.version,

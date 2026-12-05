@@ -36,6 +36,7 @@ import argparse
 import contextlib
 import fcntl
 import glob as globmod
+import io
 import json
 import os
 import re
@@ -690,7 +691,9 @@ class Index:
 
         docs = dict(changed=[], removed=[], unchanged=0, errors=[], categories={},
                     by_type={}, skipped=[], dropped_columns={})
-        if self.docs_specs():
+        # With no docs entries left, the pass still runs when an earlier run filed documents,
+        # so the documents of a removed entry leave the index with their reason.
+        if self.docs_specs() or (self.state / "docs-manifest.json").exists():
             docs = doc_corpus.convert_docs(self.docs_specs(), self.dir / "corpus" / "docs",
                                            self.state / "docs-manifest.json", self.scanner,
                                            full=opts.full, opts=self.doc_options(), root=self.dir)
@@ -737,6 +740,7 @@ class Index:
             corpus_files_changed=sess_changed, tags=tag_stats, tags_cached=len(cache),
             docs_changed=len(docs["changed"]), docs_removed=len(docs["removed"]),
             docs_unchanged=docs["unchanged"], doc_errors=docs["errors"],
+            doc_removed_reasons=docs.get("removed_reasons", {}),
             doc_converted_by_type=docs["by_type"],
             doc_skipped=[list(x) for x in docs["skipped"]],
             doc_never_index=docs.get("never_index", 0),
@@ -927,6 +931,8 @@ def print_docs_detail(name, info):
         n = info["doc_never_index"]
         print("[%s] skipped %d file%s by the never-index rule (folder or file name)"
               % (name, n, "" if n == 1 else "s"))
+    for why, n in sorted((info.get("doc_removed_reasons") or {}).items()):
+        print("[%s] removed %d doc%s: %s" % (name, n, "" if n == 1 else "s", why))
 
 
 def run_one(reg, name, opts, plan=None):
@@ -1427,7 +1433,12 @@ def _run_all(reg, names, opts):
         write_run_marker(t0, None, done, routing_s=routing_s)
     failed, skipped = [], []
     for name in names:
-        res = run_one(reg, name, opts)
+        entry = current_entry(reg, name)
+        if entry is None:
+            print("[%s] removed from the registry since this run started; skipped" % name, flush=True)
+            skipped.append(name)
+            continue
+        res = run_one(dict(reg, indexes=dict(reg["indexes"], **{name: entry})), name, opts)
         if res == SKIPPED:
             skipped.append(name)
         elif res:
@@ -1447,6 +1458,20 @@ def _run_all(reg, names, opts):
         now_iso(), len(names) - len(failed) - len(skipped), len(skipped), len(failed),
         " (%s)" % ", ".join(failed) if failed else "", total_s, routing_s), flush=True)
     sys.exit(0 if not failed else 1)
+
+
+def current_entry(reg, name):
+    """Index `name`'s registry entry as the registry files hold it now, or None when the files
+    no longer define it. A whole-registry run can reach an index hours after it started; an entry
+    read at the start would miss a docs entry added since, and convert_docs removes every
+    document a docs entry it is not given would have selected. With no registry on disk (a
+    caller that passed `reg` in), `reg`'s own entry is used. Load warnings were printed when the
+    run started, so they are not repeated per index."""
+    if not (REGISTRY.exists() or REGISTRY_DIR.is_dir()):
+        return reg["indexes"].get(name)
+    with contextlib.redirect_stderr(io.StringIO()):
+        fresh = load_registry()
+    return fresh["indexes"].get(name)
 
 
 def refreshed_since(name, t0):
