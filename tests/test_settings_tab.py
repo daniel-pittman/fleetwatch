@@ -94,6 +94,12 @@ class SettingsTab(unittest.TestCase):
 
     def test_an_invalid_value_is_refused_as_you_type_and_never_saved(self):
         self.put(COMMENTED)
+        saves = []
+        real = settings_edit.set_value
+        spy = mock.patch.object(settings_edit, "set_value", lambda opt, value, path=None: (
+            saves.append(value), real(opt, value, path))[1])
+        spy.start()
+        self.addCleanup(spy.stop)
 
         async def steps(app, pilot):
             await pilot.press("enter")
@@ -101,7 +107,7 @@ class SettingsTab(unittest.TestCase):
             box = app.screen.query_one(Input)
             box.post_message(events.Paste("two\nlines"))
             await settle(pilot, lambda: send.ONE_LINE in self.problem(app), "the paste refusal")
-            box.value = "line separator"
+            box.value = "line\u2028separator"
             await settle(pilot, lambda: send.ONE_LINE in self.problem(app), "the as-you-type refusal")
             await pilot.press("enter")
             await pilot.pause()
@@ -111,6 +117,7 @@ class SettingsTab(unittest.TestCase):
             await pilot.press("escape")
             return still_open
         self.assertTrue(self.run_app(steps))
+        self.assertEqual(saves, [], "the box must refuse before it asks the editor to save")
         self.assertEqual(self.text(), COMMENTED)
 
     def test_reset_asks_then_removes_the_key(self):
