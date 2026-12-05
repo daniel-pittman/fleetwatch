@@ -650,6 +650,31 @@ class DocsEntries(unittest.TestCase):
             self.run_all(build=session_only_build)
         self.assertIn("indexed no chunk from corpus/docs", str(cm.exception))
         self.assertTrue((refresh.ROOT / NAME / "state" / "build-pending").exists())
+        self.assertFalse((refresh.ROOT / NAME / "index" / ("%s.sqlite" % NAME)).exists())
+
+    def test_a_heading_only_outline_that_yields_no_chunk_does_not_fail_the_run(self):
+        (self.projects / "-a-fleet" / (base.SID + ".jsonl")).write_text(json.dumps(
+            {"type": "user", "message": {"role": "user", "content": "Notes on the heron survey."},
+             "timestamp": "2026-04-01T10:00:00Z"}) + "\n")
+        self.join()
+        outline = "\n".join("%s Part %d" % ("#" * (1 + n % 3), n) for n in range(34)) + "\n"
+        self.assertGreaterEqual(len(outline.encode()), refresh.Index.DOCS_CHECK_MIN_BYTES)
+        folder = self.cfg.parent / "outlines"
+        folder.mkdir()
+        (folder / "outline.md").write_text(outline)
+        self.add_docs("--include", "**/*.md", folder=folder, label="outlines")
+        built = []
+
+        def build_then_check(ix):
+            result = DocsEntries.build_in_process(ix)
+            ix.check_docs_built()
+            built.append(ix.name)
+            return result
+        info = self.run_all(build=build_then_check)
+        self.assertEqual((info["docs_changed"], info["built"]), (1, True))
+        self.assertEqual(built, [NAME])
+        self.assertTrue((refresh.ROOT / NAME / "index" / ("%s.sqlite" % NAME)).exists())
+        self.assertTrue(self.search("heron"))
 
 
 if __name__ == "__main__":

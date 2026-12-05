@@ -641,17 +641,45 @@ class Index:
         line = next((ln for ln in p.stdout.splitlines() if ln.startswith("Indexed")), "")
         return round(time.time() - t, 1), line
 
-    # A converted document at least this long always yields a search chunk; shorter ones (an
-    # empty note's "(empty)") may yield none, so they never fail the check.
+    # A converted document shorter than this is never counted as expected to chunk (an empty
+    # note's "(empty)"); a longer one counts only when the engine's own chunker yields a chunk
+    # for it, since an outline of bare headings can be long and still hold none.
     DOCS_CHECK_MIN_BYTES = 200
 
+    def docs_chunker_config(self):
+        """The resolved engine config the build used for this index, else one with the
+        engine's defaults when the registry does not define the index."""
+        from fleetwatch import indexes
+        from fleetwatch.search import engine
+        try:
+            loc = indexes.locate(indexes.load_registry(), self.name)
+            return engine.resolve_config(dict(indexes.search_config(loc)))
+        except Exception:
+            return engine.resolve_config({"corpus_root": str(self.dir), "index_path": "index.sqlite"})
+
+    def docs_expected_to_chunk(self, docs):
+        """Whether the engine's own chunker yields at least one chunk from a document of
+        corpus/docs, so a corpus of documents that legitimately hold none never fails a build."""
+        from fleetwatch.search import engine
+        files = [f for f in sorted(docs.rglob("*.md")) if f.stat().st_size >= self.DOCS_CHECK_MIN_BYTES]
+        if not files:
+            return False
+        try:
+            cfg = self.docs_chunker_config()
+            root_cfg = {"name": "docs", "default_kind": "other"}
+            return any(engine.scan_markdown_file(cfg, root_cfg, f, f.relative_to(self.dir))
+                       for f in files)
+        except Exception:
+            return True     # a chunker that cannot be run here: the size rule stands
+
     def check_docs_built(self):
-        """Raise RuntimeError when corpus/docs holds converted documents but the index just
-        built has no chunk from them: a search config whose roots leave out the docs corpus
-        would otherwise count every document as changed while none is searchable."""
+        """Raise RuntimeError when corpus/docs holds converted documents the engine's chunker
+        yields chunks from but the index just built has none from them: a search config whose
+        roots leave out the docs corpus would otherwise count every document as changed while
+        none is searchable. The database is dropped with the failure, so a failed run never
+        leaves a replaced database behind; the next refresh rebuilds it."""
         docs = self.dir / "corpus" / "docs"
-        if (not docs.is_dir() or not self.index_file.exists()
-                or not any(f.stat().st_size >= self.DOCS_CHECK_MIN_BYTES for f in docs.rglob("*.md"))):
+        if not docs.is_dir() or not self.index_file.exists():
             return
         try:
             con = sqlite3.connect("file:%s?mode=ro" % self.index_file, uri=True)
@@ -661,7 +689,8 @@ class Index:
                 con.close()
         except sqlite3.Error:
             return      # an index file of another layout; its own build reports its roots
-        if not n:
+        if not n and self.docs_expected_to_chunk(docs):
+            self.index_file.unlink(missing_ok=True)
             raise RuntimeError("the engine build indexed no chunk from corpus/docs although it holds "
                                "converted documents; check `roots` in the index's "
                                "search_overrides.yaml or search_config.yaml")
