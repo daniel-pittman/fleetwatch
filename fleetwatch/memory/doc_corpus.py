@@ -31,6 +31,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 CONV_VERSION = 2          # bump when any converter's output changes; forces a full reconvert
@@ -920,6 +921,9 @@ REMOVED_NEVER = "the never-index rule"
 REMOVED_EXCLUDED = "excluded by its docs entry's exclude globs"
 REMOVED_ENTRY = "its docs entry is no longer in the registry"
 REMOVED_MISSING = "its docs folder is missing"
+# How long a docs folder missing as a whole keeps its documents (settings.toml [docs]
+# missing_hold_hours overrides it), counted from the first run that found it missing.
+DEFAULT_MISSING_HOLD_S = 72 * 3600
 REMOVED_GONE = "deleted, or no longer selected by its docs entry's include globs"
 REMOVED_DROPPED = "dropped by the privacy scan"
 REMOVED_RENAMED = "converted again under a new name"
@@ -1084,7 +1088,7 @@ def options_key(opts):
 
 
 def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=False, opts=None,
-                 root=None):
+                 root=None, missing_hold_s=None):
     """Convert changed documents. `only` (a path) limits the run to that one source file and
     skips the deletion sweep. Returns dict(changed, removed, unchanged, errors, categories,
     skipped, by_type, dropped_columns, dropped). `opts` overrides DEFAULT_OPTS (the index's
@@ -1102,7 +1106,15 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
 
     `root` is the index's data folder (default: the corpus folder's parent). When the corpus
     folder or a folder between `root` and it is a symbolic link, nothing is converted, written
-    or swept (ValueError)."""
+    or swept (ValueError).
+
+    A docs entry whose whole folder is missing (an unmounted cloud drive, a renamed folder) keeps
+    its documents for `missing_hold_s` seconds (default DEFAULT_MISSING_HOLD_S) from the first
+    run that found it missing: they stay in the manifest and the corpus, counted in `held` and
+    in the entry's counts (`held`, `missing_since`, `remove_after`). Past the hold they are
+    removed under REMOVED_MISSING. Under changed scan or conversion rules nothing is held, since
+    a document that cannot be read cannot be scrubbed again. The manifest's `_missing` keeps each
+    missing entry's first-seen time, by entry_key."""
     root = Path(corpus_dir).parent if root is None else Path(root)
     link = link_below(root, corpus_dir)
     if link is not None:
@@ -1139,7 +1151,12 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
     new_entries = dict(stored) if only else {}
     res = dict(changed=[], removed=[], unchanged=0, errors=[], categories={}, skipped=skipped,
                by_type={}, dropped_columns=ctx.dropped, recalculated=0, recalc_failed=0,
-               dropped=[], never_index=len(never), removed_reasons={}, entries=entries_stats)
+               dropped=[], never_index=len(never), removed_reasons={}, entries=entries_stats,
+               held=0)
+    was_missing = manifest.get("_missing") if isinstance(manifest.get("_missing"), dict) else {}
+    missing_now = was_missing if only else {}
+    held = {} if only else _held_documents(specs, entries_stats, stored, files, scanner, was_missing,
+                                           missing_now, rules_changed, missing_hold_s)
 
     def removed(out, why):
         res["removed"].append(out)
@@ -1263,13 +1280,16 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
                 res["categories"][c] = res["categories"].get(c, 0) + n
     if only is None:
         wanted = {e["out"] for k, e in new_entries.items() if k in files and e.get("out")}
+        wanted |= {e["out"] for e in held.values()}
         why_removed = removal_reasons(specs, scanner, never, excluded)
         gone = {e["out"]: why_removed(k, e["out"]) for k, e in stored.items()
-                if k not in files and e.get("out")}
+                if k not in files and k not in held and e.get("out")}
         for k, e in list(new_entries.items()):
             if k not in files:
                 removed(e.get("out") or k, why_removed(k, e.get("out")))
                 del new_entries[k]
+        new_entries.update(held)
+        res["held"] = len(held)
         if corpus_dir.exists():
             for p in corpus_dir.rglob("*.md"):
                 rp = str(p.relative_to(corpus_dir))
@@ -1281,6 +1301,44 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     manifest_path.write_text(json.dumps(dict(_scan_version=stored_version if only else scanner.version,
                                              _conv=manifest.get("_conv") if only else conv_key,
-                                             files=new_entries),
+                                             files=new_entries, _missing=missing_now),
                                         indent=1))
     return res
+
+
+def _held_documents(specs, entries_stats, stored, files, scanner, was_missing, missing_now,
+                    rules_changed, hold_s):
+    """{manifest key: stored entry} of the documents convert_docs keeps for docs entries whose
+    folder is missing as a whole and still within the hold; records each missing entry's
+    first-seen time in `missing_now` and its hold in its counts. A document is matched to its
+    entry by the first folder of its corpus path, the entry's label as scrub_names spells it, and
+    is held only when no entry whose folder is present has that label."""
+    hold_s = DEFAULT_MISSING_HOLD_S if hold_s is None else hold_s
+    now = time.time()
+    spelled = scrub_names(scanner, {spec_label(s) for s in specs})
+    present, holding = set(), {}
+    for spec in specs:
+        label = spelled[spec_label(spec)][0].casefold()
+        key = entry_key(spec["path"])
+        st = entries_stats.get(key) or {}
+        if not st.get("missing"):
+            present.add(label)
+            continue
+        try:
+            since = float(was_missing.get(key, now))
+        except (TypeError, ValueError):
+            since = now
+        missing_now[key] = since
+        st["missing_since"] = since
+        if not rules_changed and now - since < hold_s:
+            st["remove_after"], st["held"] = since + hold_s, 0
+            holding[label] = st
+    out = {}
+    for k, e in stored.items():
+        if k in files or not e.get("out"):
+            continue
+        label = Path(e["out"]).parts[0].casefold()
+        if label in holding and label not in present:
+            out[k] = e
+            holding[label]["held"] += 1
+    return out

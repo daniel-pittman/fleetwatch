@@ -845,7 +845,15 @@ It works with `--index` and `--similar`. By default the search includes the whol
 records: the never-index rule, its docs entry was removed from the registry, its docs folder is
 missing, the file was deleted or no longer matches the entry's globs, or the privacy scan dropped
 it. The run prints one line per reason ("removed 3 docs: its docs folder is missing") and
-`last_run.json` counts them under `doc_removed_reasons`. A whole-registry refresh (`index refresh
+`last_run.json` counts them under `doc_removed_reasons`. A docs folder that is missing as a whole,
+such as one on a cloud drive that is not mounted, keeps its documents in the index for 72 hours
+from the first refresh that found it missing (settings.toml `[docs] missing_hold_hours`; `0`
+removes them at once): the refresh, `index status` and `index docs list` say the folder is
+missing, how many documents it holds and until when, and a folder that comes back within the
+hold changes nothing. Past the hold its documents are removed under "its docs folder is missing".
+Nothing is held while the privacy or conversion rules have changed since the documents were
+converted, since a document that cannot be read cannot be scrubbed again. A single file deleted
+from a folder that is present still leaves at the next refresh. A whole-registry refresh (`index refresh
 --all`, what the schedule runs) can take a long time on a busy machine, so it reads each index's
 registry entry again when it reaches that index, and the docs pass reads the index's docs entries
 once more just before it removes anything, both while holding the lock `index docs add|remove`

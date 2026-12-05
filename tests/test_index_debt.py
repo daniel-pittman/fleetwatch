@@ -364,5 +364,83 @@ class WholeRegistryRuns(unittest.TestCase):
         self.assertIn("refused: its group is protected", out)
 
 
+def docs_fixture(cls):
+    """Borrow the docs-entry fixture of test_docs_entries (a joined session index, two folders of
+    notes, TF-IDF builds) onto `cls`."""
+    import test_docs_entries as de
+    for attr in ("setUp", "join_peer_group", "run_cli", "entry_file", "entry", "join",
+                 "as_owner_session", "digest", "opts", "tfidf", "run_all", "search", "add_docs"):
+        setattr(cls, attr, getattr(de.DocsEntries, attr))
+    return cls
+
+
+@docs_fixture
+class MissingDocsFolder(unittest.TestCase):
+    """A docs folder missing as a whole keeps its documents for the hold, says so in the run,
+    `index status` and `docs list`, and loses them only once it has been missing that long."""
+
+    def manifest(self):
+        from test_docs_entries import NAME
+        return json.loads((refresh.ROOT / NAME / "state" / "docs-manifest.json").read_text())
+
+    def status(self):
+        from fleetwatch import indexes
+        from test_docs_entries import NAME
+        reg = indexes.load_registry()
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            refresh.cmd_status(dict(reg, indexes={NAME: reg["indexes"][NAME]}), full_reg=reg)
+        return out.getvalue()
+
+    def test_a_folder_renamed_away_keeps_its_documents_and_they_return_with_it(self):
+        self.join()
+        self.add_docs("--include", "**/*.md")
+        self.assertEqual(self.run_all()["docs_changed"], 2)
+        away = self.notes.with_name("notes-unmounted")
+        self.notes.rename(away)
+        info = self.run_all()
+        self.assertEqual((info["docs_removed"], info["docs_held"]), (0, 2))
+        self.assertTrue(self.search("lanterns"))
+        self.assertIn("the folder %s is missing (since " % self.notes, self.out)
+        self.assertIn("its 2 documents stay in the index until", self.out)
+        self.assertIn("its 2 documents stay in the index until", self.status())
+        code, out, err = self.run_cli("docs", "list")
+        self.assertIn("its 2 documents stay in the index until", out)
+        self.assertEqual(len(self.manifest()["_missing"]), 1)
+        away.rename(self.notes)
+        info = self.run_all()
+        self.assertEqual((info["docs_removed"], info["docs_unchanged"], info["docs_held"]), (0, 2, 0))
+        self.assertEqual(self.manifest()["_missing"], {})
+        self.assertFalse(info["built"])
+
+    def test_a_folder_missing_past_the_hold_loses_its_documents_with_the_reason(self):
+        from fleetwatch.memory import doc_corpus
+        from test_docs_entries import NAME
+        self.join()
+        self.add_docs("--include", "**/*.md")
+        self.run_all()
+        self.notes.rename(self.notes.with_name("notes-unmounted"))
+        self.assertEqual(self.run_all()["docs_held"], 2)
+        path = refresh.ROOT / NAME / "state" / "docs-manifest.json"
+        m = self.manifest()
+        m["_missing"] = {k: v - 73 * 3600 for k, v in m["_missing"].items()}
+        path.write_text(json.dumps(m))
+        info = self.run_all()
+        self.assertEqual((info["docs_held"], info["doc_removed_reasons"]),
+                         (0, {doc_corpus.REMOVED_MISSING: 2}))
+        self.assertFalse(self.search("lanterns"))
+        self.assertIn("its documents are not in the index", self.out)
+
+    def test_a_hold_of_zero_removes_at_once(self):
+        import dataclasses
+        self.join()
+        self.add_docs("--include", "**/*.md")
+        self.run_all()
+        self.notes.rename(self.notes.with_name("notes-unmounted"))
+        with mock.patch.object(refresh, "SETTINGS",
+                               dataclasses.replace(refresh.SETTINGS, docs_missing_hold_hours=0)):
+            info = self.run_all()
+        self.assertEqual((info["docs_held"], info["docs_removed"]), (0, 2))
+
+
 if __name__ == "__main__":
     unittest.main()

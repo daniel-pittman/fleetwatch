@@ -923,7 +923,7 @@ def cmd_docs_list(reg, args):
             ", %d excluded" % st["excluded"] if st.get("excluded") else "",
             ", %d skipped by the never-index rule" % st["never_index"] if st.get("never_index") else ""))
         if st.get("missing"):
-            print("    warning: the folder is missing")
+            print("    warning: %s" % indexes.refresh().missing_text(row["path"], st))
         elif st.get("uncovered"):
             print("    warning: %s" % doc_corpus.uncovered_text(st["uncovered"]))
     return 0

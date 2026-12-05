@@ -191,7 +191,10 @@ class DocsEntries(unittest.TestCase):
         (self.notes / "sub" / "deep.md").unlink()
         (self.emails / "one.md").unlink()
         self.emails.rmdir()
-        info = self.run_all()
+        import dataclasses      # a missing folder's documents are removed once the hold is over
+        with mock.patch.object(refresh, "SETTINGS",
+                               dataclasses.replace(refresh.SETTINGS, docs_missing_hold_hours=0)):
+            info = self.run_all()
         self.assertEqual(info["doc_removed_reasons"], {doc_corpus.REMOVED_MISSING: 1,
                                                        doc_corpus.REMOVED_GONE: 1})
         self.assertEqual(sum(info["doc_removed_reasons"].values()), info["docs_removed"])

@@ -894,7 +894,8 @@ class Index:
         if specs or (self.state / "docs-manifest.json").exists():
             docs = doc_corpus.convert_docs(specs, self.dir / "corpus" / "docs",
                                            self.state / "docs-manifest.json", self.scanner,
-                                           full=opts.full, opts=self.doc_options(), root=self.dir)
+                                           full=opts.full, opts=self.doc_options(), root=self.dir,
+                                           missing_hold_s=SETTINGS.docs_missing_hold_hours * 3600)
         beat()
         t_docs = time.time()
         if st["new"] or st.get("removed") or docs["changed"] or docs["removed"] or docs.get("dropped"):
@@ -902,7 +903,7 @@ class Index:
 
         changed = sess_changed + len(docs["changed"]) + len(docs["removed"])
         beat()
-        has_corpus = n_live > 0 or bool(docs["changed"]) or docs["unchanged"] > 0
+        has_corpus = n_live > 0 or bool(docs["changed"]) or docs["unchanged"] > 0 or docs.get("held", 0) > 0
         if has_corpus:
             rules_changed = self.built_under_other_rules()
             try:
@@ -947,7 +948,7 @@ class Index:
                                              routing.REASON_CATCH_ALL: 0}),
             corpus_files_changed=sess_changed, tags=tag_stats, tags_cached=len(cache),
             docs_changed=len(docs["changed"]), docs_removed=len(docs["removed"]),
-            docs_unchanged=docs["unchanged"], doc_errors=docs["errors"],
+            docs_unchanged=docs["unchanged"], docs_held=docs.get("held", 0), doc_errors=docs["errors"],
             doc_removed_reasons=docs.get("removed_reasons", {}),
             doc_entries=docs.get("entries", {}),
             doc_converted_by_type=docs["by_type"],
@@ -1144,6 +1145,23 @@ def print_docs_detail(name, info):
         print("[%s] removed %d doc%s: %s" % (name, n, "" if n == 1 else "s", why))
 
 
+def local_time(epoch):
+    """An epoch time as YYYY-MM-DD HH:MM in the settings' zone."""
+    return datetime.fromtimestamp(epoch, PARSE_RULES.tz).strftime("%Y-%m-%d %H:%M")
+
+
+def missing_text(path, st):
+    """A warning line's text for a docs entry whose folder is missing, from its run counts: how
+    many documents are held and until when, or that they were removed."""
+    if st.get("remove_after"):
+        n = st.get("held", 0)
+        return ("the folder %s is missing (since %s); its %d document%s stay in the index until %s "
+                "and are removed if it is still missing then"
+                % (path, local_time(st.get("missing_since") or 0), n, "" if n == 1 else "s",
+                   local_time(st["remove_after"])))
+    return "the folder %s is missing; its documents are not in the index" % path
+
+
 def docs_entry_warnings(entry, info):
     """Warning lines about an index's docs entries from a run's per-entry counts: a docs folder
     that is missing, and files in subfolders no include glob reaches (doc_corpus.uncovered)."""
@@ -1158,7 +1176,7 @@ def docs_entry_warnings(entry, info):
             out.append("docs %s: allowed name %s ignored: it was not approved by the owner at a "
                        "terminal, so the never-index rule still applies to it" % (label, n))
         if st.get("missing"):
-            out.append("docs %s: the folder %s is missing" % (label, d["path"]))
+            out.append("docs %s: %s" % (label, missing_text(d["path"], st)))
         elif st.get("uncovered"):
             out.append("docs %s: %s" % (label, doc_corpus.uncovered_text(st["uncovered"])))
     return out
