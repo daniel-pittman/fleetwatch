@@ -6,6 +6,7 @@ documents, and the docs pass never walks below its include globs' depth. Synthet
 registries and folders in temp folders only."""
 import argparse
 import contextlib
+import glob
 import io
 import json
 import os
@@ -607,6 +608,110 @@ class MissingDocsFolder(unittest.TestCase):
             info = self.run_all()
         self.assertEqual((info["docs_held"], info["docs_removed"]), (0, 2))
 
+    def test_missing_folder_hold_rechecks_current_document_selection(self):
+        import tempfile
+        from fleetwatch.memory import doc_corpus
+        from test_never_index import PassScanner, write
+
+        for change, reason in (
+            ({"include": ["kept/*.md"]}, doc_corpus.REMOVED_GONE),
+            ({"exclude": ["attendance-notes"]}, doc_corpus.REMOVED_EXCLUDED),
+            ({"allow_names": []}, doc_corpus.REMOVED_NEVER),
+            ({}, doc_corpus.REMOVED_NEVER),
+        ):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                folder = root / "notes"
+                write(folder / "kept" / "one.md")
+                write(folder / "attendance-notes" / "two.md")
+                corpus, manifest = root / "corpus", root / "manifest.json"
+                scanner = PassScanner()
+                spec = dict(path=str(folder), include=["**/*.md"], allow_names=["attendance-notes"])
+                result = doc_corpus.convert_docs([spec], corpus, manifest, scanner)
+                self.assertEqual(len(result["changed"]), 2)
+                folder.rename(root / "unmounted")
+                self.assertEqual(doc_corpus.convert_docs([spec], corpus, manifest, scanner)["held"], 2)
+                stems = doc_corpus.FILE_WORDS if change else (*doc_corpus.FILE_WORDS, "two")
+                with mock.patch.object(doc_corpus, "FILE_WORDS", stems):
+                    result = doc_corpus.convert_docs([dict(spec, **change)], corpus, manifest, scanner)
+                self.assertEqual(result["held"], 1)
+                self.assertEqual(result["removed_reasons"], {reason: 1})
+                self.assertEqual([p.name for p in corpus.rglob("*.md")], ["one.md"])
+
+    def test_missing_folder_hold_revokes_a_waiver_for_a_links_resolved_name(self):
+        import tempfile
+        from fleetwatch.memory import doc_corpus
+        from test_never_index import PassScanner, write
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            folder = root / "notes"
+            target = folder / "attendance-notes" / "one.md"
+            write(target)
+            (folder / "linked.md").symlink_to(target)
+            corpus, manifest = root / "corpus", root / "manifest.json"
+            spec = dict(path=str(folder), include=["*.md"], allow_names=["attendance-notes"])
+            opts = ([spec], corpus, manifest, PassScanner())
+            self.assertEqual(len(doc_corpus.convert_docs(*opts)["changed"]), 1)
+            self.assertNotIn("attendance-notes", manifest.read_text())
+            folder.rename(root / "unmounted")
+            self.assertEqual(doc_corpus.convert_docs(*opts)["held"], 1)
+            spec["allow_names"] = []
+            result = doc_corpus.convert_docs(*opts)
+            self.assertEqual((result["held"], result["removed_reasons"]),
+                             (0, {doc_corpus.REMOVED_NEVER: 1}))
+
+    def test_missing_folder_hold_does_not_store_or_match_against_a_redacted_name(self):
+        import tempfile
+        from fleetwatch.memory import doc_corpus
+        from test_never_index import PassScanner, write
+
+        class Scanner(PassScanner):
+            def scan_groups(self, groups, triage=None):
+                return [([s.replace("qzvex", "[redacted]") for s in group], {}, None)
+                        for group in groups]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            folder = root / "notes"
+            write(folder / "qzvex.md")
+            corpus, manifest = root / "corpus", root / "manifest.json"
+            spec = dict(path=str(folder))
+            opts = ([spec], corpus, manifest, Scanner())
+            self.assertEqual(len(doc_corpus.convert_docs(*opts)["changed"]), 1)
+            self.assertNotIn("qzvex", manifest.read_text())
+            folder.rename(root / "unmounted")
+            self.assertEqual(doc_corpus.convert_docs(*opts)["held"], 1)
+            spec["exclude"] = ["qzvex*"]
+            result = doc_corpus.convert_docs(*opts)
+            self.assertEqual((result["held"], result["removed_reasons"]),
+                             (0, {doc_corpus.REMOVED_UNVERIFIED: 1}))
+
+    def test_a_legacy_manifest_learns_selection_when_the_folder_is_available(self):
+        import tempfile
+        from fleetwatch.memory import doc_corpus
+        from test_never_index import PassScanner, write
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            folder, unmounted = root / "notes", root / "unmounted"
+            write(folder / "one.md")
+            corpus, manifest = root / "corpus", root / "manifest.json"
+            args = ([dict(path=str(folder))], corpus, manifest, PassScanner())
+            doc_corpus.convert_docs(*args)
+            legacy = json.loads(manifest.read_text())
+            for entry in legacy["files"].values():
+                del entry["selection"]
+            manifest.write_text(json.dumps(legacy))
+            result = doc_corpus.convert_docs(*args)
+            self.assertEqual((result["unchanged"], result["changed"]), (1, []))
+            folder.rename(unmounted)
+            self.assertEqual(doc_corpus.convert_docs(*args)["held"], 1)
+            manifest.write_text(json.dumps(legacy))
+            result = doc_corpus.convert_docs(*args)
+            self.assertEqual((result["held"], result["removed_reasons"]),
+                             (0, {doc_corpus.REMOVED_UNVERIFIED: 1}))
+
 
 class ShallowDocsWalk(unittest.TestCase):
     """The docs pass of a refresh reads no folder below the depth its include globs reach, so a
@@ -630,7 +735,11 @@ class ShallowDocsWalk(unittest.TestCase):
                 scanned.append(Path(path))
                 return real(path)
             spec = {"path": str(src), "include": ["*.md", "*/*.md"], "label": "notes"}
-            with mock.patch.object(os, "scandir", scandir):
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch.object(os, "scandir", scandir))
+                globber = getattr(glob, "_StringGlobber", None)
+                if globber is not None:  # Newer pathlib saves scandir as a static method.
+                    stack.enter_context(mock.patch.object(globber, "scandir", staticmethod(scandir)))
                 res = doc_corpus.convert_docs([spec], root / "corpus", root / "state" / "m.json",
                                               PassScanner())
             self.assertEqual(sorted(res["changed"]), ["notes/plans/plan.md", "notes/top.md"])
