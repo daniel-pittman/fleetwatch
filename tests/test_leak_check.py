@@ -31,7 +31,7 @@ PENDING_COUPLING = set()
 class TreeIsClean(unittest.TestCase):
     @unittest.skipUnless(_in_git_checkout(), "needs a git checkout")
     def test_tracked_files_hold_no_personal_or_secret_material(self):
-        found = leak_check.scan_tree(ROOT, leak_check.load_terms())
+        found = leak_check.scan_tree(ROOT, leak_check.load_terms(repo=leak_check.origin_repo(ROOT)))
         lines = ["%s:%s %s" % (path, n, cat + (" (%s)" % e if cat == "coupling" else ""))
                  for path, hits in sorted(found.items()) for cat, n, e in hits
                  if not (cat == "coupling" and (path, e) in PENDING_COUPLING)]
@@ -42,6 +42,16 @@ class TreeIsClean(unittest.TestCase):
         found = leak_check.scan_tree(ROOT)
         coupling = {(path, e) for path, hits in found.items() for cat, _, e in hits if cat == "coupling"}
         self.assertLessEqual(coupling, PENDING_COUPLING)
+
+
+class TermListDocumentation(unittest.TestCase):
+    def test_both_guides_cover_all_term_list_formats(self):
+        with open(os.path.join(ROOT, "CONTRIBUTING.md"), encoding="utf-8") as fh:
+            contributing = fh.read()
+        for title, guide in (("script docstring", leak_check.__doc__), ("CONTRIBUTING.md", contributing)):
+            for rule in ("substring", "word:", "allow ", "FLEETWATCH_LEAK_EXTRA_TERMS"):
+                with self.subTest(guide=title, rule=rule):
+                    self.assertTrue(rule in guide, f"Missing term-list rule {rule!r}")
 
 
 class NothingTolerated(unittest.TestCase):
@@ -254,7 +264,9 @@ class ScriptRun(unittest.TestCase):
         self.tmp = t.name
         self.home = os.path.join(self.tmp, "home")
         os.makedirs(self.home)
-        self.env = {k: v for k, v in os.environ.items() if k != leak_check.ENV_TERMS}
+        self.env = dict(os.environ)
+        self.env.pop(leak_check.ENV_TERMS, None)
+        self.env.pop(leak_check.ENV_EXTRA_TERMS, None)
         self.env.update(HOME=self.home, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
                         GIT_CEILING_DIRECTORIES=self.tmp)
 
@@ -263,7 +275,10 @@ class ScriptRun(unittest.TestCase):
                               env=env or self.env, capture_output=True, text=True)
 
     def body(self, text):
-        path = os.path.join(self.tmp, "body.md")
+        return self.write_file("body.md", text)
+
+    def write_file(self, name, text):
+        path = os.path.join(self.tmp, name)
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(text)
         return path
@@ -291,6 +306,79 @@ class TextMode(ScriptRun):
         self.assertEqual(proc.returncode, 1)
         self.assertIn("line 3: private term", proc.stdout)
         self.assertNotIn(INVENTED_TERM, (proc.stdout + proc.stderr).lower())
+
+    def test_a_whole_word_matches_case_insensitively_at_word_boundaries(self):
+        terms = self.write_file("terms.txt", f"word: {INVENTED_TERM}\n")
+        env = dict(self.env, FLEETWATCH_LEAK_TERMS=terms)
+        clean = self.run_script("--text", self.body(f"{INVENTED_TERM}song and _{INVENTED_TERM}\n"), env=env)
+        self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
+        hit = self.run_script("--text", self.body(f"first\n({INVENTED_TERM.upper()})\n"), env=env)
+        self.assertEqual(hit.returncode, 1, hit.stdout + hit.stderr)
+        self.assertEqual(hit.stdout, "line 2: private term\n")
+        self.assertEqual(hit.stderr, "")
+
+    def test_a_plain_term_still_matches_inside_a_word(self):
+        terms = self.write_file("terms.txt", f"{INVENTED_TERM}\n")
+        env = dict(self.env, FLEETWATCH_LEAK_TERMS=terms)
+        hit = self.run_script("--text", self.body(f"{INVENTED_TERM.upper()}song\n"), env=env)
+        self.assertEqual(hit.returncode, 1, hit.stdout + hit.stderr)
+        self.assertEqual(hit.stdout, "line 1: private term\n")
+
+    def test_a_repo_allowance_is_limited_to_the_named_text_target(self):
+        repo = "example-org/widget"
+        terms = self.write_file("terms.txt", f"allow {repo}: {INVENTED_TERM.upper()}\nword: {INVENTED_TERM}\n")
+        env = dict(self.env, FLEETWATCH_LEAK_TERMS=terms)
+        body = self.body(f"a {INVENTED_TERM} here\n")
+        clean = self.run_script("--text", body, "--repo", repo, env=env)
+        self.assertEqual((clean.returncode, clean.stdout, clean.stderr), (0, "", ""))
+        for target in ((), ("--repo", "example-org/other"), ("--repo", "other-org/widget")):
+            with self.subTest(target=target):
+                hit = self.run_script("--text", body, *target, env=env)
+                self.assertEqual((hit.returncode, hit.stdout, hit.stderr), (1, "line 1: private term\n", ""))
+
+    def test_a_private_term_is_redacted_from_other_findings(self):
+        terms = self.write_file("terms.txt", f"{INVENTED_TERM}\n")
+        env = dict(self.env, FLEETWATCH_LEAK_TERMS=terms)
+        address = INVENTED_TERM + "@" + "mail.example.com"
+        hit = self.run_script("--text", self.body(f"{address}\n"), env=env)
+        self.assertEqual(hit.returncode, 1, hit.stdout + hit.stderr)
+        self.assertEqual(hit.stdout, "line 1: email\nline 1: private term\n")
+        self.assertEqual(hit.stderr, "")
+
+    def test_all_extra_term_files_are_loaded_without_a_primary_list(self):
+        first = self.write_file("first.txt", f"# ignored\nword: {INVENTED_TERM} # also ignored\n")
+        second = self.write_file("second.txt", "paperbadger\n")
+        env = dict(self.env, FLEETWATCH_LEAK_EXTRA_TERMS=os.pathsep.join((first, second)))
+        body = self.body(f"ignored\n{INVENTED_TERM}song\n{INVENTED_TERM.upper()}\npaperbadgers\n")
+        hit = self.run_script("--text", body, env=env)
+        self.assertEqual(hit.returncode, 1, hit.stdout + hit.stderr)
+        self.assertEqual(hit.stdout, "line 3: private term\nline 4: private term\n")
+        self.assertEqual(hit.stderr, "")
+
+    def test_an_extra_file_can_exempt_a_term_from_the_primary_list(self):
+        repo = "example-org/widget"
+        terms = self.write_file("terms.txt", f"{INVENTED_TERM}\n")
+        extra = self.write_file("extra.txt", f"allow {repo}: {INVENTED_TERM}\n")
+        env = dict(self.env, FLEETWATCH_LEAK_TERMS=terms, FLEETWATCH_LEAK_EXTRA_TERMS=extra)
+        body = self.body(INVENTED_TERM)
+        clean = self.run_script("--text", body, "--repo", repo, env=env)
+        self.assertEqual((clean.returncode, clean.stdout, clean.stderr), (0, "", ""))
+        hit = self.run_script("--text", body, "--repo", "example-org/other", env=env)
+        self.assertEqual((hit.returncode, hit.stdout, hit.stderr), (1, "line 1: private term\n", ""))
+
+    def test_a_missing_extra_file_warns_and_leaves_other_sources_active(self):
+        missing = os.path.join(self.tmp, f"{INVENTED_TERM}.txt")
+        extra = self.write_file("extra.txt", f"{INVENTED_TERM}\n")
+        env = dict(self.env, FLEETWATCH_LEAK_EXTRA_TERMS=os.pathsep.join((missing, extra)))
+        clean = self.run_script("--text", self.body("a clean line"), env=env)
+        self.assertEqual((clean.returncode, clean.stdout), (0, ""))
+        hit = self.run_script("--text", self.body(INVENTED_TERM), env=env)
+        self.assertEqual((hit.returncode, hit.stdout), (1, "line 1: private term\n"))
+        for proc in (clean, hit):
+            self.assertEqual(len(proc.stderr.splitlines()), 1, proc.stderr)
+            self.assertIn("warning:", proc.stderr)
+            self.assertIn("FLEETWATCH_LEAK_EXTRA_TERMS", proc.stderr)
+            self.assertNotIn(INVENTED_TERM, proc.stderr)
 
     def test_stdin_is_read_with_a_dash(self):
         proc = self.run_script("--text", "-", stdin="ok\n%s\n" % PLANTED_HOME)
@@ -322,9 +410,12 @@ class RootOption(ScriptRun):
         with open(os.path.join(self.repo, "a.txt"), "w") as fh:
             fh.write("see %s\n" % PLANTED_HOME)
         for args in (("init", "-q", "-b", "main"), ("add", "-A"), ("commit", "-q", "-m", "first")):
-            subprocess.run(["git", "-C", self.repo] + list(args), check=True, env=self.env)
+            self.git(*args)
         self.sub = os.path.join(self.repo, "deeper")
         os.makedirs(self.sub)
+
+    def git(self, *args):
+        subprocess.run(["git", "-C", self.repo] + list(args), check=True, env=self.env)
 
     def test_the_default_root_is_the_current_folders_repository(self):
         proc = self.run_script(cwd=self.sub)
@@ -342,6 +433,52 @@ class RootOption(ScriptRun):
         hist = self.run_script("--history", "HEAD", cwd=self.sub)
         self.assertEqual(hist.returncode, 1, hist.stdout + hist.stderr)
         self.assertIn("a.txt:1: home path", hist.stdout)
+
+    def test_a_private_term_in_a_path_is_redacted_from_reports(self):
+        terms = self.write_file("terms.txt", f"{INVENTED_TERM}\n")
+        env = dict(self.env, FLEETWATCH_LEAK_TERMS=terms)
+        rel = f"{INVENTED_TERM}.txt"
+        self.write_file(os.path.join("other", rel), "clean\n")
+        self.git("add", "--", rel)
+        self.git("commit", "-qm", "another file")
+        for mode in ((), ("--history", "HEAD")):
+            with self.subTest(mode=mode):
+                hit = self.run_script(*mode, "--root", self.repo, env=env)
+                self.assertEqual(hit.returncode, 1, hit.stdout + hit.stderr)
+                self.assertIn("<redacted>: private term", hit.stdout)
+                self.assertNotIn(INVENTED_TERM, hit.stdout + hit.stderr)
+
+    def test_git_modes_use_only_the_checkouts_origin_for_allowances(self):
+        repo = "example-org/widget"
+        terms = self.write_file("terms.txt", f"{INVENTED_TERM}\nallow {repo}: {INVENTED_TERM}\n")
+        env = dict(self.env, FLEETWATCH_LEAK_TERMS=terms)
+        self.write_file(os.path.join("other", "a.txt"), f"a {INVENTED_TERM} here\n")
+        self.git("add", "a.txt")
+        self.git("commit", "-qm", f"mention {INVENTED_TERM}")
+        self.git("remote", "add", "upstream", f"https://example.com/{repo}.git")
+        modes = ((), ("--messages", "HEAD^..HEAD"), ("--history", "HEAD^..HEAD"))
+
+        for mode in modes:
+            with self.subTest(mode=mode, origin=None):
+                hit = self.run_script(*mode, "--root", self.repo, env=env)
+                self.assertEqual(hit.returncode, 1, hit.stdout + hit.stderr)
+                self.assertIn("private term", hit.stdout)
+
+        self.git("remote", "add", "origin", "https://example.com/example-org/other.git")
+        for remote, status in (
+            ("https://example.com/example-org/other.git", 1),
+            ("file:///example-org/widget", 1),
+            (f"https://example.com/{repo}.git", 0),
+            (f"ssh://example.com:2222/{repo}", 0),
+            (f"git@example.com:{repo}.git", 0),
+        ):
+            self.git("remote", "set-url", "origin", remote)
+            for mode in modes:
+                with self.subTest(origin=remote, mode=mode):
+                    proc = self.run_script(*mode, "--root", self.repo, env=env)
+                    self.assertEqual(proc.returncode, status, proc.stdout + proc.stderr)
+                    self.assertEqual(bool(proc.stdout), bool(status), proc.stdout)
+                    self.assertNotIn(INVENTED_TERM, proc.stdout + proc.stderr)
 
     def test_outside_a_repository_it_says_so(self):
         proc = self.run_script(cwd=self.home)
