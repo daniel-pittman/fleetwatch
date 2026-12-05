@@ -647,11 +647,14 @@ def prepare(entry, paths):
     _refuse_if_held(entry, paths)
     if not entry["path"] or not SESSION_ID.fullmatch(entry["sid"]):
         raise Blocked("missing", "%s has no transcript in the projects folder or the archive." % name)
+    # A transcript that cannot be stat'ed has been removed or cannot be reached: there is nothing to resume and
+    # no age to judge. The `--here` wait widens the window for this from milliseconds to minutes.
     try:
         age = time.time() - os.stat(entry["path"]).st_mtime
-    except OSError:
-        age = None
-    if age is not None and age < IN_USE_S:
+    except OSError as exc:
+        raise Blocked("missing", "%s: its transcript %s can no longer be read (%s), so claude was not started." % (
+            name, data.clean(entry["path"]), data.clean(exc.strerror or exc)[:80])) from None
+    if age < IN_USE_S:
         raise Blocked("recent", "%s looks in use: its transcript was written in the last minute. Try again "
                                 "in a minute." % name)
     # A control byte would be acted on by a terminal when the fallback prints the line to paste, and a

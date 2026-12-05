@@ -311,6 +311,16 @@ class GateTests(Tree):
         self.assertIn("Try again in a minute", str(ctx.exception))
         self.assertTrue(resume.prepare(self.one("Written Earlier"), self.paths))
 
+    def test_a_transcript_that_cannot_be_read_is_refused_as_missing(self):
+        _, path = self.transcript("Vanished")
+        e = self.one("Vanished")
+        os.remove(path)
+        with self.assertRaises(resume.Blocked) as ctx:
+            resume.prepare(e, self.paths)
+        self.assertEqual(ctx.exception.kind, "missing")
+        self.assertIn("Vanished", str(ctx.exception))
+        self.assertIn(path, str(ctx.exception))
+
     def test_enter_in_the_tui_repeats_the_gate_before_the_exec(self):
         import io
         from fleetwatch import __main__ as entry_point
@@ -550,6 +560,14 @@ class RetryTests(Tree):
             code, out, sleeps, ex = self.run_go("Quick Restart", sleeper=start)
         self.assertEqual(code, 3)
         self.assertIn("still running", out)
+        ex.assert_not_called()
+
+    def test_a_transcript_deleted_during_the_wait_is_refused(self):
+        _, path = self.transcript("Deleted Meanwhile", mtime=time.time() - 30)
+        code, out, sleeps, ex = self.run_go("Deleted Meanwhile", sleeper=lambda seconds: os.remove(path))
+        self.assertEqual(code, 1)
+        self.assertEqual(len(sleeps), 1)
+        self.assertIn("can no longer be read", out)
         ex.assert_not_called()
 
     def test_ctrl_c_during_the_wait_exits_cleanly(self):
