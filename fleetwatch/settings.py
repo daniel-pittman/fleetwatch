@@ -47,6 +47,10 @@ it, because a guess could scrub less than you asked for or rename every stored e
                                       # sends a message; added to the built-in list; a shell is never
                                       # one. An invalid value adds nothing.
 
+    [jump]
+    review_message = "..."            # one line (at most 2000 characters) that Ctrl-T types into a
+                                      # session before jumping to it; an invalid value uses the default
+
     [bulletin]
     file = "bulletin.md"              # where `fleetwatch bulletin` reads and writes; relative to
                                       # the config folder, ~ expands; default <data_dir>/bulletin.md
