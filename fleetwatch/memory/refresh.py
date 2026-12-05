@@ -44,6 +44,7 @@ import resource
 import shlex
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -595,8 +596,34 @@ class Index:
         p = run_bounded(argv, self.dir)
         if p.returncode != 0:
             raise RuntimeError("engine build failed: " + p.stderr.strip()[-400:])
+        self.check_docs_built()
         line = next((ln for ln in p.stdout.splitlines() if ln.startswith("Indexed")), "")
         return round(time.time() - t, 1), line
+
+    # A converted document at least this long always yields a search chunk; shorter ones (an
+    # empty note's "(empty)") may yield none, so they never fail the check.
+    DOCS_CHECK_MIN_BYTES = 200
+
+    def check_docs_built(self):
+        """Raise RuntimeError when corpus/docs holds converted documents but the index just
+        built has no chunk from them: a search config whose roots leave out the docs corpus
+        would otherwise count every document as changed while none is searchable."""
+        docs = self.dir / "corpus" / "docs"
+        if (not docs.is_dir() or not self.index_file.exists()
+                or not any(f.stat().st_size >= self.DOCS_CHECK_MIN_BYTES for f in docs.rglob("*.md"))):
+            return
+        try:
+            con = sqlite3.connect("file:%s?mode=ro" % self.index_file, uri=True)
+            try:
+                n = con.execute("SELECT count(*) FROM chunks WHERE path LIKE 'corpus/docs/%'").fetchone()[0]
+            finally:
+                con.close()
+        except sqlite3.Error:
+            return      # an index file of another layout; its own build reports its roots
+        if not n:
+            raise RuntimeError("the engine build indexed no chunk from corpus/docs although it holds "
+                               "converted documents; check `roots` in the index's "
+                               "search_overrides.yaml or search_config.yaml")
 
     def write_report(self, records, skipped, doc_cats, docs_dropped=()):
         cats, per_cat = {}, {}

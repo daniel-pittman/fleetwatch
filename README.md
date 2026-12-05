@@ -818,6 +818,8 @@ it. The run prints one line per reason ("removed 3 docs: its docs folder is miss
 registry entry again when it reaches that index: a docs entry added while the run is under way is
 indexed by that run, and an index removed from the registry since the run started is skipped.
 
+**Documents always reach the search index.** A session index's search config is generated from its registry entry, and a top-level key in the config folder's `search_overrides.yaml` replaces the generated key whole. When an overridden `roots` list leaves out the docs corpus (the folder migration writes one from an older config that had no documents), the docs root is added back as soon as the entry has a docs entry. A build that indexes no chunk from `corpus/docs` while it holds converted documents fails the run with the reason (in `index status` and `last_run.json`) instead of counting the documents as changed, and the next refresh builds again.
+
 **How long a refresh takes, and an interrupted one.** Document conversion is incremental, but the
 engine build embeds every chunk of the index each time it runs, so the refresh after a large `docs
 add` can take tens of minutes on a large index or a busy machine (each build is stopped after 30

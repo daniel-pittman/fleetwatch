@@ -398,10 +398,25 @@ def search_config(loc, settings=None):
         raise IndexesError("index %r has no search_config.yaml and is not a session index, so "
                            "no search config can be generated for it" % loc.name)
     settings = settings or refresh().SETTINGS
-    cfg = session_config(loc.name, loc.entry, settings)
+    gen = session_config(loc.name, loc.entry, settings)
+    cfg = dict(gen)
     cfg.update(copy.deepcopy(load_overrides(loc.cfg_dir)))
+    # An overridden `roots` list (the folder migration writes one from an old config that had
+    # no documents) must still reach the docs corpus once the entry has docs entries, or every
+    # document is converted and none is searchable.
+    if loc.entry.get("docs") and not any(docs_root(r) for r in cfg.get("roots") or []):
+        cfg["roots"] = list(cfg.get("roots") or []) + [r for r in gen["roots"] if docs_root(r)]
     cfg["corpus_root"] = str(loc.data_dir)
     return cfg
+
+
+DOCS_CORPUS = "corpus/docs"
+
+
+def docs_root(root):
+    """Whether a search_config root reads the docs corpus (corpus/docs)."""
+    path = str((root or {}).get("path") or "") if isinstance(root, dict) else ""
+    return os.path.normpath(path) == DOCS_CORPUS
 
 
 # ------------------------------------------------------------- transcript folders

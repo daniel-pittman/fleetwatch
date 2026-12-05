@@ -457,6 +457,45 @@ class DocsEntries(unittest.TestCase):
         self.assertNotIn(str(self.notes), text)
         self.assertNotIn("notes", json.loads(text)["doc_entries"])
 
+    # -- #95: an overridden roots list never keeps documents out of the build
+    def session_only_roots(self):
+        cdir = Path(refresh.CONFIG_ROOT) / NAME
+        (cdir / indexes.OVERRIDES).write_text(yaml.safe_dump({
+            "similarity": dict(base.SIM),
+            "roots": [{"name": "session", "path": "corpus/session", "extensions": [".md"],
+                       "default_kind": "owner"}]}))
+
+    def test_overridden_roots_still_reach_the_docs_corpus(self):
+        self.join()
+        self.add_docs("--include", "**/*.md")
+        self.session_only_roots()
+        loc = indexes.locate(indexes.load_registry(), NAME)
+        roots = [r["path"] for r in indexes.search_config(loc)["roots"]]
+        self.assertEqual(roots, ["corpus/session", "corpus/docs"])
+        with mock.patch.object(DocsEntries, "tfidf", lambda _self: None):
+            self.assertEqual(self.run_all()["docs_changed"], 2)
+        self.assertTrue(self.search("lanterns"))
+
+    def test_a_build_with_no_document_chunks_fails_the_run(self):
+        (self.projects / "-a-fleet" / (base.SID + ".jsonl")).write_text(json.dumps(
+            {"type": "user", "message": {"role": "user", "content": "Notes on the heron survey."},
+             "timestamp": "2026-04-01T10:00:00Z"}) + "\n")
+        self.join()
+        (self.notes / "long.md").write_text("# Long\n\n" + "The lanterns line the path. " * 20)
+        self.add_docs("--include", "**/*.md")
+
+        def session_only_build(ix):
+            loc = indexes.locate(indexes.load_registry(), ix.name)
+            cfg = indexes.search_config(loc)
+            cfg["roots"] = [r for r in cfg["roots"] if not indexes.docs_root(r)]
+            engine.build(engine.Index(loc.cfg_dir, cfg))
+            ix.check_docs_built()
+            return 0.1, "Indexed"
+        with self.assertRaises(AssertionError) as cm:
+            self.run_all(build=session_only_build)
+        self.assertIn("indexed no chunk from corpus/docs", str(cm.exception))
+        self.assertTrue((refresh.ROOT / NAME / "state" / "build-pending").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
