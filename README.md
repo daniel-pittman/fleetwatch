@@ -687,7 +687,10 @@ If a firing stops before `commit`, the next `check` reports the same changes. `c
 Run `fleetwatch persona check daily`. Handle every line it prints. A FAIL line is never quiet:
 report it, and do not commit that module. After everything printed is handled, run
 `fleetwatch persona commit daily`, or `fleetwatch persona commit daily prs` for the modules
-fully handled. If this firing stops before the commit, the next check repeats the same changes.
+fully handled. Skip the commit when no module read cleanly (a check where every module or the
+trust check failed prints `FAIL commit (nothing pending)` and exits 2). Run one firing at a time
+per persona: two overlapping firings can commit an item the other printed but never handled.
+If this firing stops before the commit, the next check repeats the same changes.
 ```
 
 Allow the exact commands in the session's command permissions, as the trust paragraph below describes.
