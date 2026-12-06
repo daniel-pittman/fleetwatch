@@ -115,8 +115,12 @@ def make_old_index(root, name, group="research", owner="Demo Session", drop=()):
 
 
 def tree_digest(root):
+    """A digest of a folder's names and file contents. The registry writers' lock file is left out:
+    it is created empty by whichever writer runs first and carries no content."""
     h = hashlib.sha256()
     for p in sorted(Path(root).rglob("*")):
+        if p.name == ".docs-add.lock":
+            continue
         h.update(str(p.relative_to(root)).encode())
         if p.is_file():
             h.update(p.read_bytes())
