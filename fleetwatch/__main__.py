@@ -19,6 +19,7 @@ def build_parser():
                "  prune               move finished sessions' status files to .pruned/\n"
                "  write-status        write this session's status file from JSON on stdin\n"
                "  status              change this session's to-dos, questions, or work\n"
+               "  handover            --to | --from SESSION: fold this session's work into another\n"
                "  launch record       record a Codex or Antigravity launch from a Claude Code hook\n"
                "  bulletin            add | pending | sent: the fleet lessons bulletin\n"
                "  jump [NAME]         raise a running session's iTerm2 tab; no name opens a finder\n"
@@ -87,6 +88,9 @@ def main(argv=None):
     if argv[:1] == ["status"]:
         from . import status
         return status.main(argv[1:])
+    if argv[:1] == ["handover"]:
+        from . import handover
+        return handover.main(argv[1:])
     if argv[:1] == ["bulletin"]:
         from . import bulletin
         return bulletin.main(argv[1:])
