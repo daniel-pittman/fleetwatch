@@ -145,9 +145,10 @@ HELP_LINES = help_lines(120)
 
 
 def version_label(width):
-    """'v1.8.1', cut from the left if a long version would not fit `width` cells."""
+    """'v1.8.1' padded to `width` cells so it ends under the mark's right edge; a version too long
+    to fit is cut from the left."""
     label = "v" + __version__
-    return label if len(label) <= width else "…" + label[-(width - 1):]
+    return label.rjust(width) if len(label) <= width else "…" + label[-(width - 1):]
 
 
 TODO_GROUP_NOTE = {
@@ -1740,7 +1741,7 @@ class FleetwatchApp(ReviewGate, App):
         corner.styles.offset = (self.size.width - radar.COLS - 1,
                                 self.size.height - radar.ROWS - 1 - RADAR_BOTTOM_GAP)
         # The running version, right under the mark, so a glance says whether a restart would upgrade.
-        version.update(Text(version_label(radar.COLS), style="dim", no_wrap=True, justify="right"))
+        version.update(Text(version_label(radar.COLS), style="dim", no_wrap=True))
         alert = bool(self.snapshot and self.tab_counts()[0])
         cells = radar.mark(alert, self.refreshes, self.utf8)
         text = Text(no_wrap=True)

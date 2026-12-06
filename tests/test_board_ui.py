@@ -90,8 +90,7 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(region.y, radar_region.bottom)
         self.assertEqual(region.bottom, footer_y)
         self.assertEqual(region.right, radar_region.right)
-        self.assertEqual(text.strip(), "v" + __version__)
-        self.assertTrue(text.endswith("v" + __version__))      # right-aligned under the mark
+        self.assertEqual(text, ("v" + __version__).rjust(9))   # right-aligned under the mark
 
     def test_version_hides_with_the_radar(self):
         async def script(app, pilot):
@@ -103,7 +102,7 @@ class BoardTests(unittest.TestCase):
             label = fapp.version_label(9)
         self.assertEqual(len(label), 9)
         self.assertTrue(label.startswith("…") and label.endswith("30.dev4"))
-        self.assertEqual(fapp.version_label(20), "v" + fapp.__version__)
+        self.assertEqual(fapp.version_label(20), ("v" + fapp.__version__).rjust(20))
 
     def test_help_title_names_the_version(self):
         self.assertEqual(fapp.help_lines(100)[0], "fleetwatch %s keys" % fapp.__version__)
