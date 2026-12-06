@@ -119,10 +119,21 @@ def validate_scope(value):
     return scope
 
 
-UPCOMING_KEYS = ("what", "due", "kind", "id", "done")
+UPCOMING_KEYS = ("what", "due", "kind", "id", "done", "moved_from")
 DUE_REQUIRED = "every to-do needs a due date (YYYY-MM-DD or an ISO date-time with an offset)"
 # Keys sessions reach for when they mean `due`; naming the fix teaches the session at once
 DUE_SYNONYMS = ("when", "date", "by", "deadline", "due_date", "on")
+
+
+def _check_moved_from(value):
+    """The stamp `status todo|question move` leaves on an item: the session that held it before
+    (name and id) and when it moved. Anything else is refused."""
+    keys = ("session", "sessionId", "at")
+    if not isinstance(value, dict) or set(value) != set(keys) \
+            or not all(isinstance(value[k], str) and value[k] for k in keys):
+        raise StatusError("moved_from must be an object of three non-empty strings: session, sessionId and at")
+    return {"session": _text(value["session"], "moved_from session"), "sessionId": value["sessionId"],
+            "at": _when(value["at"], "moved_from at")}
 
 
 def _check_upcoming_shape(x):
@@ -138,6 +149,8 @@ def _check_upcoming_shape(x):
         raise StatusError("bad upcoming item: done must be a boolean")
     if "id" in x:
         _check_id(x["id"])
+    if "moved_from" in x:
+        _check_moved_from(x["moved_from"])
     for key in sorted(set(x) - set(UPCOMING_KEYS)):
         hint = "; did you mean due?" if key in DUE_SYNONYMS else ""
         raise StatusError("bad upcoming item: unknown key %r (allowed: %s)%s"
@@ -175,13 +188,15 @@ def validate(payload):
             qs = []
             for x in val:
                 if isinstance(x, dict):
-                    if set(x) - {"q", "since", "id"}:
-                        raise StatusError("a question object takes only q, since and id")
+                    if set(x) - {"q", "since", "id", "moved_from"}:
+                        raise StatusError("a question object takes only q, since, id and moved_from")
                     q = {"q": _text(x.get("q"), "question")}
                     if x.get("since") is not None:
                         q["since"] = _when(x["since"], "since")
                     if "id" in x:
                         q["id"] = _check_id(x["id"])
+                    if "moved_from" in x:
+                        q["moved_from"] = _check_moved_from(x["moved_from"])
                     qs.append(q)
                 else:
                     qs.append(_text(x, "question"))
@@ -204,6 +219,8 @@ def validate(payload):
                     clean_item["id"] = x["id"]
                 if x.get("done"):
                     clean_item["done"] = True
+                if "moved_from" in x:
+                    clean_item["moved_from"] = _check_moved_from(x["moved_from"])
                 items.append(clean_item)
             out[key] = items
         elif key == "watches":
