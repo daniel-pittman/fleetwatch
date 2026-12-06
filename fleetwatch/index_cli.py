@@ -1200,6 +1200,63 @@ def _transfer_refusal(reg, name, target, caller, records):
     return None
 
 
+def cmd_transfer(reg, args):
+    ap = argparse.ArgumentParser(prog="fleetwatch index transfer")
+    ap.add_argument("name")
+    ap.add_argument("--to-session", required=True, metavar="SESSION_ID")
+    ap.add_argument("--add-transcripts", nargs="+", action="extend", default=[], metavar="ID")
+    a = ap.parse_args(args)
+    r = indexes.refresh()
+    if r.index_name_problem(a.name) or a.name not in reg["indexes"]:
+        raise Refused("refused: unknown index %r" % a.name)
+    if not r.SESSION_ID_RE.fullmatch(a.to_session):
+        raise Refused("refused: malformed target session id %r" % a.to_session)
+    for sid in a.add_transcripts:
+        if not r.SESSION_ID_RE.fullmatch(sid):
+            raise Refused("refused: malformed transcript session id %r" % sid)
+    from . import config
+    entry_file = _entry_file(a.name)
+    with _lock(entry_file.parent):
+        # Re-read both authorization inputs while holding the registry writer's lock.
+        reg = indexes.load_registry()
+        if a.name not in reg["indexes"]:
+            raise Refused("refused: unknown index %r" % a.name)
+        records = _session_records(data.default_paths()["sessions"])
+        if a.to_session not in records:
+            raise Refused("refused: unknown target session %r" % a.to_session)
+        caller = indexes.classify_caller()
+        why = _transfer_refusal(reg, a.name, a.to_session, caller, records)
+        if why:
+            raise Refused(why)
+        text = entry_file.read_text()
+        part = _lone_entry(text, a.name, entry_file.name)
+        entry = part["indexes"][a.name]
+        old_name, old_id = entry.get("owner_session"), entry.get("owner_session_id")
+        if old_id == a.to_session:
+            print("index %s: nothing to change" % a.name)
+            return 0
+        transcripts = entry.get("transcripts")
+        if not isinstance(transcripts, dict) or not isinstance(transcripts.get("sessions"), list):
+            raise Refused("refused: index %r has no transcripts.sessions list to extend" % a.name)
+        changed = copy.deepcopy(part)
+        new_entry = changed["indexes"][a.name]
+        new_name = records[a.to_session][0]
+        new_entry["owner_session_id"] = a.to_session
+        new_entry["owner_session"] = new_name
+        sessions = new_entry["transcripts"]["sessions"]
+        for sid in [a.to_session] + a.add_transcripts:
+            if sid not in sessions:
+                sessions.append(sid)
+        new_entry.setdefault("transferred", []).append({
+            "from": {"name": old_name, "id": old_id},
+            "to": {"name": new_name, "id": a.to_session}, "at": date.today().isoformat()})
+        _backup(entry_file, text)
+        config.atomic_write(str(entry_file), yaml.safe_dump(changed, sort_keys=False))
+    print("transferred index %s from %s (%s) to %s (%s), group %s"
+          % (a.name, old_name, old_id, new_name, a.to_session, entry.get("group")))
+    return 0
+
+
 def cmd_migrate(reg, args):
     ap = argparse.ArgumentParser(prog="fleetwatch index migrate")
     ap.add_argument("name")
@@ -1254,11 +1311,17 @@ def main(argv):
             indexes.refresh().main([verb] + rest)
             return 0
         table = {"list": cmd_list, "status": cmd_status, "refresh": cmd_refresh, "file": cmd_file,
-                 "build": cmd_build, "add": cmd_add, "docs": cmd_docs, "migrate": cmd_migrate, "verify": cmd_verify}
+                 "build": cmd_build, "add": cmd_add, "docs": cmd_docs, "transfer": cmd_transfer,
+                 "migrate": cmd_migrate, "verify": cmd_verify}
         if verb not in table:
             return _fail("unknown command %r\n%s" % (verb, USAGE))
         return table[verb](indexes.load_registry(), rest) or 0
     except Refused as e:
         return _fail(str(e), 3)
     except IndexesError as e:
-        return _fail(str(e))
+        return _fail(("refused: " if verb == "transfer" else "") + str(e),
+                     3 if verb == "transfer" else 2)
+    except Exception as e:
+        if verb == "transfer":
+            return _fail("refused: cannot verify or write the transfer (%s)" % e, 3)
+        raise
