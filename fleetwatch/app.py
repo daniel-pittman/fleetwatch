@@ -1731,10 +1731,13 @@ class FleetwatchApp(ReviewGate, App):
         """The radar mark, floating over the bottom-right corner above the hint line and the tab bar.
 
         It is decorative and takes no layout space; a terminal too small for it hides it. ASCII off UTF-8."""
-        box = self.query_one("#radar", Static)
-        version = self.query_one("#version", Static)
-        corner = self.query_one("#corner")
+        base = self.screen_stack[0]     # the board itself, even while a modal screen is up
+        box = base.query_one("#radar", Static)
+        version = base.query_one("#version", Static)
+        corner = base.query_one("#corner")
         fits = self.size.height >= RADAR_MIN_ROWS and self.size.width >= RADAR_MIN_COLS
+        # The corner floats on the over layer, so it would show beside a modal's box: hide it there.
+        fits = fits and not any(isinstance(s, ModalScreen) for s in self.screen_stack)
         corner.display = box.display = version.display = fits
         if not fits:
             return
@@ -1803,6 +1806,8 @@ class FleetwatchApp(ReviewGate, App):
         return "  ·  %d snoozed · %d done (u %s them)" % (snoozed, done, "hides" if self.show_held else "shows")
 
     def on_mount(self):
+        # Hide the radar corner while a modal is up, and show it again when the modal closes.
+        self.screen_change_signal.subscribe(self, lambda _screen: self.show_radar())
         self.lists = [self.query_one("#tab%d" % i, FoldList) for i in range(len(views.TAB_TITLES))]
         for i, lst in enumerate(self.lists):
             lst.overrides.update({k: v for k, v in self.state["folds"].items()

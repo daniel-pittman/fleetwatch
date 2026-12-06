@@ -70,8 +70,9 @@ def _move_indexes(args, caller, other, handing, sessions_dir, out, err):
         owned = index_cli.owned_indexes(holder_sid) if holder_sid else []
     except Exception as exc:
         reason = "the registry could not be read (%s)" % data.clean(str(exc))[:200]
+        # Print the cause once (here); the summary note only says the step was refused.
         print("indexes refused: %s" % reason, file=err)
-        return 0, 0, "the index step was refused: " + reason
+        return 0, 0, "the index step was refused"
     names = list(dict.fromkeys(args.index)) or owned
     extra = {"sessions_dir": sessions_dir} if sessions_dir else {}
     moved = refused = 0
@@ -139,7 +140,9 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
         except status.PartialTransfer as exc:
             # The to-dos are written; say so before the error, and never claim the rest moved.
             _print_items(exc.lines, False, out)
-            print("fleetwatch handover: %s" % data.clean(str(exc))[:500], file=err)
+            # The error text may say "nothing moved"; the to-dos did move, so word it to match.
+            why = data.clean(str(exc)).replace("nothing moved", "the questions did not move")
+            print("fleetwatch handover: %s" % why[:500], file=err)
             done = {"todo": exc.counts.get("todo", 0), "question": exc.counts.get("question", 0), "index": 0}
             print(_summary(done, 0, handing, other_label, False,
                            ["the questions did not move" + ("" if args.no_index else " and no index was tried")]),

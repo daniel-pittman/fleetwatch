@@ -173,7 +173,7 @@ def make_plan(paths, now, records, settings, include_named=False):
 def live_now(paths, now, sid, name):
     """Cheap fresh liveness for one session straight from the registry, right before a move."""
     for g in data.read_registry(paths["sessions"]):
-        if (sid and g.get("sessionId") == sid) or g.get("name") == name:
+        if (sid and g.get("sessionId") == sid) or (isinstance(name, str) and name and g.get("name") == name):
             if data.pid_alive(g.get("pid")):
                 return True
             acts = [data.to_epoch(g.get("statusUpdatedAt")), data.to_epoch(g.get("updatedAt"))]

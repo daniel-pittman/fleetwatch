@@ -69,11 +69,12 @@ def _indexes(verb, rest):
 
 
 def _dry_run(argv):
-    """A dry run of `handover` or `status todo|question move|pull` promises to change nothing, so the
+    """A dry run of `handover` promises to change nothing, so the
     startup migration (which can rename folders) must not run for it either."""
     if "--dry-run" not in argv:
         return False
-    return argv[:1] == ["handover"] or (argv[:1] == ["status"] and any(a in ("move", "pull") for a in argv[1:]))
+    # `status ... move|pull` has no --dry-run (it fails parsing), so only `handover` counts.
+    return argv[:1] == ["handover"]
 
 
 def main(argv=None):

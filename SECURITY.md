@@ -28,7 +28,9 @@ the privacy scanner that scrubs indexed text, ownership changes made by
 Reports in any of those areas are welcome.
 
 `index transfer` limits session-initiated moves to unprotected groups and refuses a move that
-would grant the target or an added transcript session new read access. Adding transcripts from
+would grant the target or an added transcript session new read access, or access to the
+transferred index itself. That guarantee covers the target and added IDs only: a former owner may
+keep read access through the `transcripts.sessions` fallback until that list is changed. Adding transcripts from
 unrelated sessions and moving protected indexes require the owner at a terminal. A registry
 entry changed during a transfer is refused before it is replaced.
 

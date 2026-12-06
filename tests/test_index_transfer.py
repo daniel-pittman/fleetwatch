@@ -262,6 +262,14 @@ class IndexTransfer(unittest.TestCase):
         self.assertIn("nothing to change", out)
         self.assertEqual(self.file.read_bytes(), before)
 
+    def test_a_record_without_a_session_id_is_skipped_unless_it_is_the_owners(self):
+        (self.sessions / "990005.json").write_text(json.dumps({"name": "Unrelated", "pid": 990005}))
+        self.assertEqual(self.run_transfer()[0], 0)
+        (self.sessions / "990006.json").write_text(json.dumps({"name": "Widget Docs", "pid": 990006}))
+        self.entry["owner_session_id"] = OLD
+        self.write_entry()
+        self.assertIn("cannot identify session record 990006.json", self.run_transfer()[2])
+
     def test_unreadable_session_record_refused(self):
         (self.sessions / "990004.json").write_text("{")
         self.assertIn("cannot identify session record 990004.json", self.run_transfer()[2])

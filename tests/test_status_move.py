@@ -406,3 +406,22 @@ class SchemaTests(StatusMove):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LabelAndCarry(StatusMove):
+    def test_a_status_file_with_an_empty_session_still_gets_a_label(self):
+        self.seed(with_billing_file=False)
+        blank = os.path.join(self.folder, "blank.json")
+        self.put(blank, "", "sid-blank")
+        code, out, err = self.command("todo", "move", "3ab96bfb", "--to", "sid-blank")
+        self.assertEqual(code, 2)
+        self.assertIn("no session name", err)
+        self.assertIn("(unnamed session)'s status file has no session name", err)
+
+    def test_carry_ids_restores_a_dropped_moved_from_on_a_todo(self):
+        stamp = {"session": "Billing API", "sessionId": "sid-bill", "at": NOW}
+        old = {"upcoming": [{"what": "rotate the key", "due": "2026-12-20", "id": "0a0b0c0d", "moved_from": stamp}]}
+        doc = {"upcoming": [{"what": "rotate the key", "due": "2026-12-20"}], "questions": []}
+        write_status.carry_ids(old, doc)
+        self.assertEqual(doc["upcoming"][0]["id"], "0a0b0c0d")
+        self.assertEqual(doc["upcoming"][0]["moved_from"], stamp)

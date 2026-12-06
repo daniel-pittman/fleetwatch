@@ -423,3 +423,12 @@ class NamedCliTests(PruneWorld):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LiveNowEmptyName(PruneWorld):
+    def test_an_empty_name_matches_no_record(self):
+        self.reg("", "sid-blank", pid=os.getpid())
+        now = standin.NOW
+        self.assertFalse(prune.live_now(self.paths, now, "", ""))
+        self.assertFalse(prune.live_now(self.paths, now, "sid-other", ""))
+        self.assertTrue(prune.live_now(self.paths, now, "sid-blank", ""))

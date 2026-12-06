@@ -824,6 +824,13 @@ def carry_ids(old, doc):
             ident = same[0]["id"]
             questions[index] = {**(entry if isinstance(entry, dict) else {"q": text}), "id": ident}
             used.add(ident)
+    # A moved to-do keeps its stamp too, so a re-run after a crashed move still finishes the removal.
+    prior_up = old.get("upcoming", [])
+    stamps_up = {x["id"]: x["moved_from"] for x in prior_up
+                 if isinstance(x, dict) and x.get("id") and x.get("moved_from")} if isinstance(prior_up, list) else {}
+    for entry in upcoming:
+        if isinstance(entry, dict) and entry.get("id") in stamps_up and "moved_from" not in entry:
+            entry["moved_from"] = stamps_up[entry["id"]]
     # A moved question keeps its stamp when resent without it, so it stays protected (guard_changes).
     stamps = {x["id"]: x["moved_from"] for x in prior if isinstance(x, dict) and x.get("id") and x.get("moved_from")}
     for entry in questions:
