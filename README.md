@@ -827,10 +827,13 @@ fleetwatch index docs remove NAME (--label L | --path DIR)   remove a docs entry
 fleetwatch index file PATH [--index NAME]       index a just-filed document now
 fleetwatch index retag NAME [--all] | discover | triage NAME
 fleetwatch index forget NAME SESSION_ID [--force]   remove one session from an index
+fleetwatch index transfer NAME --to-session SESSION_ID [--add-transcripts ID ...]
 fleetwatch index migrate NAME --from OLD_ROOT   copy an index from the older one-folder layout
 fleetwatch index verify NAME [--baseline FILE] [--compare-old OLD_ROOT]
 fleetwatch index schedule install | remove | status
 ```
+
+**Transfer ownership.** `fleetwatch index transfer widget-docs --to-session cc33dd44-0000-4000-8000-000000000002 --add-transcripts ee55ff66-0000-4000-8000-000000000003` moves an index to the known session named by the ID. The owning session or the owner at an interactive terminal may transfer it. A different session may claim an orphan only for itself, when the old owner's process is no longer running, the group is unprotected, and the claiming session can already read the index. Delegated agents and unidentified callers are refused. The command keeps the group, readers and existing transcript IDs, adds the target and any requested transcript IDs, and records each move in the entry's `transferred` list (`from`, `to`, `at`). A transfer preserves the old owner's transcript history. The command updates the entry in `registry.d/` with a backup beside it; an entry stored only inline in `registry.yaml` must be moved into its own drop-in file first.
 
 **Plain indexes.** A registry entry with `kind: plain` is a hand-maintained document index with its
 own `refresh` commands, rerun when a file under its `sources` is newer than its `index_file`. Its
