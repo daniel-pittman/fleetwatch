@@ -5,6 +5,7 @@ transfers the indexes the caller owns. `--from SESSION` (run from the receiving 
 SESSION has ended) pulls the same things and claims the indexes through the orphan rule. Items
 move first; an index refused by the transfer rules is reported and never undoes them."""
 import argparse
+import inspect
 import os
 import sys
 
@@ -35,7 +36,7 @@ def _plural(count, noun):
     return "%d %s%s" % (count, noun, "" if count == 1 else "s")
 
 
-def _summary(done, refused, handing, other_label, dry_run):
+def _summary(done, refused, handing, other_label, dry_run, notes=()):
     parts = [_plural(done["todo"], "to-do"), _plural(done["question"], "question"),
              _plural(done["index"], "index").replace("indexs", "indexes")]
     parts = [p for p, n in zip(parts, (done["todo"], done["question"], done["index"])) if n]
@@ -48,32 +49,44 @@ def _summary(done, refused, handing, other_label, dry_run):
                                 listed, "to" if handing else "from", other_label)
     if refused:
         text += "; %s refused" % _plural(refused, "index").replace("indexs", "indexes")
-    return text
+    return "".join([text] + ["; " + note for note in notes])
 
 
-def _move_indexes(args, caller, other, handing, out, err):
-    """The index half. Returns (indexes moved, indexes refused); prints one line each."""
+def _move_indexes(args, caller, other, handing, sessions_dir, out, err):
+    """The index half. Returns (indexes moved, indexes refused, why the whole step was refused or
+    None); prints one line each. Only indexes the holder owns move: with --to the caller, with
+    --from the ended session. `sessions_dir` is the session records folder the caller named, or None."""
     try:
         from . import index_cli
     except ImportError as exc:
+        reason = "indexes need the optional dependencies (%s)" % exc
         if args.index:
-            raise write_status.StatusError(
-                "indexes need the optional dependencies (%s); install fleetwatch[search,memory]" % exc, 2)
-        print("indexes skipped: they need the optional dependencies (%s)" % exc, file=err)
-        return 0, 0
+            raise write_status.StatusError(reason + "; install fleetwatch[search,memory]", 2)
+        print("indexes refused: %s; install fleetwatch[search,memory], or pass --no-index" % reason, file=err)
+        return 0, 0, "the index step was refused: " + reason
     holder_sid = caller["sid"] if handing else other["sid"]
+    holder_label = "this session" if handing else write_status.shown(other["name"], 80)
     target = (other["sid"] if handing else caller["sid"]) or ""
-    names = list(dict.fromkeys(args.index))
     try:
-        if not names and holder_sid:
-            names = index_cli.owned_indexes(holder_sid)
+        owned = index_cli.owned_indexes(holder_sid) if holder_sid else []
     except Exception as exc:
-        print("indexes skipped: the registry could not be read (%s)" % data.clean(str(exc))[:200], file=err)
-        return 0, 0
+        reason = "the registry could not be read (%s)" % data.clean(str(exc))[:200]
+        print("indexes refused: %s" % reason, file=err)
+        return 0, 0, "the index step was refused: " + reason
+    names = list(dict.fromkeys(args.index)) or owned
+    # transfer_index takes sessions_dir only in newer releases; checking the signature, rather than
+    # retrying on TypeError, never runs a transfer twice when the TypeError came from inside it.
+    extra = {}
+    if sessions_dir and "sessions_dir" in inspect.signature(index_cli.transfer_index).parameters:
+        extra["sessions_dir"] = sessions_dir
     moved = refused = 0
     for name in names:
+        if name not in owned:
+            print("index %s: refused: %s does not own it" % (write_status.shown(name, 80), holder_label), file=err)
+            refused += 1
+            continue
         try:
-            line = index_cli.transfer_index(name, target, [holder_sid] if holder_sid else [], args.dry_run)
+            line = index_cli.transfer_index(name, target, [holder_sid], args.dry_run, **extra)
         except (index_cli.Refused, index_cli.IndexesError) as exc:
             print("index %s: %s" % (name, data.clean(str(exc))), file=err)
             refused += 1
@@ -85,7 +98,14 @@ def _move_indexes(args, caller, other, handing, out, err):
             continue
         print(line, file=out)
         moved += 1
-    return moved, refused
+    return moved, refused, None
+
+
+def _print_items(lines, dry_run, out):
+    for line in lines:
+        verb, _, rest = line.partition(" ")
+        print("would %s %s" % ({"moved": "move", "pulled": "pull"}[verb], rest)
+              if dry_run and verb in ("moved", "pulled") else line, file=out)
 
 
 def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
@@ -96,6 +116,7 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
             return exc.code if isinstance(exc.code, int) else 2
         if args.no_index and args.index:
             raise write_status.StatusError("--index and --no-index cannot be combined", 2)
+        sessions_given = bool(args.sessions_dir) or paths is not None
         paths = dict(paths or data.default_paths())
         for key, value in (("sessions", args.sessions_dir), ("status", args.status_dir)):
             if value:
@@ -115,18 +136,27 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
         if other["sid"] == sid or write_status.slug(other["name"]) == write_status.slug(name):
             raise write_status.StatusError("%s is this session; name another session"
                                            % write_status.shown(other["name"]), 2)
-        counts, lines = status.transfer_items(paths, name, unnamed, sid, query,
-                                              "move" if handing else "pull", now, args.dry_run)
-        for line in lines:
-            verb, _, rest = line.partition(" ")
-            print("would %s %s" % ({"moved": "move", "pulled": "pull"}[verb], rest)
-                  if args.dry_run and verb in ("moved", "pulled") else line, file=out)
+        other_label = write_status.shown(other["name"], 80)
+        try:
+            counts, lines = status.transfer_items(paths, name, unnamed, sid, query,
+                                                  "move" if handing else "pull", now, args.dry_run)
+        except status.PartialTransfer as exc:
+            # The to-dos are written; say so before the error, and never claim the rest moved.
+            _print_items(exc.lines, False, out)
+            print("fleetwatch handover: %s" % data.clean(str(exc))[:500], file=err)
+            done = {"todo": exc.counts.get("todo", 0), "question": exc.counts.get("question", 0), "index": 0}
+            print(_summary(done, 0, handing, other_label, False,
+                           ["the questions did not move and no index was tried"]), file=out)
+            return exc.code
+        _print_items(lines, args.dry_run, out)
         done = {"todo": counts["todo"], "question": counts["question"], "index": 0}
-        refused = 0
+        refused, problem = 0, None
         if not args.no_index:
-            done["index"], refused = _move_indexes(args, {"name": name, "sid": sid}, other, handing, out, err)
-        print(_summary(done, refused, handing, write_status.shown(other["name"], 80), args.dry_run), file=out)
-        return 3 if refused else 0
+            done["index"], refused, problem = _move_indexes(
+                args, {"name": name, "sid": sid}, other, handing, paths["sessions"] if sessions_given else None,
+                out, err)
+        print(_summary(done, refused, handing, other_label, args.dry_run, [problem] if problem else []), file=out)
+        return 3 if refused or problem else 0
     except (write_status.StatusError, OSError, ValueError) as exc:
         print("fleetwatch handover: %s" % data.clean(str(exc))[:500], file=err)
         return exc.code if isinstance(exc, write_status.StatusError) else 1

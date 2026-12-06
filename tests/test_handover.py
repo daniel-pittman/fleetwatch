@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from test_v7 import Tree  # noqa: E402
-from fleetwatch import data, handover, index_cli, indexes, settings  # noqa: E402
+from fleetwatch import __main__ as cli, data, handover, index_cli, indexes, settings, status  # noqa: E402
 from fleetwatch.memory import refresh  # noqa: E402
 
 ME = "aa11bb22-0000-4000-8000-000000000001"
@@ -152,6 +152,95 @@ class HandTo(Handover):
         self.assertIn("1 index refused", out)
 
 
+    def test_fresh_receiver_with_a_record_takes_items_and_index(self):
+        # B5: Billing API has a session record but has never written a status file.
+        os.unlink(self.theirs)
+        code, out, err = self.handover("--to", "Billing API")
+        self.assertEqual((code, err), (0, ""))
+        theirs = self.load(self.theirs)
+        self.assertEqual((theirs["session"], theirs["sessionId"]), ("Billing API", BILLING))
+        self.assertEqual({x["id"] for x in theirs["upcoming"]}, {"9c0d1e2f", "3ab96bfb"})
+        self.assertEqual(self.index()["owner_session_id"], BILLING)
+        self.assertTrue(out.endswith("handed 2 to-dos, 1 question and 1 index to Billing API\n"), out)
+
+    def test_fresh_receiver_takes_an_index_only_handover(self):
+        os.unlink(self.theirs)
+        self.put(self.mine, "Widget Docs", ME)
+        code, out, err = self.handover("--to", "Billing API")
+        self.assertEqual((code, err), (0, ""))
+        self.assertFalse(os.path.exists(self.theirs))
+        self.assertEqual(self.index()["owner_session_id"], BILLING)
+        self.assertEqual(out.splitlines()[-1], "handed 1 index to Billing API")
+
+    def test_registry_read_error_is_a_refusal(self):
+        # B6: the index step could not even list the holder's indexes.
+        with mock.patch.object(index_cli, "owned_indexes", side_effect=OSError("registry.yaml unreadable")):
+            code, out, err = self.handover("--to", "Billing API")
+        self.assertEqual(code, 3)
+        self.assertIn("indexes refused: the registry could not be read (registry.yaml unreadable)", err)
+        self.assertEqual(self.load(self.mine)["upcoming"], [])
+        self.assertIn("the index step was refused: the registry could not be read", out.splitlines()[-1])
+        self.assertTrue(out.splitlines()[-1].startswith("handed 2 to-dos and 1 question to Billing API; "), out)
+
+    def test_question_failure_after_todos_moved_prints_what_moved(self):
+        # B6: the to-do step writes, then the receiver's different question with the same id stops
+        # the question step. The moved to-dos are reported and the summary claims nothing more.
+        self.put(self.theirs, "Billing API", BILLING, questions=[{"q": "Another question", "id": "aa11bb22"}])
+        code, out, err = self.handover("--to", "Billing API")
+        self.assertEqual(code, 2)
+        self.assertEqual(out.count("moved todo"), 2)
+        self.assertIn("already holds a different question with id aa11bb22", err)
+        self.assertEqual(out.splitlines()[-1],
+                         "handed 2 to-dos to Billing API; the questions did not move and no index was tried")
+        self.assertEqual(self.load(self.mine)["upcoming"], [])
+        self.assertEqual([x["id"] for x in self.load(self.mine)["questions"]], ["aa11bb22"])
+        self.assertEqual(self.index()["owner_session_id"], ME)
+
+    def test_index_option_refuses_an_index_the_holder_does_not_own(self):
+        # B7: with --to the holder is the caller; gadget belongs to Billing API.
+        self.add_index("gadget", BILLING, "Billing API")
+        before = (self.registry / "registry.d" / "gadget.yaml").read_bytes()
+        code, out, err = self.handover("--to", "Billing API", "--index", "gadget", "--index", "nonesuch")
+        self.assertEqual(code, 3)
+        self.assertIn("index gadget: refused: this session does not own it", err)
+        self.assertIn("index nonesuch: refused: this session does not own it", err)
+        self.assertEqual((self.registry / "registry.d" / "gadget.yaml").read_bytes(), before)
+        self.assertNotIn(ME, self.index("gadget")["transcripts"]["sessions"])
+        self.assertIn("2 indexes refused", out)
+
+    def test_sessions_dir_reaches_a_transfer_that_takes_it(self):
+        seen = []
+
+        def transfer(name, to_session, add_transcripts=(), dry_run=False, sessions_dir=None):
+            seen.append((name, to_session, sessions_dir))
+            return "transferred index %s" % name
+
+        with mock.patch.object(index_cli, "transfer_index", transfer):
+            code, out, err = self.handover("--to", "Billing API")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(seen, [("widget", BILLING, self.paths["sessions"])])
+
+
+class DryRunMigration(unittest.TestCase):
+    """B8: a dry run changes nothing, so the startup migration is skipped for it."""
+
+    def run_cli(self, *argv):
+        with mock.patch.object(cli.migrate, "migrate_defaults") as migrate, \
+                mock.patch.object(handover, "main", return_value=0), mock.patch.object(status, "main", return_value=0):
+            cli.main(list(argv))
+        return migrate.called
+
+    def test_dry_run_skips_the_migration(self):
+        self.assertFalse(self.run_cli("handover", "--to", "Billing API", "--dry-run"))
+        self.assertFalse(self.run_cli("status", "todo", "move", "--all", "--to", "Billing API", "--dry-run"))
+        self.assertFalse(self.run_cli("status", "question", "pull", "--all", "--from", "Billing API", "--dry-run"))
+
+    def test_other_commands_still_migrate(self):
+        self.assertTrue(self.run_cli("handover", "--to", "Billing API"))
+        self.assertTrue(self.run_cli("status", "todo", "move", "--all", "--to", "Billing API"))
+        self.assertTrue(self.run_cli("status", "show", "--dry-run"))
+
+
 class TakeFrom(Handover):
     def setUp(self):
         super().setUp()
@@ -178,6 +267,16 @@ class TakeFrom(Handover):
         self.assertEqual(self.index()["owner_session_id"], BILLING)
         self.assertIn("0a0b0c0d", {x["id"] for x in self.load(self.mine)["upcoming"]})
         self.assertIn("1 index refused", out)
+
+    def test_index_option_refuses_an_index_the_ended_session_does_not_own(self):
+        # B7: with --from the holder is the ended session; gadget belongs to the caller already.
+        self.add_index("gadget", ME, "Widget Docs")
+        before = (self.registry / "registry.d" / "gadget.yaml").read_bytes()
+        code, out, err = self.handover("--from", "Billing API", "--index", "gadget")
+        self.assertEqual(code, 3)
+        self.assertIn("index gadget: refused: Billing API does not own it", err)
+        self.assertEqual((self.registry / "registry.d" / "gadget.yaml").read_bytes(), before)
+        self.assertNotIn(BILLING, self.index("gadget")["transcripts"]["sessions"])
 
     def test_live_session_is_refused(self):
         self.live.add(BILLING_PID)

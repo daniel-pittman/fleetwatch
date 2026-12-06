@@ -68,9 +68,17 @@ def _indexes(verb, rest):
         return 2
 
 
+def _dry_run(argv):
+    """A dry run of `handover` or `status todo|question move|pull` promises to change nothing, so the
+    startup migration (which can rename folders) must not run for it either."""
+    if "--dry-run" not in argv:
+        return False
+    return argv[:1] == ["handover"] or (argv[:1] == ["status"] and any(a in ("move", "pull") for a in argv[1:]))
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
-    if "--demo" not in argv:
+    if "--demo" not in argv and not _dry_run(argv):
         migrate.migrate_defaults()
     try:
         sys.stdout.reconfigure(errors="replace")
