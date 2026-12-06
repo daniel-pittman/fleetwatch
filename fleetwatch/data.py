@@ -22,6 +22,14 @@ BUSY_RECENT_S = 15 * 60
 NEEDS_STATES = {"blocked", "waiting"}
 WORKING_STATES = {"busy", "shell"}
 HOME = os.path.expanduser("~")
+_identity_sessions_dir_override = None
+
+
+def identity_sessions_dir():
+    """Session records used for caller identity, independent of data overrides."""
+    if _identity_sessions_dir_override is not None:
+        return _identity_sessions_dir_override
+    return os.path.join(os.path.expanduser("~"), ".claude", "sessions")
 
 
 def default_paths():

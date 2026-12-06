@@ -157,6 +157,8 @@ def setup(directory=DEFAULT_DIR):
         raise PresenceRefused("run fleetwatch as your user, not root")
     from . import policy
     directory = Path(directory).absolute()
+    if directory != policy._presence_dir():
+        raise PresenceRefused("presence setup directory is not an approved install path")
     helper_path = directory / "fleetwatch-presence"
     blob_path = directory / "presence.key"
     source = importlib.resources.files("fleetwatch").joinpath("helper/fleetwatch_presence.swift")
@@ -170,12 +172,11 @@ def setup(directory=DEFAULT_DIR):
         key = bytes.fromhex(public)
         if len(key) != 64:
             raise PresenceRefused("helper generated an invalid public key")
-        subprocess.run(["sudo", "/usr/bin/install", "-d", "-o", "root", "-g", "wheel",
-                        "-m", "0755", str(directory)], check=True)
-        for mode, source_path, destination in (("0755", built, helper_path),
-                                               ("0644", blob, blob_path)):
-            subprocess.run(["sudo", "/usr/bin/install", "-o", "root", "-g", "wheel",
-                            "-m", mode, str(source_path), str(destination)], check=True)
+        helper_bytes = built.read_bytes()
+        blob_bytes = blob.read_bytes()
+        for mode, content, destination in (("0755", helper_bytes, helper_path),
+                                           ("0644", blob_bytes, blob_path)):
+            policy.install_bytes(content, destination, mode)
     policy.propose_and_install({"presence": {"helper": str(helper_path),
                                              "key_blob": str(blob_path),
                                              "public_key": base64.b64encode(key).decode("ascii")}})
@@ -191,6 +192,9 @@ def main(argv=None):
     try:
         setup(args.dir)
         return 0
-    except (PresenceRefused, subprocess.CalledProcessError, OSError, ValueError) as error:
+    except OSError as error:
+        print(f"fleetwatch presence: {error}", file=sys.stderr)
+        return 1
+    except (PresenceRefused, subprocess.CalledProcessError, ValueError) as error:
         print(f"fleetwatch presence: {error}", file=sys.stderr)
         return 2

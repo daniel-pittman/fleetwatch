@@ -192,11 +192,18 @@ returned them.
 
 The optional root-owned policy file names groups that require a presence check. Its default
 path is `/Library/Application Support/fleetwatch/policy.toml` on macOS or
-`/etc/fleetwatch/policy.toml` elsewhere. `FLEETWATCH_POLICY_FILE` can select a different
-path for testing. fleetwatch trusts grants, the pinned key, and the helper only when the
+`/etc/fleetwatch/policy.toml` elsewhere. `FLEETWATCH_POLICY_FILE` can add enforced groups or
+pinned index names from another file, but cannot replace the system policy or supply grants,
+the pinned key, or the helper. Tests use an in-process system-path seam. fleetwatch trusts
+grants, the pinned key, and the helper only when the
 policy and every parent directory are root-owned and not group- or world-writable. Enforced
-group names from an untrusted policy still restrict reads and changes.
+group and pinned index names from an untrusted policy still restrict reads and changes.
+Caller identity reads the real `~/.claude/sessions` directory; `FLEETWATCH_SESSIONS_DIR` changes
+ordinary data reads but does not redirect identity decisions.
 
 Run `fleetwatch presence enforce GROUP --dry-run` to review the diff, then run the same
-command without `--dry-run` as your normal user to install it. See
+command without `--dry-run` as your normal user to install it. Enforcing a group pins its current
+index names; `release GROUP` unpins them, while `enforce --index NAME` pins one index. The
+approved bytes enter the root installer over stdin; it publishes an adjacent root-owned temporary
+file atomically and restores the old bytes if verification fails. See
 [SECURITY.md](../SECURITY.md#boundary-enforced-groups) for the boundary's scope.

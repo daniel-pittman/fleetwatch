@@ -47,7 +47,11 @@ change an index in a named group. Run `fleetwatch presence enforce GROUP` as you
 fleetwatch prints the proposed change and asks sudo only to copy the policy file. Use
 `--dry-run` to inspect the diff without installing it. `fleetwatch presence grant GROUP
 --reader OTHER_GROUP` and `--extra-reader INDEX=SESSION` add trusted read grants.
-`fleetwatch presence release GROUP` removes enforcement.
+`fleetwatch presence release GROUP` removes enforcement and that group's pinned index names.
+`fleetwatch presence enforce --index NAME` pins one index without enforcing its whole group.
+Changing a pinned index's registry group does not remove enforcement. The approved bytes are
+streamed over stdin to a fixed root command, installed through an adjacent root-owned temporary
+file, and compared after installation. A mismatch restores the previous bytes.
 
 This boundary guards fleetwatch's own commands. A process running as the same user can still
 read index files directly from disk. Use filesystem permissions or encryption if those files
@@ -56,7 +60,9 @@ must be protected from other processes running under the same account.
 The policy lives at `/Library/Application Support/fleetwatch/policy.toml` on macOS and
 `/etc/fleetwatch/policy.toml` elsewhere. fleetwatch trusts its grants and helper settings
 only when the file and every parent directory are root-owned and not group- or world-writable.
-An untrusted file can still name enforced groups, which restricts access.
+An untrusted file can still name enforced groups, which restricts access. The
+`FLEETWATCH_POLICY_FILE` environment variable can only add enforcement; it cannot replace the
+system policy or supply grants, key or helper settings.
 
 ## Supported versions
 

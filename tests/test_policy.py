@@ -2,14 +2,13 @@
 import io
 import hashlib
 import os
-import stat
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from fleetwatch import __main__ as cli, dependencies, install_cli, policy, presence
+from fleetwatch import __main__ as cli, data, dependencies, install_cli, policy, presence
 
 
 class PolicyTests(unittest.TestCase):
@@ -17,7 +16,10 @@ class PolicyTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
+        self.enterContext(mock.patch.dict(os.environ, {"HOME": str(self.root)}))
         self.file = self.root / "policy.toml"
+        self.enterContext(mock.patch.object(policy, "_system_path", return_value=self.file))
+        self.enterContext(mock.patch.object(policy, "_presence_dir", return_value=self.root / "presence"))
         self.env = mock.patch.dict(os.environ, {"FLEETWATCH_POLICY_FILE": str(self.file)})
         self.env.start()
         self.addCleanup(self.env.stop)
@@ -31,6 +33,75 @@ class PolicyTests(unittest.TestCase):
         self.assertFalse(found.trusted)
         self.assertEqual(found.problems, [])
         self.assertEqual(found.enforced, frozenset())
+
+    def test_override_only_adds_restrictions(self):
+        self.write('enforced = ["sealed"]\npublic_key = "c3lzdGVt"\n'
+                   '[grants.sealed]\nreaders = ["system"]\n')
+        extra = self.root / "extra.toml"
+        extra.write_text('enforced = ["extra"]\npublic_key = "YXR0YWNrZXI="\n'
+                         '[grants.sealed]\nreaders = ["attacker"]\n')
+        with mock.patch.object(policy, "_owned_by_root", return_value=True), \
+                mock.patch.object(policy, "_parent_problems", return_value=[]):
+            with mock.patch.dict(os.environ, {"FLEETWATCH_POLICY_FILE": str(self.root / "absent")}):
+                self.assertEqual(policy.load().enforced, frozenset({"sealed"}))
+            with mock.patch.dict(os.environ, {"FLEETWATCH_POLICY_FILE": str(extra)}):
+                found = policy.load()
+        self.assertEqual(found.enforced, frozenset({"sealed", "extra"}))
+        self.assertEqual(found.grants["sealed"]["readers"], ["system"])
+        self.assertEqual(found.public_key, b"system")
+
+    def test_identity_sessions_dir_ignores_environment(self):
+        with mock.patch.dict(os.environ, {"HOME": str(self.root),
+                                              "FLEETWATCH_SESSIONS_DIR": str(self.root / "fake")}):
+            self.assertEqual(data.identity_sessions_dir(), str(self.root / ".claude/sessions"))
+
+    def test_installer_refuses_unlisted_path_and_restores_old_bytes(self):
+        with self.assertRaisesRegex(ValueError, "not allowed"):
+            policy._sudo_install(b"x", self.root / "elsewhere", "0644")
+        self.file.write_bytes(b"previous")
+        writes = []
+
+        def tamper(content, destination, mode):
+            writes.append((content, mode))
+            destination.write_bytes(b"tampered" if len(writes) == 1 else content)
+
+        with self.assertRaisesRegex(OSError, "restored"):
+            policy.install_bytes(b"proposed", self.file, "0644", writer=tamper)
+        self.assertEqual(self.file.read_bytes(), b"previous")
+        self.assertEqual(writes, [(b"proposed", "0644"), (b"previous", "0644")])
+
+    def test_pinned_index_survives_group_change(self):
+        self.write('enforced = ["sealed"]\n[enforced_indexes]\nsealed = ["private"]\n')
+        self.assertTrue(policy.is_enforced("other", "sealed"))
+        self.assertTrue(policy.is_enforced("private", "renamed"))
+        self.assertFalse(policy.is_enforced("other", "renamed"))
+
+    def test_enforce_pins_and_release_unpins(self):
+        from fleetwatch import indexes
+        registry = {"indexes": {"private": {"group": "sealed"}, "other": {"group": "open"}}}
+
+        def install(content, destination, mode):
+            destination.write_bytes(content)
+
+        with mock.patch.object(indexes, "load_registry", return_value=registry), \
+                mock.patch.object(policy.os, "geteuid", return_value=501), \
+                mock.patch.object(policy, "_owned_by_root", return_value=True), \
+                mock.patch.object(policy, "_parent_problems", return_value=[]):
+            self.assertEqual(policy.main(["enforce", "sealed"], io.StringIO(), io.StringIO(), install), 0)
+            self.assertEqual(policy.load().enforced_indexes["sealed"], ["private"])
+            self.assertEqual(policy.main(["release", "sealed"], io.StringIO(), io.StringIO(), install), 0)
+            self.assertNotIn("sealed", policy.load().enforced_indexes)
+            self.assertEqual(policy.main(["enforce", "--index", "other"], io.StringIO(),
+                                         io.StringIO(), install), 0)
+            self.assertTrue(policy.is_enforced("other", "open"))
+
+    def test_untrusted_old_content_is_shown(self):
+        self.write('enforced = ["old"]\n')
+        with mock.patch.object(policy.os, "geteuid", return_value=501):
+            out = io.StringIO()
+            policy.main(["release", "old", "--dry-run"], out, io.StringIO())
+        self.assertIn("(untrusted)", out.getvalue())
+        self.assertIn('-enforced = ["old"]', out.getvalue())
 
     def test_root_owned_policy_is_trusted(self):
         self.write('enforced = ["private"]\npublic_key = "cmF3IGtleQ=="\n'
@@ -64,7 +135,7 @@ class PolicyTests(unittest.TestCase):
         folder.chmod(0o777)
         (folder / "policy.toml").write_text('enforced = ["private"]\n')
         with mock.patch.object(policy, "_owned_by_root", return_value=True):
-            found = policy.load(folder / "policy.toml")
+            found = policy._load_file(folder / "policy.toml")
         self.assertIn(str(folder), " ".join(found.problems))
         self.assertFalse(found.trusted)
 
@@ -89,40 +160,47 @@ class PolicyTests(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         calls = []
 
-        def install(src, dest):
-            calls.append((src, dest, stat.S_IMODE(src.stat().st_mode)))
-            dest.write_bytes(src.read_bytes())
+        def install(content, dest, mode):
+            calls.append((content, dest, mode))
+            dest.write_bytes(content)
 
         with mock.patch.object(policy.os, "geteuid", return_value=501):
             result = policy.main(["enforce", "private"], out, err, install)
         self.assertEqual(result, 0, err.getvalue())
         self.assertIn("+enforced", out.getvalue())
-        self.assertEqual(calls[0][1:], (self.file, 0o600))
+        self.assertEqual(calls[0][1:], (self.file, "0644"))
         self.assertEqual(self.file.read_text(), 'enforced = ["private"]\n')
 
     def test_sudo_commands_have_exact_arguments(self):
-        source = self.root / "proposal"
         calls = []
-        with mock.patch.object(policy.subprocess, "run", side_effect=lambda cmd, check: calls.append((cmd, check))):
-            policy._sudo_install(source, self.file)
-        self.assertEqual(calls, [
-            (["sudo", "/bin/mkdir", "-p", str(self.root)], True),
-            (["sudo", "/usr/bin/install", "-o", "root", "-g", "wheel", "-m", "0644",
-              str(source), str(self.file)], True)])
+        before = set(self.root.iterdir())
+        with mock.patch.object(policy.subprocess, "run", side_effect=lambda cmd, **kw: calls.append((cmd, kw))):
+            policy._sudo_install(b"proposal", self.file, "0644")
+            policy._sudo_install(b"different", self.file, "0644")
+        self.assertEqual(set(self.root.iterdir()), before)
+        self.assertEqual(calls[0][0][3], calls[1][0][3])
+        self.assertEqual(calls, [(["sudo", "/bin/sh", "-c", policy._INSTALL_SCRIPT,
+                                  "fleetwatch-install", str(self.file), "0644"],
+                                  {"input": b"proposal", "check": True}),
+                                 (["sudo", "/bin/sh", "-c", policy._INSTALL_SCRIPT,
+                                   "fleetwatch-install", str(self.file), "0644"],
+                                  {"input": b"different", "check": True})])
+        self.assertNotIn("proposal", " ".join(calls[0][0]))
 
     def test_install_mismatch_is_loud(self):
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.object(policy.os, "geteuid", return_value=501):
             code = policy.main(["enforce", "private"], out, err,
-                               lambda source, dest: dest.write_text("wrong"))
+                               lambda content, dest, mode: dest.write_text("wrong") if mode != "remove"
+                               else dest.unlink())
         self.assertEqual(code, 1)
         self.assertIn("mismatch", err.getvalue())
 
     def test_grant_and_revoke_round_trip(self):
         self.write('enforced = ["private"]\n')
 
-        def install(source, target):
-            target.write_bytes(source.read_bytes())
+        def install(content, target, mode):
+            target.write_bytes(content)
 
         with mock.patch.object(policy.os, "geteuid", return_value=501), \
                 mock.patch.object(policy, "_owned_by_root", return_value=True), \
@@ -166,6 +244,23 @@ class PolicyTests(unittest.TestCase):
         self.assertIn("yes", details)
         self.assertIn(hashlib.sha256(b"raw key").hexdigest()[:16], details)
 
+    def test_doctor_default_has_info_and_no_helper_warning(self):
+        rows = install_cli.policy_checks()
+        self.assertIn("no policy file (no groups enforced)", [row.detail for row in rows])
+        self.assertEqual(sum(row.status == dependencies.WARN for row in rows), 0)
+        helper = next(item for item in dependencies.TOOLS if item.name == "fleetwatch-presence")
+        context = SimpleNamespace(manager=SimpleNamespace(platform="darwin"))
+        self.assertEqual(helper.check(context), [])
+
+    def test_doctor_enforced_without_helper_warns(self):
+        self.write('enforced = ["sealed"]\n')
+        with mock.patch.object(policy, "_owned_by_root", return_value=True), \
+                mock.patch.object(policy, "_parent_problems", return_value=[]), \
+                mock.patch.object(presence, "available", return_value=(False, "helper missing")):
+            rows = install_cli.policy_checks()
+        self.assertTrue(any(row.status == dependencies.WARN and "helper missing" in row.detail
+                            for row in rows))
+
     def test_presence_cli_routes_setup_and_policy_actions(self):
         with mock.patch.object(presence, "main", return_value=0) as setup, \
                 mock.patch.object(policy, "main", return_value=0) as policy_main:
@@ -174,13 +269,20 @@ class PolicyTests(unittest.TestCase):
         setup.assert_called_once_with(["setup"])
         policy_main.assert_called_once_with(["enforce", "private", "--dry-run"])
 
+    def test_presence_help_lists_setup(self):
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as output:
+            with self.assertRaises(SystemExit) as exit_status:
+                cli.main(["presence", "--help"])
+        self.assertEqual(exit_status.exception.code, 0)
+        self.assertIn("setup", output.getvalue())
+
     def test_helper_tool_checks_pinned_path(self):
         self.write("enforced = []\n")
         tool = next(item for item in dependencies.TOOLS if item.name == "fleetwatch-presence")
         context = SimpleNamespace(manager=SimpleNamespace(platform="darwin"))
-        rules = policy.Policy(True, helper=str(self.file))
+        rules = policy.Policy(True, frozenset({"sealed"}), helper=str(self.file))
         with mock.patch.object(policy, "load", return_value=rules):
-            self.assertEqual(tool.check(context)[0].detail, str(self.file))
+            self.assertEqual(tool.check(context)[0].detail, "~/policy.toml")
 
 
 if __name__ == "__main__":

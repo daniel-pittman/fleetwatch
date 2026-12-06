@@ -1,7 +1,4 @@
-"""Root-owned boundary policy and its privileged-copy CLI.
-
-The caller never becomes root. Only a proposed file is passed to sudo install.
-"""
+"""Root-owned boundary policy and its privileged stdin writer."""
 import argparse
 import base64
 import difflib
@@ -10,7 +7,6 @@ import os
 import stat
 import subprocess
 import sys
-import tempfile
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -25,14 +21,16 @@ class Policy:
     helper: str | None = None
     key_blob: str | None = None
     problems: list[str] = field(default_factory=list)
+    enforced_indexes: dict = field(default_factory=dict)
+
+
+def _system_path() -> Path:
+    return Path("/Library/Application Support/fleetwatch/policy.toml" if sys.platform == "darwin"
+                else "/etc/fleetwatch/policy.toml")
 
 
 def default_path() -> Path:
-    override = os.environ.get("FLEETWATCH_POLICY_FILE")
-    if override:
-        return Path(override).absolute()
-    return Path("/Library/Application Support/fleetwatch/policy.toml" if sys.platform == "darwin"
-                else "/etc/fleetwatch/policy.toml")
+    return _system_path()
 
 
 def _owned_by_root(st) -> bool:
@@ -92,8 +90,7 @@ def _symlink_enforced(file: Path) -> frozenset[str]:
         return frozenset()
 
 
-def load(path=None) -> Policy:
-    file = Path(path).absolute() if path is not None else default_path()
+def _load_file(file: Path) -> Policy:
     try:
         st = file.lstat()
     except FileNotFoundError:
@@ -124,8 +121,10 @@ def load(path=None) -> Policy:
     except (UnicodeError, tomllib.TOMLDecodeError) as exc:
         return Policy(problems=problems + ["invalid TOML: %s" % exc])
     enforced = frozenset(_strings(doc.get("enforced")))
+    raw_pins = doc.get("enforced_indexes")
+    pins = {group: _strings(names) for group, names in raw_pins.items()} if isinstance(raw_pins, dict) else {}
     if problems:
-        return Policy(enforced=enforced, problems=problems)
+        return Policy(enforced=enforced, enforced_indexes=pins, problems=problems)
     grants = {}
     raw_grants = doc.get("grants")
     for group, value in (raw_grants if isinstance(raw_grants, dict) else {}).items():
@@ -134,9 +133,31 @@ def load(path=None) -> Policy:
             grants[group] = {"readers": _strings(value.get("readers")),
                              "extra_readers": {k: _strings(v) for k, v in extra.items()}
                              if isinstance(extra, dict) else {}}
-    return Policy(True, enforced, grants, _key(doc.get("public_key")),
-                  doc.get("helper") if isinstance(doc.get("helper"), str) else None,
-                  doc.get("key_blob") if isinstance(doc.get("key_blob"), str) else None, [])
+    return Policy(trusted=True, enforced=enforced, enforced_indexes=pins, grants=grants,
+                  public_key=_key(doc.get("public_key")),
+                  helper=doc.get("helper") if isinstance(doc.get("helper"), str) else None,
+                  key_blob=doc.get("key_blob") if isinstance(doc.get("key_blob"), str) else None)
+
+
+def load() -> Policy:
+    """The system file is authoritative; an override can only add restrictions."""
+    system = _load_file(_system_path())
+    override = os.environ.get("FLEETWATCH_POLICY_FILE")
+    if not override or Path(override).absolute() == _system_path():
+        return system
+    extra = _load_file(Path(override).absolute())
+    pins = {group: list(names) for group, names in system.enforced_indexes.items()}
+    for group, names in extra.enforced_indexes.items():
+        pins[group] = sorted(set(pins.get(group, ())) | set(names))
+    return Policy(trusted=system.trusted, enforced=system.enforced | extra.enforced,
+                  enforced_indexes=pins, grants=system.grants, public_key=system.public_key,
+                  helper=system.helper, key_blob=system.key_blob, problems=system.problems)
+
+
+def is_enforced(index_name: str, registry_group: str | None) -> bool:
+    rules = load()
+    return bool(registry_group in rules.enforced or
+                any(index_name in names for names in rules.enforced_indexes.values()))
 
 
 def load_trusted() -> Policy | None:
@@ -154,6 +175,10 @@ def _serialize(doc):
     for name in ("public_key", "helper", "key_blob"):
         if doc.get(name):
             lines.append("%s = %s" % (name, _toml_string(doc[name])))
+    if doc["enforced_indexes"]:
+        lines += ["", "[enforced_indexes]"]
+        for group, names in sorted(doc["enforced_indexes"].items()):
+            lines.append("%s = [%s]" % (_toml_string(group), ", ".join(map(_toml_string, sorted(names)))))
     for group, grant in sorted(doc["grants"].items()):
         lines += ["", "[grants.%s]" % _toml_string(group),
                   "readers = [%s]" % ", ".join(map(_toml_string, grant["readers"]))]
@@ -164,14 +189,68 @@ def _serialize(doc):
     return ("\n".join(lines) + "\n").encode()
 
 
-def _sudo_install(source: Path, destination: Path):
-    subprocess.run(["sudo", "/bin/mkdir", "-p", str(destination.parent)], check=True)
-    subprocess.run(["sudo", "/usr/bin/install", "-o", "root", "-g", "wheel", "-m", "0644",
-                    str(source), str(destination)], check=True)
+_INSTALL_SCRIPT = '''set -eu
+dest=$1
+mode=$2
+dir=${dest%/*}
+mkdir -p "$dir"
+chown 0:0 "$dir"
+chmod 0755 "$dir"
+if [ "$mode" = remove ]; then
+    rm -f "$dest"
+    exit 0
+fi
+tmp=$(mktemp "$dir/.fleetwatch.XXXXXXXX")
+trap 'rm -f "$tmp"' EXIT
+cat > "$tmp"
+chown 0:0 "$tmp"
+chmod "$mode" "$tmp"
+mv -f "$tmp" "$dest"
+'''
+
+
+def _presence_dir() -> Path:
+    from .presence import DEFAULT_DIR
+    return DEFAULT_DIR
+
+
+def _allowed_destinations() -> dict[Path, str]:
+    directory = _presence_dir()
+    return {_system_path(): "0644", directory / "fleetwatch-presence": "0755",
+            directory / "presence.key": "0644"}
+
+
+def _sudo_install(content: bytes, destination: Path, mode: str):
+    destination = Path(destination).absolute()
+    if _allowed_destinations().get(destination) != mode and not (
+            mode == "remove" and destination in _allowed_destinations()):
+        raise ValueError("destination or mode is not allowed")
+    subprocess.run(["sudo", "/bin/sh", "-c", _INSTALL_SCRIPT, "fleetwatch-install",
+                    str(destination), mode], input=content, check=True)
+
+
+def install_bytes(content: bytes, destination: Path, mode: str, *, writer=None):
+    """Install approved bytes, checking and restoring the prior contents on mismatch."""
+    destination = Path(destination).absolute()
+    old = destination.read_bytes() if destination.exists() else None
+    write = writer or _sudo_install
+    write(content, destination, mode)
+    try:
+        installed = destination.read_bytes()
+    except OSError:
+        installed = None
+    if installed != content:
+        if old is None:
+            write(b"", destination, "remove")
+        else:
+            write(old, destination, mode)
+        raise OSError("install mismatch; previous bytes restored")
 
 
 def _document(current):
-    return {"enforced": set(current.enforced), "grants": {
+    return {"enforced": set(current.enforced),
+            "enforced_indexes": {group: list(names) for group, names in current.enforced_indexes.items()},
+            "grants": {
         group: {"readers": list(grant["readers"]),
                 "extra_readers": {index: list(sessions) for index, sessions in grant["extra_readers"].items()}}
         for group, grant in current.grants.items()},
@@ -182,30 +261,20 @@ def _document(current):
 def _write_proposal(doc, current, *, out=None, err=None, install=None, dry_run=False):
     out, err = out or sys.stdout, err or sys.stderr
     destination = default_path()
-    old = destination.read_bytes() if current.trusted else b""
+    old = destination.read_bytes() if destination.exists() else b""
     proposed = _serialize(doc)
     print("".join(difflib.unified_diff(old.decode().splitlines(keepends=True),
                                        proposed.decode().splitlines(keepends=True),
-                                       fromfile=str(destination), tofile=str(destination) + " (proposed)")),
+                                       fromfile=str(destination) + ("" if current.trusted else " (untrusted)"),
+                                       tofile=str(destination) + " (proposed)")),
           end="", file=out)
     if dry_run:
         return 0
-    temp = None
     try:
-        with tempfile.NamedTemporaryFile(prefix="fleetwatch-policy-", delete=False) as stream:
-            temp = Path(stream.name)
-            os.chmod(temp, 0o600)
-            stream.write(proposed)
-        (install or _sudo_install)(temp, destination)
-        if destination.read_bytes() != proposed:
-            print("policy install mismatch: installed bytes differ from proposal", file=err)
-            return 1
-    except (OSError, subprocess.CalledProcessError) as exc:
+        install_bytes(proposed, destination, "0644", writer=install)
+    except (OSError, subprocess.CalledProcessError, ValueError) as exc:
         print("policy install failed: %s" % exc, file=err)
         return 1
-    finally:
-        if temp is not None:
-            temp.unlink(missing_ok=True)
     return 0
 
 
@@ -230,8 +299,9 @@ def propose_and_install(changes, *, out=None, err=None, install=None):
 def main(argv=None, out=None, err=None, install=None):
     out, err = out or sys.stdout, err or sys.stderr
     parser = argparse.ArgumentParser(prog="fleetwatch presence")
-    parser.add_argument("action", choices=("enforce", "release", "grant", "revoke"))
-    parser.add_argument("group")
+    parser.add_argument("action", choices=("setup", "enforce", "release", "grant", "revoke"))
+    parser.add_argument("group", nargs="?")
+    parser.add_argument("--index", metavar="NAME")
     choice = parser.add_mutually_exclusive_group()
     choice.add_argument("--reader")
     choice.add_argument("--extra-reader")
@@ -244,12 +314,30 @@ def main(argv=None, out=None, err=None, install=None):
         parser.error("grant and revoke require --reader or --extra-reader")
     if args.action in ("enforce", "release") and (args.reader or args.extra_reader):
         parser.error("reader options apply only to grant and revoke")
+    if args.index and (args.action != "enforce" or args.group):
+        parser.error("--index requires enforce without a group")
+    if not args.index and not args.group:
+        parser.error("a group is required")
     current = load()
     doc = _document(current)
-    if args.action == "enforce":
+    if args.index:
+        from . import indexes
+        if args.index not in indexes.load_registry().get("indexes", {}):
+            parser.error("index is not registered")
+        pins = doc["enforced_indexes"].setdefault("", [])
+        if args.index not in pins:
+            pins.append(args.index)
+    elif args.action == "enforce":
+        from . import indexes
+        names = [name for name, entry in indexes.load_registry().get("indexes", {}).items()
+                 if entry.get("group") == args.group]
         doc["enforced"].add(args.group)
+        pinned = sorted(set(doc["enforced_indexes"].get(args.group, ())) | set(names))
+        if pinned:
+            doc["enforced_indexes"][args.group] = pinned
     elif args.action == "release":
         doc["enforced"].discard(args.group)
+        doc["enforced_indexes"].pop(args.group, None)
     else:
         grant = doc["grants"].setdefault(args.group, {"readers": [], "extra_readers": {}})
         if args.reader:

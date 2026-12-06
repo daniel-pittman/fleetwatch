@@ -138,6 +138,8 @@ class Tool:
         if self.name == "fleetwatch-presence":
             from . import policy
             rules = policy.load()
+            if not rules.enforced and not any(rules.enforced_indexes.values()):
+                return []
             found = rules.helper if rules.trusted and rules.helper and Path(rules.helper).is_file() else None
         else:
             found = shutil.which(self.name)
@@ -429,8 +431,14 @@ TOOLS = (
          "presence setup cannot build its helper", platforms=("darwin",)),
     Tool("sudo", "copying the boundary policy and installing the macOS presence helper as root",
          "presence policy changes and helper setup cannot be installed"),
-    Tool("/usr/bin/install", "installing the root-owned policy and macOS presence helper",
-         "presence policy changes and helper setup cannot be installed"),
+    Tool("/bin/sh", "running the fixed root install script", "boundary files cannot be installed"),
+    Tool("mkdir", "creating the root-owned install directory", "boundary files cannot be installed"),
+    Tool("chown", "setting root ownership on boundary files", "boundary files cannot be installed"),
+    Tool("chmod", "setting boundary file permissions", "boundary files cannot be installed"),
+    Tool("mktemp", "creating a root-owned adjacent temporary file", "boundary files cannot be installed"),
+    Tool("cat", "copying stdin into the root-owned temporary file", "boundary files cannot be installed"),
+    Tool("mv", "atomically publishing boundary files", "boundary files cannot be installed"),
+    Tool("rm", "cleaning up a failed boundary file install", "boundary files cannot be installed"),
     Tool("fleetwatch-presence", "checking local presence and signing challenges",
          "boundary presence is unavailable", platforms=("darwin",)),
     Tool("claude", "resuming a session; the session tagger during an index refresh",

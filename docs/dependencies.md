@@ -35,7 +35,14 @@ All optional: a missing one is a warning, and doctor still exits 0.
 |---|---|---|---|
 | `swiftc` | building the macOS presence helper during presence setup | presence setup cannot build its helper | macOS |
 | `sudo` | copying the boundary policy and installing the macOS presence helper as root | presence policy changes and helper setup cannot be installed | all |
-| `/usr/bin/install` | installing the root-owned policy and macOS presence helper | presence policy changes and helper setup cannot be installed | all |
+| `/bin/sh` | running the fixed root install script | boundary files cannot be installed | all |
+| `mkdir` | creating the root-owned install directory | boundary files cannot be installed | all |
+| `chown` | setting root ownership on boundary files | boundary files cannot be installed | all |
+| `chmod` | setting boundary file permissions | boundary files cannot be installed | all |
+| `mktemp` | creating a root-owned adjacent temporary file | boundary files cannot be installed | all |
+| `cat` | copying stdin into the root-owned temporary file | boundary files cannot be installed | all |
+| `mv` | atomically publishing boundary files | boundary files cannot be installed | all |
+| `rm` | cleaning up a failed boundary file install | boundary files cannot be installed | all |
 | `fleetwatch-presence` | checking local presence and signing challenges | boundary presence is unavailable | macOS |
 | `claude` | resuming a session; the session tagger during an index refresh | Resume cannot reopen a session, and a refresh needs --no-tag | all |
 | `gh` | watches (read-only GitHub calls with your login) | watches report a lookup error | all |

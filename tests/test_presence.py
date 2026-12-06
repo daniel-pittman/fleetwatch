@@ -141,20 +141,37 @@ class PresenceTests(unittest.TestCase):
 
         def run(argv, **kwargs):
             calls.append(argv)
+            if argv[0] == "swiftc":
+                Path(argv[-1]).write_bytes(b"helper")
+            elif argv[1] == "keygen":
+                Path(argv[-1]).write_bytes(b"blob")
             return SimpleNamespace(stdout=PUBLIC.hex() + "\n")
 
         with mock.patch.object(policy, "propose_and_install", writer), \
+                mock.patch.object(policy, "_presence_dir", return_value=Path(os.environ["HOME"]) / "installed"), \
+                mock.patch.object(policy, "install_bytes") as installer, \
                 mock.patch.object(presence.os, "geteuid", return_value=501), \
                 mock.patch.object(presence.subprocess, "run", side_effect=run), \
                 mock.patch("sys.stdout", new_callable=io.StringIO) as output:
+            def tamper_after_first_install(content, destination, mode):
+                if mode == "0755":
+                    Path(calls[1][-1]).write_bytes(b"tampered")
+
+            installer.side_effect = tamper_after_first_install
             presence.setup(Path(os.environ["HOME"]) / "installed")
         self.assertEqual(calls[0][0:2], ["swiftc", "-O"])
         self.assertEqual(calls[1][1], "keygen")
-        self.assertEqual([call[call.index("-m") + 1] for call in calls[2:]],
-                         ["0755", "0755", "0644"])
+        self.assertEqual([call.args[2] for call in installer.call_args_list], ["0755", "0644"])
+        self.assertEqual(installer.call_args_list[1].args[0], b"blob")
         changes = writer.call_args.args[0]["presence"]
         self.assertEqual(changes["public_key"], base64.b64encode(PUBLIC).decode())
         self.assertIn("fingerprint", output.getvalue())
+
+    def test_setup_install_mismatch_exits_one(self):
+        with mock.patch.object(presence, "setup", side_effect=OSError("install mismatch; previous bytes restored")), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as error:
+            self.assertEqual(presence.main(["setup"]), 1)
+        self.assertIn("restored", error.getvalue())
 
     def test_setup_pin_load_and_verify_signature(self):
         destination = Path(os.environ["HOME"]) / "policy.toml"
@@ -169,20 +186,16 @@ class PresenceTests(unittest.TestCase):
             if argv[1] == "keygen":
                 Path(argv[-1]).write_bytes(b"test-only")
                 return SimpleNamespace(stdout=PUBLIC.hex() + "\n")
-            if argv[:2] == ["sudo", "/usr/bin/install"]:
-                target = Path(argv[-1])
-                if "-d" in argv:
-                    target.mkdir()
-                else:
-                    shutil.copyfile(argv[-2], target)
-                    target.chmod(int(argv[argv.index("-m") + 1], 8))
-                return SimpleNamespace()
             self.fail("unexpected setup command")
 
-        def install_policy(source, target):
-            target.write_bytes(source.read_bytes())
+        def install_policy(content, target, mode):
+            target.parent.mkdir(exist_ok=True)
+            target.write_bytes(content)
+            target.chmod(int(mode, 8))
 
         with mock.patch.dict(os.environ, {"FLEETWATCH_POLICY_FILE": str(destination)}), \
+                mock.patch.object(policy, "_system_path", return_value=destination), \
+                mock.patch.object(policy, "_presence_dir", return_value=installed), \
                 mock.patch.object(presence.os, "geteuid", return_value=501), \
                 mock.patch.object(policy, "_sudo_install", side_effect=install_policy), \
                 mock.patch.object(policy, "_owned_by_root", return_value=True), \
