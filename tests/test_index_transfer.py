@@ -204,6 +204,14 @@ class IndexTransfer(unittest.TestCase):
         self.assertEqual(code, 3)
         self.assertIn("still live", err)
 
+    def test_orphan_liveness_uses_id_after_rename(self):
+        self.record(OLD, "Renamed Widget Session", 990001)
+        self.who = indexes.Caller("session", ("Widget Review", NEW))
+        with mock.patch.object(index_cli.data, "pid_alive", side_effect=lambda pid: pid == 990001):
+            code, _, err = self.run_transfer()
+        self.assertEqual(code, 3)
+        self.assertIn("still live", err)
+
     def test_orphan_refused_when_caller_not_target(self):
         self.who = indexes.Caller("session", ("Widget Archive", THIRD))
         self.assertIn("target session itself", self.run_transfer()[2])

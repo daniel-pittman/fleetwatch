@@ -587,7 +587,7 @@ A move writes the receiver's file first and then removes the item from the holde
 
 ### `fleetwatch handover`: fold one session into another
 
-`fleetwatch handover --to "Billing API"` run from the session that is finishing moves all of its to-dos and questions to the named session (the same code as `status todo move --all` and `status question move --all`), then transfers every index it owns (the same code and authorization as `index transfer`) and adds its own session ID to each index's transcripts, so its history stays searchable. `--index NAME` (repeatable) limits the transfer to named indexes, and `--no-index` skips indexes.
+`fleetwatch handover --to "Billing API"` run from the session that is finishing moves all of its to-dos and questions to the named session (the same code as `status todo move --all` and `status question move --all`), then attempts to transfer each index it owns under the same authorization as `index transfer`. An index transfer is refused if its group is protected or the move would expand read access. For an allowed move, handover adds the old owner's session ID to the index's transcripts so its history stays searchable. `--index NAME` (repeatable) limits the transfer to named indexes, and `--no-index` skips indexes.
 
 `fleetwatch handover --from "Widget Docs"` run from the receiving session, after Widget Docs has ended, pulls its to-dos and questions and claims each index it owned through the orphan rule of `index transfer`. A session that is still running is refused.
 
