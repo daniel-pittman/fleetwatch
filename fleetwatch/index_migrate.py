@@ -126,6 +126,18 @@ def engine_refs(folder, old_root):
 
 
 def migrate(name, old_root, force=False, out=None):
+    if force:
+        # Transfer and forced migration both replace registry.d entries. Hold the same lock
+        # through the migration so neither can authorize a file the other replaces.
+        from .index_cli import _lock
+        entry_dir = Path(indexes.refresh().REGISTRY_DIR)
+        entry_dir.mkdir(parents=True, exist_ok=True)
+        with _lock(entry_dir):
+            return _migrate(name, old_root, force, out)
+    return _migrate(name, old_root, force, out)
+
+
+def _migrate(name, old_root, force=False, out=None):
     out = out or sys.stdout
     r = indexes.refresh()
     settings = r.SETTINGS
