@@ -270,6 +270,7 @@ class CallerGuardTests(unittest.TestCase):
                     mock.patch.object(indexes, "refresh") as indexer:
                 indexer.return_value.SETTINGS.protected_groups = PROTECTED
                 indexer.return_value.index_name_problem.return_value = None
+                indexer.return_value.PRIVATE_UMASK = refresh.PRIVATE_UMASK
                 with self.assertRaises(index_cli.Refused):
                     index_cli.cmd_refresh(REG, ["private"])
                 with self.assertRaises(index_cli.Refused):
@@ -348,6 +349,7 @@ class CallerGuardTests(unittest.TestCase):
                 mock.patch("fleetwatch.search.cli.cmd_build") as build:
             indexer.return_value.index_name_problem.return_value = None
             indexer.return_value.SETTINGS.protected_groups = PROTECTED
+            indexer.return_value.PRIVATE_UMASK = refresh.PRIVATE_UMASK
             self.assertEqual(index_cli.cmd_build(REG, ["private"]), 0)
             self.assertTrue(locate.called)
             self.assertTrue(build.called)

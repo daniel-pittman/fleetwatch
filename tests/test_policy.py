@@ -50,10 +50,13 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(found.grants["sealed"]["readers"], ["system"])
         self.assertEqual(found.public_key, b"system")
 
-    def test_identity_sessions_dir_ignores_environment(self):
-        with mock.patch.dict(os.environ, {"HOME": str(self.root),
+    def test_identity_sessions_dir_ignores_environment_and_honors_seam(self):
+        original = data.identity_sessions_dir()
+        with mock.patch.dict(os.environ, {"HOME": str(self.root / "other"),
                                               "FLEETWATCH_SESSIONS_DIR": str(self.root / "fake")}):
-            self.assertEqual(data.identity_sessions_dir(), str(self.root / ".claude/sessions"))
+            self.assertEqual(data.identity_sessions_dir(), original)
+            with mock.patch.object(data, "_identity_sessions_dir_override", str(self.root / "real")):
+                self.assertEqual(data.identity_sessions_dir(), str(self.root / "real"))
 
     def test_installer_refuses_unlisted_path_and_restores_old_bytes(self):
         with self.assertRaisesRegex(ValueError, "not allowed"):

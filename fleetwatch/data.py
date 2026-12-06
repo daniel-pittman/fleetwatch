@@ -4,6 +4,7 @@ import glob
 import hashlib
 import json
 import os
+import pwd
 import re
 import shlex
 import subprocess
@@ -26,10 +27,10 @@ _identity_sessions_dir_override = None
 
 
 def identity_sessions_dir():
-    """Session records used for caller identity, independent of data overrides."""
+    """Account-home session records used for enforced silent-owner checks."""
     if _identity_sessions_dir_override is not None:
         return _identity_sessions_dir_override
-    return os.path.join(os.path.expanduser("~"), ".claude", "sessions")
+    return os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".claude", "sessions")
 
 
 def default_paths():

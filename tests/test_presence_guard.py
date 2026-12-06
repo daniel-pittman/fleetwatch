@@ -1,5 +1,6 @@
 """Boundary guards use a software signer under a temporary HOME."""
 import io
+import json
 import os
 from pathlib import Path
 import sys
@@ -7,8 +8,9 @@ import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest import mock
+from dataclasses import replace
 
-from fleetwatch import handover, index_cli, indexes, policy, presence
+from fleetwatch import data, handover, index_cli, indexes, policy, presence
 from fleetwatch.memory import refresh
 from tests.test_p256 import PUBLIC
 from tests.test_presence import STANDIN
@@ -21,6 +23,11 @@ REG = {"indexes": {"private": {"group": "sealed", "owner_session_id": "owner-id"
                    "peer-index": {"group": "peer", "owner_session_id": "peer-id"},
                    "public": {"group": "open", "owner_session_id": "owner-id"}},
        "groups": {"sealed": {"readers": ["peer"]}, "open": {"readers": ["peer"]}}}
+
+
+class Tree(dict):
+    def process_name(self, pid):
+        return "/opt/bin/claude" if pid == 500 else "/bin/python"
 
 
 def standin(test, root, rules):
@@ -55,16 +62,79 @@ class PresenceGuardTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.real_sessions = self.root / "real-sessions"
+        self.real_sessions.mkdir()
+        self.enterContext(mock.patch.object(data, "_identity_sessions_dir_override",
+                                          str(self.real_sessions)))
         self.rules = policy.Policy(True, frozenset({"sealed"}),
                                    {"sealed": {"readers": ["peer"], "extra_readers": {}}})
-        self.calls = standin(self, Path(folder.name), self.rules)
+        self.calls = standin(self, self.root, self.rules)
+
+    def record(self, session_id="owner-id", pid=500, proc_start="Tue Nov 14 22:13:20 2023"):
+        return {"name": "Alex", "sessionId": session_id, "pid": pid, "procStart": proc_start}
+
+    def classified_owner(self, folder):
+        return indexes.classify_caller({"sessions": str(folder)}, Tree({600: 500, 500: 1}),
+                                       600, {"CLAUDE_PID": "500",
+                                             "CLAUDE_CODE_SESSION_ID": "owner-id"},
+                                       mock.Mock(isatty=lambda: True))
 
     def test_bound_owner_silent_and_unbound_owner_needs_presence(self):
-        self.assertIsNone(indexes.read_refusal(REG, OWNER, "private"))
-        unbound = indexes.Caller("session", OWNER.session, bound=False)
-        self.assertEqual(indexes.read_refusal(REG, unbound, "private"), indexes.NEEDS_PRESENCE)
-        self.assertIsNone(indexes.read_refusal(REG, unbound, "private", prompt=True))
+        (self.real_sessions / "500.json").write_text(json.dumps(self.record()))
+        tree = Tree({600: 500, 500: 1})
+        with mock.patch.dict(os.environ, {"CLAUDE_PID": "500",
+                                              "CLAUDE_CODE_SESSION_ID": "owner-id"}), \
+                mock.patch.object(indexes.procbind.sys, "platform", "darwin"), \
+                mock.patch.object(indexes.procbind, "start_time", return_value=1_700_000_000.25), \
+                mock.patch.object(data, "Ancestry", return_value=tree):
+            owner = self.classified_owner(self.real_sessions)
+            self.assertTrue(owner.bound)
+            self.assertIsNone(indexes.read_refusal(REG, owner, "private"))
+            unbound = replace(owner, bound=False)
+            self.assertEqual(indexes.read_refusal(REG, unbound, "private"), indexes.NEEDS_PRESENCE)
+            self.assertIsNone(indexes.read_refusal(REG, unbound, "private", prompt=True))
         self.assertEqual(len(self.calls), 1)
+
+    def test_forged_configured_record_cannot_read_enforced_owner_index_silently(self):
+        forged = self.root / "forged-sessions"
+        forged.mkdir()
+        (forged / "500.json").write_text(json.dumps(self.record()))
+        tree = Tree({600: 500, 500: 1})
+        with mock.patch.dict(os.environ, {"FLEETWATCH_SESSIONS_DIR": str(forged),
+                                              "CLAUDE_PID": "500",
+                                              "CLAUDE_CODE_SESSION_ID": "owner-id"}), \
+                mock.patch.object(indexes.procbind.sys, "platform", "darwin"), \
+                mock.patch.object(indexes.procbind, "start_time", return_value=1_700_000_000.25), \
+                mock.patch.object(data, "Ancestry", return_value=tree), \
+                mock.patch.object(presence, "available", return_value=(True, "")):
+            caller = indexes.classify_caller(ppids=tree, start_pid=600,
+                                             environ={"CLAUDE_PID": "500",
+                                                      "CLAUDE_CODE_SESSION_ID": "owner-id"},
+                                             stdin=mock.Mock(isatty=lambda: True))
+            self.assertEqual(caller.session, OWNER.session)
+            self.assertTrue(caller.bound)
+            self.assertEqual(indexes.read_refusal(REG, caller, "private"), indexes.NEEDS_PRESENCE)
+            with mock.patch.dict(os.environ, {"FW_FAKE_EXIT": "22"}):
+                refusal = indexes.read_refusal(REG, caller, "private", prompt=True)
+            self.assertIn("user canceled", refusal)
+        self.assertEqual(len(self.calls), 1)
+
+    def test_real_record_must_match_pid_session_and_binding(self):
+        tree = Tree({600: 500, 500: 1})
+        (self.real_sessions / "500.json").write_text(json.dumps(self.record()))
+        with mock.patch.dict(os.environ, {"CLAUDE_PID": "500",
+                                              "CLAUDE_CODE_SESSION_ID": "owner-id"}), \
+                mock.patch.object(indexes.procbind.sys, "platform", "darwin"), \
+                mock.patch.object(indexes.procbind, "start_time", return_value=1_700_000_000.25), \
+                mock.patch.object(data, "Ancestry", return_value=tree):
+            caller = self.classified_owner(self.real_sessions)
+            for record in (self.record(pid=501), self.record(session_id="other-id"),
+                           self.record(proc_start="Tue Nov 14 22:13:30 2023")):
+                with self.subTest(record=record):
+                    (self.real_sessions / "500.json").write_text(json.dumps(record))
+                    self.assertEqual(indexes.read_refusal(REG, caller, "private"),
+                                     indexes.NEEDS_PRESENCE)
 
     def test_peer_and_terminal_prompt_once_for_actual_read(self):
         self.assertEqual(indexes.read_refusal(REG, PEER, "private"), indexes.NEEDS_PRESENCE)

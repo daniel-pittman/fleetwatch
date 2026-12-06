@@ -54,8 +54,10 @@ streamed over stdin to a fixed root command, installed through an adjacent root-
 file, and compared after installation. A mismatch restores the previous bytes.
 
 An enforced index's owner session reads without a prompt only when the entry records its
-session ID and the process binding succeeds. Changes, including a transfer by that session,
-require one presence prompt naming the action. A terminal owner can pass the same check.
+session ID, its account-home record matches, and the process binding succeeds. A process running
+as the same user can still edit that account-home session record. Changes, including a transfer
+by that session, require one presence prompt naming the action. A terminal owner can pass the
+same check.
 Listings and dry runs do not prompt; handover prompts once for the enforced indexes it moves.
 
 This boundary guards fleetwatch's own commands. A process running as the same user can still

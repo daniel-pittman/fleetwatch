@@ -93,13 +93,15 @@ class Caller:
     sign: str | None = None
     bound: bool = False
     binding_reason: str | None = None
+    session_pid: int | None = None
+    caller_pid: int | None = None
 
 
 NEEDS_PRESENCE = "needs presence"
 
 
 def identity_sessions_dir():
-    """The real session records folder for identity decisions; environment overrides never reach it."""
+    """The account-home session records folder for enforced silent-owner checks."""
     return data.identity_sessions_dir()
 
 
@@ -129,7 +131,7 @@ def _usable_record(path):
 
 def classify_caller(paths=None, ppids=None, start_pid=None, environ=None, stdin=None):
     """Identify a Claude session, its delegated agent, an owner, or an untrusted caller."""
-    paths = paths if paths is not None else dict(data.default_paths(), sessions=identity_sessions_dir())
+    paths = paths if paths is not None else data.default_paths()
     ppids = ppids if ppids is not None else data.Ancestry(paths.get("ps"))
     pid = os.getpid() if start_pid is None else start_pid
     environ = os.environ if environ is None else environ
@@ -182,8 +184,8 @@ def classify_caller(paths=None, ppids=None, start_pid=None, environ=None, stdin=
         pid = ppids.get(pid)
     if session is not None:
         if agent_seen or (session_pid != first_pid and sign):
-            return Caller("delegated", session, sign, *binding)
-        return Caller("session", session, None, *binding)
+            return Caller("delegated", session, sign, *binding, session_pid, first_pid)
+        return Caller("session", session, None, *binding, session_pid, first_pid)
     if claude_without_record:
         # A Claude process whose session record cannot be read must never fall through to the
         # owner: an agent can obtain a tty and pass owner-only checks.
@@ -287,9 +289,20 @@ def enforced_refusal(reg, caller, target, action="read", rules=None, prompt=Fals
         return "refused: %s caller may not %s a boundary-enforced index" % (caller.kind, action)
     owner_id = entry.get("owner_session_id")
     is_owner_session = (action == "read" and caller.kind == "session" and caller.bound and
-                        caller.session and owner_id and str(owner_id) == str(caller.session[1]))
+                        caller.session and owner_id and str(owner_id) == str(caller.session[1]) and
+                        caller.session_pid is not None and caller.caller_pid is not None)
     if is_owner_session:
-        return None
+        path = os.path.join(identity_sessions_dir(), "%d.json" % caller.session_pid)
+        try:
+            record = data.load_json(path)
+        except (OSError, ValueError):
+            record = None
+        # A same-user process can still edit the real record; this check only rejects redirected records.
+        if (isinstance(record, dict) and record.get("pid") == caller.session_pid and
+                record.get("sessionId") == caller.session[1] and
+                record.get("sessionId") == owner_id and
+                procbind.bound(record, caller.caller_pid)[0]):
+            return None
     if not rules.trusted:
         return "refused: boundary presence unavailable: policy file is untrusted"
     available, reason = presence.available()
