@@ -132,8 +132,10 @@ def _check_moved_from(value):
     if not isinstance(value, dict) or set(value) != set(keys) \
             or not all(isinstance(value[k], str) and value[k] for k in keys):
         raise StatusError("moved_from must be an object of three non-empty strings: session, sessionId and at")
-    return {"session": _text(value["session"], "moved_from session"), "sessionId": value["sessionId"],
-            "at": _when(value["at"], "moved_from at")}
+    session, sid = _text(value["session"], "moved_from session"), _text(value["sessionId"], "moved_from sessionId")
+    if not session or not sid:
+        raise StatusError("moved_from session and sessionId must hold more than spaces and control characters")
+    return {"session": session, "sessionId": sid, "at": _when(value["at"], "moved_from at")}
 
 
 def _check_upcoming_shape(x):
@@ -565,9 +567,41 @@ def _check_reminders(submitted, prior):
     return warnings
 
 
+def _guard_moved_questions(old, doc, drops):
+    """A stored question another session moved here (it carries `moved_from`) is protected from
+    omission like a stored to-do: a full write that leaves it out is refused unless --drop names it
+    by ID or text. Returns the selectors that named no such question, for the upcoming checks."""
+    before = old.get("questions", [])
+    before = [x for x in before if isinstance(x, dict) and x.get("moved_from")] if isinstance(before, list) else []
+    if not before:
+        return drops
+    after = doc.get("questions", [])
+    kept = {x.get("id") for x in after if isinstance(x, dict)} if isinstance(after, list) else set()
+    named, rest = set(), []
+    for selector in drops:
+        matches = [i for i, x in enumerate(before) if selector == x.get("id")
+                   or selector.casefold() == data.clean(x.get("q", "")).strip().casefold()]
+        if len(matches) > 1:
+            listing = "; ".join("%s %s" % (before[i].get("id", "(no id)"), shown(before[i].get("q", ""), None))
+                                for i in matches)
+            raise StatusError("--drop %r matches %d items; candidates: %s" % (selector, len(matches), listing), 2)
+        if matches:
+            named.add(matches[0])
+        else:
+            rest.append(selector)
+    for index, item in enumerate(before):
+        if item.get("id") in kept or index in named:
+            continue
+        ident = item.get("id") or shown(item.get("q", ""), None)
+        raise StatusError("refusing to drop protected item %r; use --drop %r or fleetwatch status question answer %s"
+                          % (shown(item.get("q", ""), None), ident, ident), 2)
+    return rest
+
+
 def guard_changes(old, doc, drops, changes, submitted_count, submitted_reminders):
     """Check submitted due dates and protect stored items and reminders from silent loss or weakening."""
     old = old if isinstance(old, dict) else {}
+    drops = _guard_moved_questions(old, doc, drops)
     before = old.get("upcoming", [])
     before = before if isinstance(before, list) else []
     after = doc.get("upcoming", [])
@@ -648,6 +682,7 @@ def carry_ids(old, doc):
                 used.add(ident)
 
     prior = old.get("questions", [])
+    prior = prior if isinstance(prior, list) else []
     for index, entry in enumerate(questions):
         text = entry.get("q") if isinstance(entry, dict) else entry
         if isinstance(entry, dict) and entry.get("id"):
@@ -657,6 +692,11 @@ def carry_ids(old, doc):
             ident = same[0]["id"]
             questions[index] = {**(entry if isinstance(entry, dict) else {"q": text}), "id": ident}
             used.add(ident)
+    # A moved question keeps its stamp when resent without it, so it stays protected (guard_changes).
+    stamps = {x["id"]: x["moved_from"] for x in prior if isinstance(x, dict) and x.get("id") and x.get("moved_from")}
+    for entry in questions:
+        if isinstance(entry, dict) and entry.get("id") in stamps and "moved_from" not in entry:
+            entry["moved_from"] = stamps[entry["id"]]
 
 
 def _holds(entries, entry):
@@ -710,10 +750,8 @@ def _document_json(doc):
     return json.dumps(doc, indent=1, ensure_ascii=False)
 
 
-def write_document(folder, doc):
-    """Write doc atomically as <slug>.json, then remove other files holding the same sessionId."""
-    target = os.path.join(folder, slug(doc["session"]) + ".json")
-    atomic_write(target, _document_json(doc) + "\n")
+def _remove_copies(folder, target, sid):
+    """Remove the files other than target that hold sessionId `sid`: older copies of one session."""
     removed = []
     for path in sorted(glob.glob(os.path.join(folder, "*.json"))):
         if os.path.abspath(path) == os.path.abspath(target):
@@ -722,10 +760,43 @@ def write_document(folder, doc):
             other = data.load_json(path)
         except Exception:
             continue
-        if isinstance(other, dict) and other.get("sessionId") == doc["sessionId"]:
+        if isinstance(other, dict) and other.get("sessionId") == sid:
             os.unlink(path)
             removed.append(path)
-    return target, removed
+    return removed
+
+
+def write_document(folder, doc):
+    """Write doc atomically as <slug>.json, then remove other files holding the same sessionId."""
+    target = os.path.join(folder, slug(doc["session"]) + ".json")
+    atomic_write(target, _document_json(doc) + "\n")
+    return target, _remove_copies(folder, target, doc["sessionId"])
+
+
+def write_document_at(path, doc, expect_sid):
+    """Write another session's document back to the file it was read from. Call it holding the
+    status lock. The file must still hold sessionId `expect_sid`; with expect_sid None it must not
+    exist yet (a session's first status file). A file that belongs to any other session is never
+    replaced or removed: a name shared by two sessions, or an empty one, must not pick the path."""
+    sid = doc.get("sessionId")
+    if not isinstance(doc.get("session"), str) or not data.clean(doc["session"]).strip():
+        raise StatusError("a status document without a session name cannot be written", 2)
+    if not isinstance(sid, str) or not sid or sid != (expect_sid or sid):
+        raise StatusError("a status document must keep the sessionId of the file it was read from", 2)
+    label = shown(os.path.basename(path), 200)
+    try:
+        found = data.load_json(path)
+    except FileNotFoundError:
+        found = None
+    except ValueError:
+        raise StatusError("status file %s is malformed; nothing written to it" % label, 2) from None
+    if expect_sid is None and found is not None:
+        raise StatusError("status file %s already exists; nothing written to it" % label, 2)
+    if expect_sid is not None and (not isinstance(found, dict) or found.get("sessionId") != expect_sid):
+        raise StatusError("status file %s no longer belongs to session %s; nothing written to it"
+                          % (label, shown(expect_sid)), 2)
+    atomic_write(path, _document_json(doc) + "\n")
+    return path, _remove_copies(os.path.dirname(path), path, sid)
 
 
 def build_parser():
@@ -734,14 +805,15 @@ def build_parser():
         description="Write this session's status file from JSON on stdin (persona, cadence_min, "
                     "working_on, questions, upcoming, remind, watches, scope). "
                     "A takeover carries the old file forward. A write that omits upcoming is refused "
-                    "while a protected item is stored unless you explicitly drop it. Stored reminders are protected too. "
+                    "while a protected item is stored unless you explicitly drop it. Stored reminders and questions "
+                    "moved from another session are protected too. "
                     "For single changes use fleetwatch status.")
     p.add_argument("--print-path", action="store_true", help="print the file it would write and exit")
     p.add_argument("--dry-run", action="store_true", help="print the JSON it would write and exit")
     p.add_argument("--force", action="store_true",
                    help="write even when this session looks like a helper (worktree lane or headless run)")
     p.add_argument("--drop", action="append", default=[], metavar="ID-OR-TEXT",
-                   help="allow removal of this protected upcoming item or reminder")
+                   help="allow removal of this protected upcoming item, reminder or moved question")
     p.add_argument("--change", action="append", default=[], metavar="ID-OR-TEXT",
                    help="allow changing the text, kind, or due date of this protected upcoming item")
     p.add_argument("--sessions-dir")
