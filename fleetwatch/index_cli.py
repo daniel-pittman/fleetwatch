@@ -1215,8 +1215,14 @@ def cmd_transfer(reg, args):
         if not r.SESSION_ID_RE.fullmatch(sid):
             raise Refused("refused: malformed transcript session id %r" % sid)
     from . import config
-    entry_file = _entry_file(a.name)
-    with _lock(entry_file.parent):
+    entry_dir = Path(r.REGISTRY_DIR)
+    with _lock(entry_dir):
+        for path in entry_dir.glob("*.yaml"):
+            try:
+                yaml.safe_load(path.read_text())
+            except (OSError, yaml.YAMLError) as e:
+                raise Refused("refused: cannot read registry entry %s (%s)" % (path.name, e)) from e
+        entry_file = _entry_file(a.name)
         # Re-read both authorization inputs while holding the registry writer's lock.
         reg = indexes.load_registry()
         if a.name not in reg["indexes"]:
