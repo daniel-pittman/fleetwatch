@@ -6,6 +6,7 @@
     build NAME                        rebuild the search engine's index only
     retag NAME [--all] | discover | triage NAME
     forget NAME SESSION_ID [--force]  remove one session from an index (records, tags, corpus)
+    transfer NAME --to-session SESSION_ID [--add-transcripts ID ...]
     add [--session NAME] --group G [--docs PATH ... --include GLOB ... --exclude GLOB ...]
     docs add NAME --docs PATH [--include GLOB ...] [--exclude GLOB ...] [--label L]
              [--allow-name FOLDER ...] [--deep-ok]
@@ -23,6 +24,8 @@ index (found from process ancestry, as `write-status` finds the session). Comman
 named index run the same trust guard as `search` first and exit 3 when it refuses.
 """
 import argparse
+import copy
+from datetime import date
 import json
 import os
 import re
@@ -1138,6 +1141,63 @@ def _session_id_by_name(paths, name):
         raise IndexesError("no running session named %r; run this from inside it, or pass "
                            "--session-id" % name)
     return sid
+
+
+def _session_records(sessions_dir):
+    """Known session IDs, their newest names, and whether a recorded process is live."""
+    folder = Path(sessions_dir)
+    try:
+        files = list(folder.iterdir())
+    except OSError as e:
+        raise Refused("refused: cannot read session records (%s)" % e) from e
+    records = {}
+    for path in files:
+        if path.suffix != ".json":
+            continue
+        try:
+            pid = int(path.stem)
+            record = data.load_json(str(path))
+            if not isinstance(record, dict) or not isinstance(record.get("sessionId"), str) \
+                    or not record["sessionId"] or not isinstance(record.get("name"), str) \
+                    or not record["name"].strip():
+                raise ValueError("missing sessionId or name")
+            mtime = path.stat().st_mtime_ns
+        except (OSError, ValueError) as e:
+            raise Refused("refused: cannot identify session record %s (%s)" % (path.name, e)) from e
+        sid = record["sessionId"]
+        prior = records.get(sid)
+        live = data.pid_alive(pid)
+        if prior is None or mtime >= prior[2]:
+            records[sid] = (data.clean(record["name"]).strip(), live or bool(prior and prior[1]), mtime)
+        elif live:
+            records[sid] = (prior[0], True, prior[2])
+    return records
+
+
+def _transfer_refusal(reg, name, target, caller, records):
+    """Return the failed transfer rule, or None for an authorized direct caller."""
+    entry = reg["indexes"][name]
+    if caller.kind in ("delegated", "untrusted"):
+        return "refused: a %s caller may not transfer an index" % caller.kind
+    if caller.kind == "owner":
+        return None
+    if caller.kind != "session" or not caller.session:
+        return "refused: caller is not an identified session or the owner at a terminal"
+    old_id = entry.get("owner_session_id")
+    if old_id and old_id == caller.session[1]:
+        return None
+    if not isinstance(old_id, str) or not old_id:
+        return "refused: the index has no owner_session_id to verify as ended"
+    if records.get(old_id, (None, False, None))[1]:
+        return "refused: the current owner session is still live"
+    if target != caller.session[1]:
+        return "refused: an orphan may be claimed only by the target session itself"
+    if indexes.is_protected(entry.get("group"), indexes.refresh().SETTINGS.protected_groups):
+        return "refused: an orphan in a protected group may move only by the owner at a terminal"
+    why = indexes.read_refusal(reg, indexes.Caller("session", (records[target][0], target)), name)
+    if why:
+        return "refused: the target session cannot read the index: %s" % why
+    return None
 
 
 def cmd_migrate(reg, args):
