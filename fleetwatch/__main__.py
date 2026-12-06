@@ -1,7 +1,7 @@
 import argparse
 import sys
 
-from . import data, migrate
+from . import __version__, data, migrate
 
 
 def build_parser():
@@ -19,6 +19,7 @@ def build_parser():
                "  prune               move finished sessions' status files to .pruned/\n"
                "  write-status        write this session's status file from JSON on stdin\n"
                "  status              change this session's to-dos, questions, or work\n"
+               "  handover            --to | --from SESSION: fold this session's work into another\n"
                "  launch record       record a Codex or Antigravity launch from a Claude Code hook\n"
                "  bulletin            add | pending | sent: the fleet lessons bulletin\n"
                "  jump [NAME]         raise a running session's iTerm2 tab; no name opens a finder\n"
@@ -49,6 +50,7 @@ def build_parser():
     p.add_argument("--status-dir")
     p.add_argument("--demo", action="store_true",
                    help="run on built-in synthetic data (fictional sessions in a temp folder)")
+    p.add_argument("--version", action="version", version="fleetwatch " + __version__)
     return p
 
 
@@ -66,9 +68,17 @@ def _indexes(verb, rest):
         return 2
 
 
+def _dry_run(argv):
+    """A dry run of `handover` or `status todo|question move|pull` promises to change nothing, so the
+    startup migration (which can rename folders) must not run for it either."""
+    if "--dry-run" not in argv:
+        return False
+    return argv[:1] == ["handover"] or (argv[:1] == ["status"] and any(a in ("move", "pull") for a in argv[1:]))
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
-    if "--demo" not in argv:
+    if "--demo" not in argv and not _dry_run(argv):
         migrate.migrate_defaults()
     try:
         sys.stdout.reconfigure(errors="replace")
@@ -86,6 +96,9 @@ def main(argv=None):
     if argv[:1] == ["status"]:
         from . import status
         return status.main(argv[1:])
+    if argv[:1] == ["handover"]:
+        from . import handover
+        return handover.main(argv[1:])
     if argv[:1] == ["bulletin"]:
         from . import bulletin
         return bulletin.main(argv[1:])

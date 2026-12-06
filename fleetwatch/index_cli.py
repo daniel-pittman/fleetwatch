@@ -6,6 +6,7 @@
     build NAME                        rebuild the search engine's index only
     retag NAME [--all] | discover | triage NAME
     forget NAME SESSION_ID [--force]  remove one session from an index (records, tags, corpus)
+    transfer NAME --to-session SESSION_ID [--add-transcripts ID ...]
     add [--session NAME] --group G [--docs PATH ... --include GLOB ... --exclude GLOB ...]
     docs add NAME --docs PATH [--include GLOB ...] [--exclude GLOB ...] [--label L]
              [--allow-name FOLDER ...] [--deep-ok]
@@ -23,6 +24,9 @@ index (found from process ancestry, as `write-status` finds the session). Comman
 named index run the same trust guard as `search` first and exit 3 when it refuses.
 """
 import argparse
+import contextlib
+import copy
+from datetime import date
 import json
 import os
 import re
@@ -33,7 +37,7 @@ from pathlib import Path
 
 import yaml
 
-from . import data, indexes
+from . import data, indexes, prune
 from .indexes import IndexesError, tilde
 
 USAGE = __doc__
@@ -1140,6 +1144,187 @@ def _session_id_by_name(paths, name):
     return sid
 
 
+def _session_records(sessions_dir):
+    """Known session IDs, their newest names, and whether a recorded process is live."""
+    folder = Path(sessions_dir)
+    try:
+        files = list(folder.iterdir())
+    except OSError as e:
+        raise Refused("refused: cannot read session records (%s)" % e) from e
+    records = {}
+    for path in files:
+        if not re.fullmatch(r"[0-9]+\.json", path.name):
+            continue
+        try:
+            record = data.load_json(str(path))
+            if not isinstance(record, dict) or not isinstance(record.get("sessionId"), str) \
+                    or not record["sessionId"] or not isinstance(record.get("name", ""), str):
+                raise ValueError("missing sessionId or invalid name")
+            mtime = path.stat().st_mtime_ns
+        except (OSError, ValueError) as e:
+            raise Refused("refused: cannot identify session record %s (%s)" % (path.name, e)) from e
+        sid = record["sessionId"]
+        prior = records.get(sid)
+        live = prune.live_now({"sessions": str(folder)}, time.time(), sid, "")
+        if prior is None or mtime >= prior[2]:
+            records[sid] = (data.clean(record.get("name", "")).strip(),
+                            live or bool(prior and prior[1]), mtime)
+        elif live:
+            records[sid] = (prior[0], True, prior[2])
+    return records
+
+
+def _transfer_refusal(reg, name, target, caller, records):
+    """Return the failed transfer rule, or None for an authorized direct caller."""
+    entry = reg["indexes"][name]
+    if caller.kind in ("delegated", "untrusted"):
+        return "refused: %s caller may not transfer an index" % ("an untrusted" if caller.kind == "untrusted" else "a delegated")
+    if caller.kind == "owner":
+        return None
+    if caller.kind != "session" or not caller.session:
+        return "refused: caller is not an identified session or the owner at a terminal"
+    if indexes.is_protected(entry.get("group"), indexes.refresh().SETTINGS.protected_groups):
+        return "refused: only the owner at a terminal may transfer an index in a protected group"
+    old_id = entry.get("owner_session_id")
+    if old_id and old_id == caller.session[1]:
+        return None
+    if not isinstance(old_id, str) or not old_id:
+        return "refused: the index has no owner_session_id to verify as ended"
+    if records.get(old_id, (None, False, None))[1]:
+        return "refused: the current owner session is still live"
+    if target != caller.session[1]:
+        return "refused: an orphan may be claimed only by the target session itself"
+    why = indexes.read_refusal(reg, indexes.Caller("session", (records[target][0], target)), name)
+    if why:
+        return "refused: the target session cannot read the index: %s" % why
+    return None
+
+
+def owned_indexes(session_id):
+    """Names of the registered indexes whose recorded owner session is `session_id`."""
+    reg = indexes.load_registry()
+    return sorted(n for n, e in reg["indexes"].items()
+                  if isinstance(e, dict) and e.get("owner_session_id") == session_id)
+
+
+def _transfer_access_refusal(before, after, ids, records):
+    """Refuse a session transfer that makes any involved session a new reader."""
+    for sid in dict.fromkeys(ids):
+        caller = indexes.Caller("session", (records.get(sid, ("",))[0], sid))
+        for index_name in sorted(indexes.all_entries(after)):
+            if (indexes.read_refusal(before, caller, index_name) is not None
+                    and indexes.read_refusal(after, caller, index_name) is None):
+                return "refused: session %s would gain read access to index %r" % (sid, index_name)
+    return None
+
+
+def transfer_index(name, to_session, add_transcripts=(), dry_run=False, sessions_dir=None):
+    """Hand index `name` to `to_session` under `_transfer_refusal`'s rules; returns the message to
+    print. Raises Refused when the transfer is not allowed or cannot be verified. With dry_run it
+    makes every check and writes nothing."""
+    r = indexes.refresh()
+    if r.index_name_problem(name) or name not in indexes.load_registry()["indexes"]:
+        raise Refused("refused: unknown index %r" % name)
+    if not r.SESSION_ID_RE.fullmatch(to_session):
+        raise Refused("refused: malformed target session id %r" % to_session)
+    for sid in add_transcripts:
+        if not r.SESSION_ID_RE.fullmatch(sid):
+            raise Refused("refused: malformed transcript session id %r" % sid)
+    from . import config
+    entry_dir = Path(r.REGISTRY_DIR)
+    with (contextlib.nullcontext() if dry_run else _lock(entry_dir)):
+        hits = []
+        for path in entry_dir.glob("*.yaml"):
+            try:
+                raw = path.read_bytes()
+                parsed = yaml.safe_load(raw.decode("utf-8")) or {}
+            except (OSError, UnicodeError, yaml.YAMLError) as e:
+                raise Refused("refused: cannot read registry entry %s (%s)" % (path.name, e)) from e
+            if isinstance(parsed, dict) and name in (parsed.get("indexes") or {}):
+                hits.append((path, raw))
+        if len(hits) != 1:
+            raise Refused("refused: index %r needs exactly one registry.d entry to transfer"
+                          % name)
+        entry_file, text = hits[0]
+        part = _lone_entry(text.decode("utf-8"), name, entry_file.name)
+        entry = part["indexes"][name]
+        # Re-read both authorization inputs while holding the registry writer's lock.
+        reg = indexes.load_registry()
+        if name not in reg["indexes"]:
+            raise Refused("refused: unknown index %r" % name)
+        reg["indexes"][name] = entry
+        records = _session_records(sessions_dir if sessions_dir is not None
+                                   else data.default_paths()["sessions"])
+        if to_session not in records:
+            raise Refused("refused: unknown target session %r" % to_session)
+        caller = indexes.classify_caller()
+        why = _transfer_refusal(reg, name, to_session, caller, records)
+        if why:
+            raise Refused(why)
+        old_name, old_id = entry.get("owner_session"), entry.get("owner_session_id")
+        if old_id == to_session:
+            return "index %s: nothing to change" % name
+        transcripts = entry.get("transcripts")
+        if not isinstance(transcripts, dict) or not isinstance(transcripts.get("sessions"), list):
+            raise Refused("refused: index %r has no transcripts.sessions list to extend" % name)
+        if caller.kind != "owner":
+            for sid in add_transcripts:
+                if sid != old_id:
+                    raise Refused("refused: only the owner at a terminal may add other sessions' transcripts")
+        protected = r.SETTINGS.protected_groups
+        for sid in [to_session] + list(add_transcripts):
+            if sid in transcripts["sessions"]:
+                continue
+            for other_name, other in indexes.all_entries(reg).items():
+                if not isinstance(other, dict) or not indexes.is_protected(other.get("group"), protected):
+                    continue
+                if sid == other.get("owner_session_id") or sid in indexes.listed_session_ids(other):
+                    if caller.kind != "owner" or not indexes.is_protected(
+                            entry.get("group"), [other.get("group")]):
+                        raise Refused("refused: session %s belongs to protected index %r; only the owner at a terminal may add it to an index in the same group" % (sid, other_name))
+        changed = copy.deepcopy(part)
+        new_entry = changed["indexes"][name]
+        new_name = records[to_session][0]
+        new_entry["owner_session_id"] = to_session
+        new_entry["owner_session"] = new_name
+        sessions = new_entry["transcripts"]["sessions"]
+        for sid in [to_session] + list(add_transcripts):
+            if sid not in sessions:
+                sessions.append(sid)
+        new_entry.setdefault("transferred", []).append({
+            "from": {"name": old_name, "id": old_id},
+            "to": {"name": new_name, "id": to_session}, "at": date.today().isoformat()})
+        if caller.kind != "owner":
+            after = copy.deepcopy(reg)
+            after["indexes"][name] = new_entry
+            why = _transfer_access_refusal(reg, after, [to_session, *add_transcripts], records)
+            if why:
+                raise Refused(why)
+        if not dry_run:
+            if entry_file.read_bytes() != text:
+                raise Refused("refused: registry entry changed during transfer; nothing was changed")
+            _backup(entry_file, text.decode("utf-8"))
+            if entry_file.read_bytes() != text:
+                raise Refused("refused: registry entry changed during transfer; nothing was changed")
+            config.atomic_write(str(entry_file), yaml.safe_dump(changed, sort_keys=False))
+    return "%s index %s from %s (%s) to %s (%s), group %s" % (
+        "would transfer" if dry_run else "transferred", name, old_name, old_id, new_name, to_session,
+        entry.get("group"))
+
+
+def cmd_transfer(reg, args):
+    ap = argparse.ArgumentParser(
+        prog="fleetwatch index transfer",
+        description="Move an index to a known session. Only the owner at a terminal may transfer a protected index; a session transfer cannot grant new read access.")
+    ap.add_argument("name")
+    ap.add_argument("--to-session", required=True, metavar="SESSION_ID")
+    ap.add_argument("--add-transcripts", nargs="+", action="extend", default=[], metavar="ID",
+                    help="additional session IDs; a session may name only the current owner ID")
+    a = ap.parse_args(args)
+    print(transfer_index(a.name, a.to_session, a.add_transcripts))
+    return 0
+
+
 def cmd_migrate(reg, args):
     ap = argparse.ArgumentParser(prog="fleetwatch index migrate")
     ap.add_argument("name")
@@ -1194,11 +1379,17 @@ def main(argv):
             indexes.refresh().main([verb] + rest)
             return 0
         table = {"list": cmd_list, "status": cmd_status, "refresh": cmd_refresh, "file": cmd_file,
-                 "build": cmd_build, "add": cmd_add, "docs": cmd_docs, "migrate": cmd_migrate, "verify": cmd_verify}
+                 "build": cmd_build, "add": cmd_add, "docs": cmd_docs, "transfer": cmd_transfer,
+                 "migrate": cmd_migrate, "verify": cmd_verify}
         if verb not in table:
             return _fail("unknown command %r\n%s" % (verb, USAGE))
         return table[verb](indexes.load_registry(), rest) or 0
     except Refused as e:
         return _fail(str(e), 3)
     except IndexesError as e:
-        return _fail(str(e))
+        return _fail(("refused: " if verb == "transfer" else "") + str(e),
+                     3 if verb == "transfer" else 2)
+    except Exception as e:
+        if verb == "transfer":
+            return _fail("refused: cannot verify or write the transfer (%s)" % e, 3)
+        raise

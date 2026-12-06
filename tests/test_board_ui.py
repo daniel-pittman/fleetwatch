@@ -3,6 +3,7 @@ import asyncio
 import os
 import sys
 import unittest
+from unittest import mock
 
 os.environ.setdefault("FLEETWATCH_NO_MIGRATE", "1")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -77,6 +78,34 @@ class BoardTests(unittest.TestCase):
             return app.query_one("#radar").display
         self.assertFalse(self.board((60, 20), script))
         self.assertFalse(self.board((120, 30), script))
+
+    def test_version_sits_right_under_the_radar(self):
+        from fleetwatch import __version__
+
+        async def script(app, pilot):
+            r, v = app.query_one("#radar"), app.query_one("#version")
+            return r.region, v.region, v.display, v.render().plain, app.query_one("#footer").region.y
+        radar_region, region, shown, text, footer_y = self.board((120, 40), script)
+        self.assertTrue(shown)
+        self.assertEqual(region.y, radar_region.bottom)
+        self.assertEqual(region.bottom, footer_y)
+        self.assertEqual(region.right, radar_region.right)
+        self.assertEqual(text, ("v" + __version__).rjust(9))   # right-aligned under the mark
+
+    def test_version_hides_with_the_radar(self):
+        async def script(app, pilot):
+            return app.query_one("#version").display
+        self.assertFalse(self.board((60, 20), script))
+
+    def test_version_label_fits_the_mark_width(self):
+        with mock.patch.object(fapp, "__version__", "10.20.30.dev4"):
+            label = fapp.version_label(9)
+        self.assertEqual(len(label), 9)
+        self.assertTrue(label.startswith("…") and label.endswith("30.dev4"))
+        self.assertEqual(fapp.version_label(20), ("v" + fapp.__version__).rjust(20))
+
+    def test_help_title_names_the_version(self):
+        self.assertEqual(fapp.help_lines(100)[0], "fleetwatch %s keys" % fapp.__version__)
 
     # ---- state on Needs you
 
@@ -154,6 +183,21 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(one.count("was:"), 1)
         self.assertEqual(back, closed)
         self.assertEqual(everything.count("was:"), 3)
+
+
+
+
+class VersionFlagTests(unittest.TestCase):
+    def test_version_flag_prints_the_installed_version_and_exits(self):
+        import contextlib
+        import io
+
+        from fleetwatch import __main__ as cli, __version__
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as stop:
+            cli.build_parser().parse_args(["--version"])
+        self.assertEqual(stop.exception.code, 0)
+        self.assertEqual(out.getvalue().strip(), "fleetwatch " + __version__)
 
 
 if __name__ == "__main__":

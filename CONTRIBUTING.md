@@ -33,6 +33,9 @@ python scripts/leak_check.py
 
 All three must pass; CI runs the same commands, the suite on Python 3.11 to 3.14, on Linux and macOS.
 Add tests for new behavior and bug fixes.
+For index ownership changes, test direct owners and orphan claims with session records and
+registry files under a temporary HOME, including each refusal rule. Check whether a transfer
+would change read access across the whole registry, and keep refused drop-ins byte-identical.
 
 ## Keep the docs current
 

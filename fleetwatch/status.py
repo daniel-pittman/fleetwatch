@@ -1,12 +1,14 @@
 """Change one part of the calling session's status file."""
 import argparse
 import copy
+import glob
 import json
 import os
 import sys
+import time
 from datetime import datetime
 
-from . import data, write_status
+from . import data, prune, write_status
 
 
 class _RemovedTheirs(argparse.Action):
@@ -36,6 +38,7 @@ def parser():
     for action in ("done", "remove"):
         cmd = todo_sub.add_parser(action)
         cmd.add_argument("match", help="an item ID or unique part of its text")
+    _transfer_parsers(todo_sub, "to-do")
     question = subs.add_parser("question")
     question_sub = question.add_subparsers(dest="action", required=True)
     question_sub.add_parser("add").add_argument("text")
@@ -43,6 +46,7 @@ def parser():
     q_edit = question_sub.add_parser("edit", help="reword a question, keeping its ID and since")
     q_edit.add_argument("match", help="an item ID or unique part of its text")
     q_edit.add_argument("--text", required=True)
+    _transfer_parsers(question_sub, "question")
     subs.add_parser("working-on").add_argument("text")
     show = subs.add_parser("show")
     show.add_argument("--json", action="store_true")
@@ -54,6 +58,18 @@ def parser():
     group.add_argument("--upcoming", action="store_true")
     group.add_argument("--questions", action="store_true")
     return p
+
+
+def _transfer_parsers(sub, noun):
+    """The `move` and `pull` commands of one item kind."""
+    for action, flag, help_text in (
+            ("move", "--to", "hand a %s to another session, keeping its ID and every field" % noun),
+            ("pull", "--from", "take a %s from a session that is no longer running" % noun)):
+        cmd = sub.add_parser(action, help=help_text)
+        cmd.add_argument("match", nargs="?", help="an item ID (or prefix of 4 or more characters) or unique part "
+                                                  "of its text; omit with --all")
+        cmd.add_argument("--all", action="store_true", help="every %s instead of one" % noun)
+        cmd.add_argument(flag, required=True, dest="other", metavar="SESSION", help="a session name or session ID")
 
 
 def _match(entries, query, field):
@@ -76,6 +92,254 @@ def _match(entries, query, field):
                         for _, ident, label in candidates) or "(none)"
     raise write_status.StatusError("%s match %r; candidates: %s" % (
         "ambiguous" if choices else "no", query, listing), 2)
+
+
+def _registry(folder):
+    """The session records in the registry folder that name a session."""
+    rows = []
+    for path in sorted(glob.glob(os.path.join(folder, "*.json"))):
+        try:
+            rec = data.load_json(path)
+        except Exception:
+            continue
+        if isinstance(rec, dict) and isinstance(rec.get("name"), str) and rec["name"].strip() \
+                and isinstance(rec.get("sessionId"), str) and rec["sessionId"]:
+            rows.append(rec)
+    return rows
+
+
+def _status_files(folder):
+    """(path, document) for each readable status file."""
+    out = []
+    for path in sorted(glob.glob(os.path.join(folder, "*.json"))):
+        try:
+            doc = data.load_json(path)
+        except Exception:
+            continue
+        if isinstance(doc, dict):
+            out.append((path, doc))
+    return out
+
+
+def _alive(paths, sid, name):
+    """Whether the session is running. A known session ID decides alone: matching by name too would
+    count a stopped session as live whenever a running session shares its name."""
+    return prune.live_now({"sessions": paths["sessions"]}, time.time(), sid, "" if sid else name)
+
+
+def _resolve(query, paths):
+    """The session a name or session ID refers to: {name, sid, path, doc} (path and doc are None
+    when it has never reported status). Registry records and status files are both consulted.
+    Two sessions answering to one name are told apart by which is running; otherwise it is refused."""
+    found, registered = {}, set()
+    for rec in _registry(paths["sessions"]):
+        registered.add(rec["sessionId"])
+        entry = found.setdefault(rec["sessionId"], {"names": [], "path": None, "doc": None})
+        entry["names"] += [data.clean(rec["name"]).strip(), write_status.status_name(rec)[0]]
+    for path, doc in _status_files(paths["status"]):
+        sid = doc.get("sessionId") if isinstance(doc.get("sessionId"), str) and doc["sessionId"] else None
+        registered.update([sid] if sid else [])
+        entry = found.setdefault(sid or path, {"names": [], "path": None, "doc": None})
+        if isinstance(doc.get("session"), str):
+            entry["names"].insert(0, data.clean(doc["session"]).strip())
+        newer = entry["doc"] is None or (data.to_epoch(doc.get("updated")) or 0) >= \
+            (data.to_epoch(entry["doc"].get("updated")) or 0)
+        if newer:
+            entry["path"], entry["doc"] = path, doc
+    wanted = write_status.slug(query)
+    hits = [(sid, e) for sid, e in found.items()
+            if query == sid or (e["names"] and wanted in {write_status.slug(n) for n in e["names"] if n})]
+    if len(hits) > 1:
+        running = [(sid, e) for sid, e in hits
+                   if _alive(paths, sid if sid in registered else "", e["names"][0] if e["names"] else "")]
+        hits = running if len(running) == 1 else hits
+    if not hits:
+        raise write_status.StatusError("unknown session %s; give a session name or session ID"
+                                       % write_status.shown(query, 80), 2)
+    if len(hits) > 1:
+        raise write_status.StatusError(
+            "ambiguous session %s; give the session ID (candidates: %s)" % (
+                write_status.shown(query, 80),
+                "; ".join("%s %s" % (write_status.shown(e["names"][0] if e["names"] else "(unnamed)"),
+                                     write_status.shown(sid)) for sid, e in hits)), 2)
+    sid, entry = hits[0]
+    name = entry["names"][0] if entry["names"] else query
+    return {"name": name, "sid": sid if sid in registered else None, "path": entry["path"], "doc": entry["doc"]}
+
+
+def _content(item):
+    """An item without the fields that differ between two copies of the same thing."""
+    return {k: v for k, v in item.items() if k not in ("moved_from", "yours")}
+
+
+class PartialTransfer(write_status.StatusError):
+    """A later step of transfer_items failed after an earlier step had written: `counts` and `lines`
+    describe what did move."""
+
+    def __init__(self, cause, counts, lines):
+        super().__init__(str(cause), cause.code if isinstance(cause, write_status.StatusError) else 1)
+        self.counts, self.lines = counts, lines
+
+
+def _other_doc(other, args, label, paths, stamp):
+    """The other session's document to change and where it goes back: (doc, path, sessionId the file
+    must still hold, None for a file to create), or None when it has no file and nothing can be pulled.
+    A session with a record but no status file gets a new document from the record when items move to it."""
+    if other["doc"] is None:
+        if args.action == "pull":
+            return None
+        if not other["sid"]:
+            raise write_status.StatusError("%s has neither a session record nor a status file" % label, 2)
+        doc = write_status.build_document({}, other["name"], other["sid"])
+        doc["updated"] = stamp
+        return doc, os.path.join(paths["status"], write_status.slug(other["name"]) + ".json"), None
+    doc = copy.deepcopy(other["doc"])
+    if not isinstance(doc.get("session"), str) or not data.clean(doc["session"]).strip():
+        raise write_status.StatusError("%s's status file has no session name, so it cannot be changed" % label, 2)
+    if not isinstance(doc.get("sessionId"), str) or not doc["sessionId"]:
+        raise write_status.StatusError("%s's status file has no sessionId, so it cannot be changed" % label, 2)
+    return doc, other["path"], doc["sessionId"]
+
+
+def _transfer(args, doc, name, sid, paths, stamp):
+    """Plan `todo|question move|pull`. Mutates the caller's `doc` and the other session's document in
+    place; returns (message, writes in order), each write (document, None) for the caller's own file
+    or (document, (path, sessionId the file must still hold)) for the other session's. The receiver's
+    file comes first, so a crash between the writes leaves the item on both boards, never on neither."""
+    field, text_key, noun = ("upcoming", "what", "todo") if args.command == "todo" else ("questions", "q", "question")
+    if args.all == bool(args.match):
+        raise write_status.StatusError("give an item to %s, or --all for every %s" % (args.action, noun), 2)
+    other = _resolve(args.other, paths)
+    if other["sid"] == sid or write_status.slug(other["name"]) == write_status.slug(name):
+        raise write_status.StatusError("%s is this session; name another session" % write_status.shown(other["name"]), 2)
+    label = write_status.shown(other["name"], 80)
+    if args.action == "pull" and _alive(paths, other["sid"] or "", other["name"]):
+        raise write_status.StatusError(
+            "%s is still running; ask that session to move it (fleetwatch status %s move ... --to %s)"
+            % (label, args.command, write_status.shown(name, 80)), 2)
+    found = _other_doc(other, args, label, paths, stamp)
+    if found is None:
+        if args.all and getattr(args, "allow_empty", False):
+            return "", []
+        raise write_status.StatusError(
+            "%s has never reported status (it has no status file), so there is nothing to pull from it" % label, 2)
+    theirs, their_path, their_sid = found
+    for side in (doc, theirs):
+        if not isinstance(side.get(field, []), list):
+            raise write_status.StatusError("a status file's %s is not a list" % field, 2)
+    write_status.ensure_ids(theirs)
+    holder, receiver = (doc, theirs) if args.action == "move" else (theirs, doc)
+    holder_name = name if args.action == "move" else write_status.shown(theirs["session"], 200)
+    holder_sid = sid if args.action == "move" else theirs["sessionId"]
+    receiver_label = label if args.action == "move" else write_status.shown(name, 80)
+    held, kept = holder.setdefault(field, []), receiver.setdefault(field, [])
+    if args.all:
+        picked = [i for i, x in enumerate(held) if isinstance(x, dict)]
+        if not picked and getattr(args, "allow_empty", False):
+            return "", []
+        if not picked:
+            raise write_status.StatusError("no %ss to %s" % (noun, args.action), 2)
+    else:
+        dicts = [i for i, x in enumerate(held) if isinstance(x, dict)]
+        picked = [dicts[_match([held[i] for i in dicts], args.match, text_key)]]
+    stamped = {"session": holder_name, "sessionId": holder_sid, "at": stamp}
+    verb, direction = ("moved", "to") if args.action == "move" else ("pulled", "from")
+    lines, arriving = [], []
+    for index in picked:
+        item = held[index]
+        ident = write_status.shown(item.get("id", ""))
+        text = write_status.shown(item.get(text_key, ""), None)
+        clash = next((x for x in kept if isinstance(x, dict) and x.get("id") == item.get("id")), None)
+        came_from = clash.get("moved_from") if isinstance(clash, dict) else None
+        if clash is None:
+            arriving.append(dict(item, moved_from=stamped))
+            lines.append("%s %s %s %s %s: %s" % (verb, noun, ident, direction, label, text))
+        elif _content(clash) == _content(item) and isinstance(came_from, dict) \
+                and came_from.get("sessionId") == holder_sid:
+            # An earlier run wrote the receiver and stopped before the holder: finish its removal.
+            lines.append("%s %s was already on %s; removed it from %s" % (
+                noun, ident, receiver_label, write_status.shown(holder_name, 80)))
+        elif _content(clash) == _content(item):
+            # Same content without this holder's stamp: two independent items (identical legacy
+            # questions get the same content-derived id), so removing the holder's would lose one.
+            raise write_status.StatusError(
+                "%s already holds its own %s with id %s (it was not moved from %s); nothing moved: %s" % (
+                    receiver_label, noun, ident, write_status.shown(holder_name, 80), text), 2)
+        else:
+            raise write_status.StatusError(
+                "%s already holds a different %s with id %s; nothing moved. Theirs: %s. Yours: %s" % (
+                    receiver_label, noun, ident,
+                    write_status.shown(clash.get(text_key, ""), None), text), 2)
+    for index in sorted(picked, reverse=True):
+        del held[index]
+    kept.extend(arriving)
+    place = (their_path, their_sid)
+    ordered = ([receiver] if arriving else []) + [holder]
+    return "\n".join(lines), [(d, None if d is doc else place) for d in ordered]
+
+
+def _write(paths, writes, doc, aside, stamp, parked):
+    """Write the documents _transfer planned, in order; the caller's own file goes through
+    write_document (after the stopped files current() found are set aside), the other session's
+    back to the exact path it was read from. Returns the files set aside, or `parked` if none were."""
+    for out_doc, place in writes:
+        out_doc["updated"] = stamp
+        if place is None:
+            if parked is None:
+                parked = write_status.set_aside(paths["status"], aside)
+            write_status.write_document(paths["status"], out_doc)
+        else:
+            write_status.write_document_at(place[0], out_doc, place[1])
+    return parked
+
+
+def _my_doc(paths, name, unnamed, sid, now):
+    """The caller's own status document, ready to change: (doc, took over from, files to set aside).
+    Call it holding the status lock."""
+    taken, aside = [], []
+    doc = write_status.current(paths["status"], name, sid, paths["sessions"], taken, aside)
+    if not isinstance(doc, dict):
+        raise write_status.StatusError("status file is not an object", 2)
+    doc = dict(doc)
+    doc["session"], doc["sessionId"] = name, sid
+    if unnamed:
+        doc["unnamed"] = True
+    else:
+        doc.pop("unnamed", None)
+    doc.setdefault("updated", (now or datetime.now().astimezone()).isoformat(timespec="seconds"))
+    return doc, taken, aside
+
+
+def transfer_items(paths, name, unnamed, sid, other, action, now=None, dry_run=False):
+    """Move (action "move") or pull (action "pull") every to-do and question between the caller and
+    the session `other` (a name or session ID): the same code as `status todo|question move|pull
+    --all`, except that an empty list is not an error. Returns ({"todo": n, "question": n}, lines),
+    one line per item. With dry_run nothing is written."""
+    stamp = (now or datetime.now().astimezone()).isoformat(timespec="seconds")
+    counts, lines = {}, []
+
+    def notes(parked):
+        return ["moved the stopped session %s's status file aside to %s"
+                % (write_status.shown(old_sid), write_status.shown(path, 500)) for old_sid, path, _ in parked or []]
+
+    with write_status.locked(paths["status"]):
+        doc, taken, aside = _my_doc(paths, name, unnamed, sid, now)
+        write_status.ensure_ids(doc)
+        parked = None
+        for command in ("todo", "question"):
+            args = argparse.Namespace(command=command, action=action, all=True, match=None, other=other,
+                                      allow_empty=True)
+            try:
+                message, writes = _transfer(args, doc, name, sid, paths, stamp)
+                if not dry_run:
+                    parked = _write(paths, writes, doc, aside, stamp, parked)
+            except (write_status.StatusError, OSError, ValueError) as exc:
+                if dry_run or not any(counts.values()):
+                    raise
+                raise PartialTransfer(exc, counts, lines + notes(parked)) from exc
+            counts[command] = len(message.splitlines())
+            lines += message.splitlines()
+    return counts, lines + notes(parked)
 
 
 _NOTHING = "nothing to change"
@@ -179,17 +443,7 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
         name, unnamed = write_status.status_name(rec)
         sid = rec["sessionId"]
         with write_status.locked(paths["status"]):
-            taken, aside = [], []
-            doc = write_status.current(paths["status"], name, sid, paths["sessions"], taken, aside)
-            if not isinstance(doc, dict):
-                raise write_status.StatusError("status file is not an object", 2)
-            doc = dict(doc)
-            doc["session"], doc["sessionId"] = name, sid
-            if unnamed:
-                doc["unnamed"] = True
-            else:
-                doc.pop("unnamed", None)
-            doc.setdefault("updated", (now or datetime.now().astimezone()).isoformat(timespec="seconds"))
+            doc, taken, aside = _my_doc(paths, name, unnamed, sid, now)
             if args.command == "show":
                 _show(doc if args.json else write_status.ensure_ids(copy.deepcopy(doc)), out, args.json)
                 return 0
@@ -197,7 +451,11 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
                 _show_scope(doc, out)
                 return 0
             write_status.ensure_ids(doc)
-            if args.command == "todo":
+            stamp = (now or datetime.now().astimezone()).isoformat(timespec="seconds")
+            writes = [(doc, None)]
+            if args.command in ("todo", "question") and args.action in ("move", "pull"):
+                message, writes = _transfer(args, doc, name, sid, paths, stamp)
+            elif args.command == "todo":
                 entries = doc.setdefault("upcoming", [])
                 if args.action == "add":
                     item = {"what": args.what, "due": args.due, "kind": args.kind}
@@ -255,9 +513,9 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
                 # No write, and no stopped session's file moved aside for a write that never happens.
                 print(message, file=out)
                 return 0
-            doc["updated"] = (now or datetime.now().astimezone()).isoformat(timespec="seconds")
-            parked = write_status.set_aside(paths["status"], aside)
-            write_status.write_document(paths["status"], doc)
+            parked = _write(paths, writes, doc, aside, stamp, None) or []
+            if not any(place is None for _, place in writes):
+                taken = []
         print(message, file=out)
         for old_sid, path, items in parked:
             print("moved the stopped session %s's status file aside to %s"
