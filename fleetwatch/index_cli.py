@@ -1177,6 +1177,11 @@ def _session_records(sessions_dir):
 def _transfer_refusal(reg, name, target, caller, records):
     """Return the failed transfer rule, or None for an authorized direct caller."""
     entry = reg["indexes"][name]
+    from . import policy
+    if entry.get("group") in policy.load().enforced:
+        why = indexes.enforced_refusal(reg, caller, name, "transfer")
+        if why:
+            return why
     if caller.kind in ("delegated", "untrusted"):
         return "refused: %s caller may not transfer an index" % ("an untrusted" if caller.kind == "untrusted" else "a delegated")
     if caller.kind == "owner":

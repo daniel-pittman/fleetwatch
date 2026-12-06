@@ -123,7 +123,8 @@ give the index a denylist, which matches a name in any case.
 `index transfer NAME --to-session SESSION_ID` changes the owner recorded in the index's
 `registry.d` entry. The current owner session may transfer an unprotected index. Another
 session can claim an ended owner's index only for itself, only when it can already read it.
-The owner at a terminal may also transfer indexes, including protected ones. A session transfer
+The owner at a terminal may also transfer indexes, including protected ones; a boundary-enforced
+group additionally requires presence. A session transfer
 is refused if it would give the target or an added session access to any other index. The old
 transcript IDs stay listed and the target is added. A session may pass only the current owner's
 ID to `--add-transcripts`; the owner at a terminal may add other IDs, except IDs belonging to a
@@ -169,9 +170,22 @@ pack defines neither, so this takes a pack file of your own), and a protected in
 
 Every `index` command that names an index runs the same check, and `index status` with no name
 lists only the indexes the calling session may read. At a plain terminal, outside any session,
-you are the owner and may read every index.
+you are the owner and may read indexes outside boundary-enforced groups; those groups require presence.
 
-This is a guard against mistakes, not a security boundary. The index files are ordinary files
+The ordinary trust group guard prevents mistakes. The index files are ordinary files
 that anyone who can read your disk can read. What it prevents is the realistic failure: a session
 working on one project searching its way into another project's records because a search
 returned them.
+
+## Boundary policy
+
+The optional root-owned policy file names groups that require a presence check. Its default
+path is `/Library/Application Support/fleetwatch/policy.toml` on macOS or
+`/etc/fleetwatch/policy.toml` elsewhere. `FLEETWATCH_POLICY_FILE` can select a different
+path for testing. fleetwatch trusts grants, the pinned key, and the helper only when the
+policy and every parent directory are root-owned and not group- or world-writable. Enforced
+group names from an untrusted policy still restrict reads and changes.
+
+Run `fleetwatch presence enforce GROUP --dry-run` to review the diff, then run the same
+command without `--dry-run` as your normal user to install it. See
+[SECURITY.md](../SECURITY.md#boundary-enforced-groups) for the boundary's scope.

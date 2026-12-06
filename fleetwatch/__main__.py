@@ -30,6 +30,7 @@ def build_parser():
                "  install [--dry-run] install and start every scheduled job, retiring older ones\n"
                "  uninstall           stop and remove every scheduled job\n"
                "  doctor [--fix]      check every job, folder and program fleetwatch relies on\n"
+               "  presence            enforce | release | grant | revoke a boundary policy group\n"
                "  search, index       session memory (need the search and memory extras)")
     p.add_argument("--window", type=data.parse_window, default=data.parse_window("24h"),
                    help="activity window, e.g. 90m, 6h, 3d (default 24h)")
@@ -73,11 +74,15 @@ def _dry_run(argv):
     startup migration (which can rename folders) must not run for it either."""
     if "--dry-run" not in argv:
         return False
-    return argv[:1] == ["handover"] or (argv[:1] == ["status"] and any(a in ("move", "pull") for a in argv[1:]))
+    return argv[:1] in (["handover"], ["presence"]) or (argv[:1] == ["status"] and any(
+        a in ("move", "pull") for a in argv[1:]))
 
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["presence"]:
+        from . import policy
+        return policy.main(argv[1:])
     if "--demo" not in argv and not _dry_run(argv):
         migrate.migrate_defaults()
     try:

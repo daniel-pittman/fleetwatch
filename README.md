@@ -91,6 +91,17 @@ fleetwatch runs five background jobs, as launchd agents on macOS (in `~/Library/
 
 **Trying it without touching your own jobs.** `FLEETWATCH_LAUNCH_AGENTS_DIR` (or `FLEETWATCH_SYSTEMD_USER_DIR`) moves where these commands write their files. With one set and no replacement command, `fleetwatch install`, `uninstall` and `doctor` never run the real `launchctl` or `systemctl`; they write the files and say what they would have run. `FLEETWATCH_LAUNCHCTL` and `FLEETWATCH_SYSTEMCTL` replace those commands (split like a shell command line), for a stand-in such as `tests/fake_launchd.py`.
 
+### Boundary-enforced index groups
+
+`fleetwatch presence enforce GROUP` proposes a root-owned policy change, prints its diff, and
+uses sudo only for the final copy. `--dry-run` prints the diff without changing the file.
+`fleetwatch presence grant GROUP --reader OTHER_GROUP` or `--extra-reader INDEX=SESSION`
+adds read grants for that group; `revoke` removes a grant, and `release` removes enforcement.
+An enforced index lets its owner session through silently. Other authorized callers must pass
+the presence check, including the owner at a terminal. `fleetwatch doctor` reports policy
+trust, enforced groups, the pinned key fingerprint, and presence availability. See
+[SECURITY.md](SECURITY.md#boundary-enforced-groups) for the boundary's scope.
+
 **The plugin cache sweep.** Claude Code's plugin updater leaves a full clone of each marketplace plugin it checks in a `temp_git_*` or `temp_subdir_*` folder under `~/.claude/plugins/cache` and never removes it; one machine had 374 of them (698 MB) after 25 days, and nothing reads them. `fleetwatch plugins sweep` removes only entries directly under that folder whose whole name matches `temp_(git|subdir)_<13 digits>_<6 lowercase letters or digits>` with an optional `.clone`, that are real directories (a symbolic link is skipped, never followed or removed), and that were last modified more than 24 hours ago. It removes each by its own path, does not follow links inside it, logs each removal with the count and bytes freed, and goes on after a folder it cannot remove (exit 1 at the end). `--dry-run` prints what it would remove and changes nothing. It refuses to run if the cache folder resolves outside your home folder. `fleetwatch plugins schedule install|remove|status` writes the daily job; `fleetwatch install` installs it with the others. This works around a missing cleanup in the updater; it does not touch the named plugin folders beside the temp ones.
 
 ## Quickstart
@@ -1087,7 +1098,8 @@ prints the command that starts it; it does not start it.
 **Trust groups.** Fleetwatch distinguishes four caller kinds: a Claude Code session, a delegated
 Codex or Antigravity agent under a session, the owner at a terminal, and an untrusted process.
 A session may read its own index. A delegated agent cannot read or refresh a protected index,
-even when its launching session owns it. An owner may read any index. An untrusted caller may
+even when its launching session owns it. An owner may read any group without boundary enforcement.
+An untrusted caller may
 read only an unprotected index whose group allows `"*"`; the scheduled refresh remains available.
 From inside a session, `search --index X` reads another session's index only when
 the caller's group (the group of its own index) is in X's group `readers` in the registry
@@ -1095,9 +1107,10 @@ the caller's group (the group of its own index) is in X's group `readers` in the
 names the rule. An index in a protected group (settings.toml `[groups] protected`, default `ferpa`)
 is readable only by its owner session and its `extra_readers`, whatever the group's `readers` say.
 Every `index` command that names an index runs the same check, and `index status` with no name lists
-only the indexes the calling session may read. This is a guard against mistakes, not a security
-boundary: the files are readable by anyone who can read the disk. A plain terminal is the owner at a
-shell and may read any index. A process that deliberately detaches from its agent parent, clears the
+only the indexes the calling session may read. The ordinary trust group guard prevents accidental
+cross-group reads; boundary-enforced groups add a presence check for fleetwatch commands. The files
+remain readable by anyone with direct disk access. A plain terminal is the owner at a
+shell and may read an unenforced index. A process that deliberately detaches from its agent parent, clears the
 agent environment markers, and allocates a pseudo-terminal is classified as the owner; it could also
 read the corpus files directly.
 

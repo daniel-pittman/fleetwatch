@@ -419,6 +419,8 @@ FOLDERS = (
 )
 
 TOOLS = (
+    Tool("sudo", "copying a proposed boundary policy as root", "presence policy changes cannot be installed"),
+    Tool("/usr/bin/install", "installing a root-owned boundary policy", "presence policy changes cannot be installed"),
     Tool("claude", "resuming a session; the session tagger during an index refresh",
          "Resume cannot reopen a session, and a refresh needs --no-tag"),
     Tool("gh", "watches (read-only GitHub calls with your login)", "watches report a lookup error"),

@@ -1,0 +1,218 @@
+"""Root-owned boundary policy and its privileged-copy CLI.
+
+The caller never becomes root. Only a proposed file is passed to sudo install.
+"""
+import argparse
+import base64
+import difflib
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+@dataclass(frozen=True)
+class Policy:
+    trusted: bool = False
+    enforced: frozenset[str] = frozenset()
+    grants: dict = field(default_factory=dict)
+    public_key: bytes | None = None
+    helper: str | None = None
+    key_blob: str | None = None
+    problems: list[str] = field(default_factory=list)
+
+
+def default_path() -> Path:
+    override = os.environ.get("FLEETWATCH_POLICY_FILE")
+    if override:
+        return Path(override).absolute()
+    return Path("/Library/Application Support/fleetwatch/policy.toml" if sys.platform == "darwin"
+                else "/etc/fleetwatch/policy.toml")
+
+
+def _owned_by_root(st) -> bool:
+    return st.st_uid == 0
+
+
+def _safe_mode(st) -> bool:
+    return not st.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+
+
+def _parent_problems(file: Path) -> list[str]:
+    problems = []
+    parent = file.parent
+    while True:
+        try:
+            st = parent.lstat()
+            if not stat.S_ISDIR(st.st_mode):
+                problems.append("parent %s is not a directory" % parent)
+            if not _owned_by_root(st):
+                problems.append("parent %s is not root-owned" % parent)
+            if not _safe_mode(st):
+                problems.append("parent %s is group- or world-writable" % parent)
+        except OSError as exc:
+            problems.append("cannot inspect parent %s: %s" % (parent, exc.strerror))
+        if parent == parent.parent:
+            break
+        parent = parent.parent
+    return problems
+
+
+def _strings(value) -> list[str]:
+    return [x for x in value if isinstance(x, str)] if isinstance(value, list) else []
+
+
+def _key(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        return base64.b64decode(value, validate=True)
+    except (ValueError, base64.binascii.Error):
+        return None
+
+
+def load(path=None) -> Policy:
+    file = Path(path).absolute() if path is not None else default_path()
+    try:
+        st = file.lstat()
+    except FileNotFoundError:
+        return Policy()
+    except OSError as exc:
+        return Policy(problems=["cannot inspect policy: %s" % exc.strerror])
+    problems = []
+    if not stat.S_ISREG(st.st_mode):
+        problems.append("policy is not a regular file or is a symlink")
+        return Policy(problems=problems)
+    try:
+        fd = os.open(file, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, "rb") as stream:
+            opened = os.fstat(stream.fileno())
+            raw = stream.read()
+    except OSError as exc:
+        return Policy(problems=["cannot open policy without following links: %s" % exc.strerror])
+    if not stat.S_ISREG(opened.st_mode):
+        problems.append("policy is not a regular file")
+    if not _owned_by_root(opened):
+        problems.append("policy is not root-owned")
+    if not _safe_mode(opened):
+        problems.append("policy is group- or world-writable")
+    problems += _parent_problems(file)
+    try:
+        doc = tomllib.loads(raw.decode("utf-8"))
+    except (UnicodeError, tomllib.TOMLDecodeError) as exc:
+        return Policy(problems=problems + ["invalid TOML: %s" % exc])
+    enforced = frozenset(_strings(doc.get("enforced")))
+    if problems:
+        return Policy(enforced=enforced, problems=problems)
+    grants = {}
+    raw_grants = doc.get("grants")
+    for group, value in (raw_grants if isinstance(raw_grants, dict) else {}).items():
+        if isinstance(value, dict):
+            extra = value.get("extra_readers") or {}
+            grants[group] = {"readers": _strings(value.get("readers")),
+                             "extra_readers": {k: _strings(v) for k, v in extra.items()}
+                             if isinstance(extra, dict) else {}}
+    return Policy(True, enforced, grants, _key(doc.get("public_key")),
+                  doc.get("helper") if isinstance(doc.get("helper"), str) else None,
+                  doc.get("key_blob") if isinstance(doc.get("key_blob"), str) else None, [])
+
+
+def _toml_string(value):
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _serialize(doc):
+    lines = ["enforced = [%s]" % ", ".join(map(_toml_string, sorted(doc["enforced"]))) ]
+    for name in ("public_key", "helper", "key_blob"):
+        if doc.get(name):
+            lines.append("%s = %s" % (name, _toml_string(doc[name])))
+    for group, grant in sorted(doc["grants"].items()):
+        lines += ["", "[grants.%s]" % _toml_string(group),
+                  "readers = [%s]" % ", ".join(map(_toml_string, grant["readers"]))]
+        if grant["extra_readers"]:
+            lines += ["", "[grants.%s.extra_readers]" % _toml_string(group)]
+            for index, sessions in sorted(grant["extra_readers"].items()):
+                lines.append("%s = [%s]" % (_toml_string(index), ", ".join(map(_toml_string, sessions))))
+    return ("\n".join(lines) + "\n").encode()
+
+
+def _sudo_install(source: Path, destination: Path):
+    subprocess.run(["sudo", "/bin/mkdir", "-p", str(destination.parent)], check=True)
+    subprocess.run(["sudo", "/usr/bin/install", "-o", "root", "-g", "wheel", "-m", "0644",
+                    str(source), str(destination)], check=True)
+
+
+def main(argv=None, out=None, err=None, install=None):
+    out, err = out or sys.stdout, err or sys.stderr
+    parser = argparse.ArgumentParser(prog="fleetwatch presence")
+    parser.add_argument("action", choices=("enforce", "release", "grant", "revoke"))
+    parser.add_argument("group")
+    choice = parser.add_mutually_exclusive_group()
+    choice.add_argument("--reader")
+    choice.add_argument("--extra-reader")
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args(argv)
+    if os.geteuid() == 0:
+        print("run as yourself; fleetwatch asks sudo only for the copy", file=err)
+        return 1
+    if args.action in ("grant", "revoke") and not (args.reader or args.extra_reader):
+        parser.error("grant and revoke require --reader or --extra-reader")
+    if args.action in ("enforce", "release") and (args.reader or args.extra_reader):
+        parser.error("reader options apply only to grant and revoke")
+    current = load()
+    destination = default_path()
+    old = destination.read_bytes() if current.trusted else b""
+    doc = {"enforced": set(current.enforced), "grants": {
+        group: {"readers": list(grant["readers"]),
+                "extra_readers": {index: list(sessions) for index, sessions in grant["extra_readers"].items()}}
+        for group, grant in current.grants.items()},
+        "public_key": base64.b64encode(current.public_key).decode() if current.public_key else None,
+        "helper": current.helper, "key_blob": current.key_blob}
+    if args.action == "enforce":
+        doc["enforced"].add(args.group)
+    elif args.action == "release":
+        doc["enforced"].discard(args.group)
+    else:
+        grant = doc["grants"].setdefault(args.group, {"readers": [], "extra_readers": {}})
+        if args.reader:
+            entries, item = grant["readers"], args.reader
+        else:
+            if "=" not in args.extra_reader:
+                parser.error("--extra-reader must be INDEX=SESSION")
+            index, item = args.extra_reader.split("=", 1)
+            if not index or not item:
+                parser.error("--extra-reader must be INDEX=SESSION")
+            entries = grant["extra_readers"].setdefault(index, [])
+        if args.action == "grant" and item not in entries:
+            entries.append(item)
+        if args.action == "revoke" and item in entries:
+            entries.remove(item)
+    proposed = _serialize(doc)
+    print("".join(difflib.unified_diff(old.decode().splitlines(keepends=True),
+                                       proposed.decode().splitlines(keepends=True),
+                                       fromfile=str(destination), tofile=str(destination) + " (proposed)")),
+          end="", file=out)
+    if args.dry_run:
+        return 0
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(prefix="fleetwatch-policy-", delete=False) as stream:
+            temp = Path(stream.name)
+            os.chmod(temp, 0o600)
+            stream.write(proposed)
+        (install or _sudo_install)(temp, destination)
+        if destination.read_bytes() != proposed:
+            print("policy install mismatch: installed bytes differ from proposal", file=err)
+            return 1
+    except (OSError, subprocess.CalledProcessError) as exc:
+        print("policy install failed: %s" % exc, file=err)
+        return 1
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
+    return 0
