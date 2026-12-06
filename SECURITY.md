@@ -27,6 +27,11 @@ the privacy scanner that scrubs indexed text, ownership changes made by
 `index transfer`, and the commands it launches.
 Reports in any of those areas are welcome.
 
+`index transfer` limits session-initiated moves to unprotected groups and refuses a move that
+would grant the target or an added transcript session new read access. Adding transcripts from
+unrelated sessions and moving protected indexes require the owner at a terminal. A registry
+entry changed during a transfer is refused before it is replaced.
+
 ## Supported versions
 
 Fixes go to the latest release on the default branch.
