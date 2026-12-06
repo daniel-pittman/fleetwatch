@@ -76,6 +76,22 @@ def _key(value):
         return None
 
 
+def _symlink_enforced(file: Path) -> frozenset[str]:
+    """A symlink can only add restrictions; never trust anything read through it."""
+    try:
+        fd = os.open(file, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+        with os.fdopen(fd, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                return frozenset()
+            raw = stream.read(1024 * 1024 + 1)
+        if len(raw) > 1024 * 1024:
+            return frozenset()
+        doc = tomllib.loads(raw.decode("utf-8"))
+        return frozenset(_strings(doc.get("enforced")))
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError):
+        return frozenset()
+
+
 def load(path=None) -> Policy:
     file = Path(path).absolute() if path is not None else default_path()
     try:
@@ -87,7 +103,8 @@ def load(path=None) -> Policy:
     problems = []
     if not stat.S_ISREG(st.st_mode):
         problems.append("policy is not a regular file or is a symlink")
-        return Policy(problems=problems)
+        return Policy(enforced=_symlink_enforced(file) if stat.S_ISLNK(st.st_mode) else frozenset(),
+                      problems=problems)
     try:
         fd = os.open(file, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
         with os.fdopen(fd, "rb") as stream:

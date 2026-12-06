@@ -32,12 +32,14 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(found.enforced, frozenset())
 
     def test_root_owned_policy_is_trusted(self):
-        self.write()
+        self.write('enforced = ["private"]\npublic_key = "cmF3IGtleQ=="\n'
+                   '[grants.private]\nreaders = ["peer"]\n')
         with mock.patch.object(policy, "_owned_by_root", return_value=True), \
                 mock.patch.object(policy, "_parent_problems", return_value=[]):
             found = policy.load()
         self.assertTrue(found.trusted)
         self.assertEqual(found.grants["private"]["readers"], ["peer"])
+        self.assertEqual(found.public_key, b"raw key")
 
     def test_user_owned_keeps_only_enforcement(self):
         self.write()
@@ -69,8 +71,11 @@ class PolicyTests(unittest.TestCase):
         target = self.root / "target.toml"
         target.write_text('enforced = ["private"]\n')
         self.file.symlink_to(target)
-        self.assertFalse(policy.load().trusted)
-        self.assertIn("symlink", " ".join(policy.load().problems))
+        found = policy.load()
+        self.assertFalse(found.trusted)
+        self.assertEqual(found.enforced, frozenset({"private"}))
+        self.assertEqual(found.grants, {})
+        self.assertIn("symlink", " ".join(found.problems))
 
     def test_bad_toml_is_untrusted(self):
         self.write("enforced = [")
