@@ -585,6 +585,16 @@ fleetwatch status clear --questions
 
 A move writes the receiver's file first and then removes the item from the holder's, under one lock. A crash between the two leaves the item on both boards, never on neither, and running the same command again finishes the removal. If the receiver already holds a different item with that ID, the command refuses and shows both texts. It also exits 2 when the session is unknown, has never reported status, is the caller itself, or the match is empty or ambiguous. Nothing is written in any of these cases.
 
+### `fleetwatch handover`: fold one session into another
+
+`fleetwatch handover --to "Billing API"` run from the session that is finishing moves all of its to-dos and questions to the named session (the same code as `status todo move --all` and `status question move --all`), then transfers every index it owns (the same code and authorization as `index transfer`) and adds its own session ID to each index's transcripts, so its history stays searchable. `--index NAME` (repeatable) limits the transfer to named indexes, and `--no-index` skips indexes.
+
+`fleetwatch handover --from "Widget Docs"` run from the receiving session, after Widget Docs has ended, pulls its to-dos and questions and claims each index it owned through the orphan rule of `index transfer`. A session that is still running is refused.
+
+Items move first, then indexes. The command prints one line per thing moved and a summary such as `handed 3 to-dos, 1 question and 1 index to Billing API`. An index that the transfer rules refuse (a protected group, a live owner, a caller that may not transfer) is reported on stderr and skipped; the items already moved stay moved. `--dry-run` runs every check and prints `would ...` lines without changing anything.
+
+Exit codes: 0 when everything requested moved, 3 when any index was refused, 2 for a usage error or an unknown or running session.
+
 `todo add` requires `--due`. Stored undated items still appear under **Needs a date** and can be carried through single changes. Finish one with `fleetwatch status todo done ID-OR-TEXT`, or include it with a `due` date in a full write.
 
 Every fleet lesson area reaches the session by default. Use `status scope` to list areas turned off, and `status scope AREA off` or `on` to change one. Area keys use collapsed whitespace and case folding, take 1 to 40 characters, and exclude control characters. You can turn off up to 20 areas. The `everyone` area reaches every session.

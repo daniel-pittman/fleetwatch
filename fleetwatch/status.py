@@ -205,6 +205,8 @@ def _transfer(args, doc, name, sid, paths, stamp):
     held, kept = holder.setdefault(field, []), receiver.setdefault(field, [])
     if args.all:
         picked = [i for i, x in enumerate(held) if isinstance(x, dict)]
+        if not picked and getattr(args, "allow_empty", False):
+            return "", []
         if not picked:
             raise write_status.StatusError("no %ss to %s" % (noun, args.action), 2)
     else:
@@ -234,6 +236,53 @@ def _transfer(args, doc, name, sid, paths, stamp):
     kept.extend(arriving)
     writes = ([receiver] if arriving else []) + [holder]
     return "\n".join(lines), writes
+
+
+def _my_doc(paths, name, unnamed, sid, now):
+    """The caller's own status document, ready to change: (doc, took over from, files to set aside).
+    Call it holding the status lock."""
+    taken, aside = [], []
+    doc = write_status.current(paths["status"], name, sid, paths["sessions"], taken, aside)
+    if not isinstance(doc, dict):
+        raise write_status.StatusError("status file is not an object", 2)
+    doc = dict(doc)
+    doc["session"], doc["sessionId"] = name, sid
+    if unnamed:
+        doc["unnamed"] = True
+    else:
+        doc.pop("unnamed", None)
+    doc.setdefault("updated", (now or datetime.now().astimezone()).isoformat(timespec="seconds"))
+    return doc, taken, aside
+
+
+def transfer_items(paths, name, unnamed, sid, other, action, now=None, dry_run=False):
+    """Move (action "move") or pull (action "pull") every to-do and question between the caller and
+    the session `other` (a name or session ID): the same code as `status todo|question move|pull
+    --all`, except that an empty list is not an error. Returns ({"todo": n, "question": n}, lines),
+    one line per item. With dry_run nothing is written."""
+    stamp = (now or datetime.now().astimezone()).isoformat(timespec="seconds")
+    counts, lines, notes = {}, [], []
+    with write_status.locked(paths["status"]):
+        doc, taken, aside = _my_doc(paths, name, unnamed, sid, now)
+        write_status.ensure_ids(doc)
+        parked = None
+        for command in ("todo", "question"):
+            args = argparse.Namespace(command=command, action=action, all=True, match=None, other=other,
+                                      allow_empty=True)
+            message, writes = _transfer(args, doc, name, sid, paths, stamp)
+            counts[command] = len(message.splitlines())
+            lines += message.splitlines()
+            if dry_run:
+                continue
+            for out_doc in writes:
+                out_doc["updated"] = stamp
+                if out_doc is doc and parked is None:
+                    parked = write_status.set_aside(paths["status"], aside)
+                write_status.write_document(paths["status"], out_doc)
+    for old_sid, path, items in parked or []:
+        notes.append("moved the stopped session %s's status file aside to %s"
+                     % (write_status.shown(old_sid), write_status.shown(path, 500)))
+    return counts, lines + notes
 
 
 _NOTHING = "nothing to change"
@@ -337,17 +386,7 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
         name, unnamed = write_status.status_name(rec)
         sid = rec["sessionId"]
         with write_status.locked(paths["status"]):
-            taken, aside = [], []
-            doc = write_status.current(paths["status"], name, sid, paths["sessions"], taken, aside)
-            if not isinstance(doc, dict):
-                raise write_status.StatusError("status file is not an object", 2)
-            doc = dict(doc)
-            doc["session"], doc["sessionId"] = name, sid
-            if unnamed:
-                doc["unnamed"] = True
-            else:
-                doc.pop("unnamed", None)
-            doc.setdefault("updated", (now or datetime.now().astimezone()).isoformat(timespec="seconds"))
+            doc, taken, aside = _my_doc(paths, name, unnamed, sid, now)
             if args.command == "show":
                 _show(doc if args.json else write_status.ensure_ids(copy.deepcopy(doc)), out, args.json)
                 return 0

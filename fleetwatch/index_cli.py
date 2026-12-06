@@ -1200,18 +1200,23 @@ def _transfer_refusal(reg, name, target, caller, records):
     return None
 
 
-def cmd_transfer(reg, args):
-    ap = argparse.ArgumentParser(prog="fleetwatch index transfer")
-    ap.add_argument("name")
-    ap.add_argument("--to-session", required=True, metavar="SESSION_ID")
-    ap.add_argument("--add-transcripts", nargs="+", action="extend", default=[], metavar="ID")
-    a = ap.parse_args(args)
+def owned_indexes(session_id):
+    """Names of the registered indexes whose recorded owner session is `session_id`."""
+    reg = indexes.load_registry()
+    return sorted(n for n, e in reg["indexes"].items()
+                  if isinstance(e, dict) and e.get("owner_session_id") == session_id)
+
+
+def transfer_index(name, to_session, add_transcripts=(), dry_run=False):
+    """Hand index `name` to `to_session` under `_transfer_refusal`'s rules; returns the message to
+    print. Raises Refused when the transfer is not allowed or cannot be verified. With dry_run it
+    makes every check and writes nothing."""
     r = indexes.refresh()
-    if r.index_name_problem(a.name) or a.name not in reg["indexes"]:
-        raise Refused("refused: unknown index %r" % a.name)
-    if not r.SESSION_ID_RE.fullmatch(a.to_session):
-        raise Refused("refused: malformed target session id %r" % a.to_session)
-    for sid in a.add_transcripts:
+    if r.index_name_problem(name) or name not in indexes.load_registry()["indexes"]:
+        raise Refused("refused: unknown index %r" % name)
+    if not r.SESSION_ID_RE.fullmatch(to_session):
+        raise Refused("refused: malformed target session id %r" % to_session)
+    for sid in add_transcripts:
         if not r.SESSION_ID_RE.fullmatch(sid):
             raise Refused("refused: malformed transcript session id %r" % sid)
     from . import config
@@ -1223,47 +1228,57 @@ def cmd_transfer(reg, args):
             except (OSError, yaml.YAMLError) as e:
                 raise Refused("refused: cannot read registry entry %s (%s)" % (path.name, e)) from e
         try:
-            entry_file = _entry_file(a.name)
+            entry_file = _entry_file(name)
         except IndexesError as e:
             raise Refused("refused: index %r needs exactly one registry.d entry to transfer"
-                          % a.name) from e
+                          % name) from e
         # Re-read both authorization inputs while holding the registry writer's lock.
         reg = indexes.load_registry()
-        if a.name not in reg["indexes"]:
-            raise Refused("refused: unknown index %r" % a.name)
+        if name not in reg["indexes"]:
+            raise Refused("refused: unknown index %r" % name)
         records = _session_records(data.default_paths()["sessions"])
-        if a.to_session not in records:
-            raise Refused("refused: unknown target session %r" % a.to_session)
+        if to_session not in records:
+            raise Refused("refused: unknown target session %r" % to_session)
         caller = indexes.classify_caller()
-        why = _transfer_refusal(reg, a.name, a.to_session, caller, records)
+        why = _transfer_refusal(reg, name, to_session, caller, records)
         if why:
             raise Refused(why)
         text = entry_file.read_text()
-        part = _lone_entry(text, a.name, entry_file.name)
-        entry = part["indexes"][a.name]
+        part = _lone_entry(text, name, entry_file.name)
+        entry = part["indexes"][name]
         old_name, old_id = entry.get("owner_session"), entry.get("owner_session_id")
-        if old_id == a.to_session:
-            print("index %s: nothing to change" % a.name)
-            return 0
+        if old_id == to_session:
+            return "index %s: nothing to change" % name
         transcripts = entry.get("transcripts")
         if not isinstance(transcripts, dict) or not isinstance(transcripts.get("sessions"), list):
-            raise Refused("refused: index %r has no transcripts.sessions list to extend" % a.name)
+            raise Refused("refused: index %r has no transcripts.sessions list to extend" % name)
         changed = copy.deepcopy(part)
-        new_entry = changed["indexes"][a.name]
-        new_name = records[a.to_session][0]
-        new_entry["owner_session_id"] = a.to_session
+        new_entry = changed["indexes"][name]
+        new_name = records[to_session][0]
+        new_entry["owner_session_id"] = to_session
         new_entry["owner_session"] = new_name
         sessions = new_entry["transcripts"]["sessions"]
-        for sid in [a.to_session] + a.add_transcripts:
+        for sid in [to_session] + list(add_transcripts):
             if sid not in sessions:
                 sessions.append(sid)
         new_entry.setdefault("transferred", []).append({
             "from": {"name": old_name, "id": old_id},
-            "to": {"name": new_name, "id": a.to_session}, "at": date.today().isoformat()})
-        _backup(entry_file, text)
-        config.atomic_write(str(entry_file), yaml.safe_dump(changed, sort_keys=False))
-    print("transferred index %s from %s (%s) to %s (%s), group %s"
-          % (a.name, old_name, old_id, new_name, a.to_session, entry.get("group")))
+            "to": {"name": new_name, "id": to_session}, "at": date.today().isoformat()})
+        if not dry_run:
+            _backup(entry_file, text)
+            config.atomic_write(str(entry_file), yaml.safe_dump(changed, sort_keys=False))
+    return "%s index %s from %s (%s) to %s (%s), group %s" % (
+        "would transfer" if dry_run else "transferred", name, old_name, old_id, new_name, to_session,
+        entry.get("group"))
+
+
+def cmd_transfer(reg, args):
+    ap = argparse.ArgumentParser(prog="fleetwatch index transfer")
+    ap.add_argument("name")
+    ap.add_argument("--to-session", required=True, metavar="SESSION_ID")
+    ap.add_argument("--add-transcripts", nargs="+", action="extend", default=[], metavar="ID")
+    a = ap.parse_args(args)
+    print(transfer_index(a.name, a.to_session, a.add_transcripts))
     return 0
 
 
