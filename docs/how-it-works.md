@@ -120,6 +120,12 @@ give the index a denylist, which matches a name in any case.
 
 ## Trust groups
 
+`index transfer NAME --to-session SESSION_ID` changes the owner recorded in the index's
+`registry.d` entry. The current owner session or the owner at a terminal may do so. Another
+session can claim an ended owner's index only for itself, only in an unprotected group it can
+already read. The old transcript IDs stay listed; the target and any `--add-transcripts` IDs
+are added. Each move is recorded in the entry's `transferred` list with names, IDs and date.
+
 Every index belongs to a group, such as `work`, `research` or `personal`. The registry declares
 the groups and says which groups may read which. A session's own group is the group of its own
 index. A session always reads its own index. When it runs `fleetwatch search --index X`, fleetwatch
