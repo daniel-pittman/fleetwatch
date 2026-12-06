@@ -37,7 +37,7 @@ from pathlib import Path
 
 import yaml
 
-from . import data, indexes, prune
+from . import data, indexes, presence, prune
 from .indexes import IndexesError, tilde
 
 USAGE = __doc__
@@ -120,14 +120,15 @@ def _require_direct_caller(verb):
                       % (verb, caller.sign))
 
 
-def _guard(reg, name, caller=None):
+def _guard(reg, name, caller=None, prompt=True):
     """Raise Refused unless the caller may read index `name`. Triage prints raw names."""
     why = indexes.refresh().index_name_problem(name)
     if why:
         raise IndexesError(why)
     if name in reg.get("indexes", {}):
-        why = indexes.read_refusal(reg, caller if caller is not None else indexes.classify_caller(), name)
-        if why:
+        why = indexes.read_refusal(reg, caller if caller is not None else indexes.classify_caller(),
+                                   name, prompt=prompt)
+        if why and (prompt or why != indexes.NEEDS_PRESENCE):
             raise Refused(why)
     return name
 
@@ -164,12 +165,16 @@ def cmd_status(reg, args):
     else:
         # Show only indexes the caller may read.
         caller = indexes.classify_caller()
+        verdicts = {n: indexes.read_refusal(reg, caller, n) for n in reg["indexes"]}
         shown = {n: e for n, e in reg["indexes"].items()
-                 if indexes.read_refusal(reg, caller, n) is None}
+                 if verdicts[n] in (None, indexes.NEEDS_PRESENCE)}
+        needs = [n for n in shown if verdicts[n] == indexes.NEEDS_PRESENCE]
         hidden = len(reg["indexes"]) - len(shown)
         reg = dict(reg, indexes=shown)
         if hidden:
             print("(%d index%s this session may not read not shown)" % (hidden, "" if hidden == 1 else "es"))
+        if needs:
+            print("needs presence: %s" % ", ".join(sorted(needs)))
     r.cmd_status(reg, full_reg=full_reg)
     return 0
 
@@ -860,7 +865,7 @@ def _changeable(reg, name, action):
         raise IndexesError(why)
     if name not in reg["indexes"]:
         raise IndexesError("no index %r in the registry (see `fleetwatch index list`)" % name)
-    _guard(reg, name)
+    _guard(reg, name, prompt=False)
     why = r.owner_refusal(reg, name, action)
     if why:
         raise Refused(why)
@@ -934,7 +939,7 @@ def cmd_docs_remove(reg, args):
     which.add_argument("--label", help="the label of the docs entry to remove")
     which.add_argument("--path", help="the folder of the docs entry to remove")
     a = ap.parse_args(args)
-    _changeable(reg, a.name, "remove docs from")
+    _changeable(reg, a.name, "docs remove")
     entry_file, gone, bak = _remove_docs(a.name, a.label, a.path)
     print("removed docs entry %s (%s) from index %s" % (_docs_label(gone), gone.get("path"), a.name))
     print("registry entry: %s" % tilde(entry_file))
@@ -1089,7 +1094,7 @@ def cmd_docs(reg, args):
     a = ap.parse_args(args[1:])
     r = indexes.refresh()
     name = a.name
-    entry = _changeable(reg, name, "add docs to")
+    entry = _changeable(reg, name, "docs add")
     group = entry.get("group")
     if indexes.is_protected(group, r.SETTINGS.protected_groups):
         if a.allow_name:
@@ -1184,11 +1189,6 @@ def _session_records(sessions_dir, keep_names=()):
 def _transfer_refusal(reg, name, target, caller, records):
     """Return the failed transfer rule, or None for an authorized direct caller."""
     entry = reg["indexes"][name]
-    from . import policy
-    if entry.get("group") in policy.load().enforced:
-        why = indexes.enforced_refusal(reg, caller, name, "transfer")
-        if why:
-            return why
     if caller.kind in ("delegated", "untrusted"):
         return "refused: %s caller may not transfer an index" % ("an untrusted" if caller.kind == "untrusted" else "a delegated")
     if caller.kind == "owner":
@@ -1207,7 +1207,7 @@ def _transfer_refusal(reg, name, target, caller, records):
     if target != caller.session[1]:
         return "refused: an orphan may be claimed only by the target session itself"
     why = indexes.read_refusal(reg, indexes.Caller("session", (records[target][0], target)), name)
-    if why:
+    if why and why != indexes.NEEDS_PRESENCE:
         return "refused: the target session cannot read the index: %s" % why
     return None
 
@@ -1224,13 +1224,14 @@ def _transfer_access_refusal(before, after, ids, records):
     for sid in dict.fromkeys(ids):
         caller = indexes.Caller("session", (records.get(sid, ("",))[0], sid))
         for index_name in sorted(indexes.all_entries(after)):
-            if (indexes.read_refusal(before, caller, index_name) is not None
+            if (indexes.read_refusal(before, caller, index_name) not in (None, indexes.NEEDS_PRESENCE)
                     and indexes.read_refusal(after, caller, index_name) is None):
                 return "refused: session %s would gain read access to index %r" % (sid, index_name)
     return None
 
 
-def transfer_index(name, to_session, add_transcripts=(), dry_run=False, sessions_dir=None):
+def transfer_index(name, to_session, add_transcripts=(), dry_run=False, sessions_dir=None,
+                   presence_checked=False):
     """Hand index `name` to `to_session` under `_transfer_refusal`'s rules; returns the message to
     print. Raises Refused when the transfer is not allowed or cannot be verified. With dry_run it
     makes every check and writes nothing."""
@@ -1313,6 +1314,15 @@ def transfer_index(name, to_session, add_transcripts=(), dry_run=False, sessions
             why = _transfer_access_refusal(reg, after, [to_session, *add_transcripts], records)
             if why:
                 raise Refused(why)
+        if indexes.is_enforced(name, entry.get("group")):
+            why = indexes.enforced_refusal(reg, caller, name, "transfer")
+            if why and why != indexes.NEEDS_PRESENCE:
+                raise Refused(why)
+            if not dry_run and not presence_checked and why == indexes.NEEDS_PRESENCE:
+                try:
+                    presence.require("transfer", "%s to %s" % (name, new_name), caller)
+                except presence.PresenceRefused as exc:
+                    raise Refused(str(exc)) from exc
         if not dry_run:
             if entry_file.read_bytes() != text:
                 raise Refused("refused: registry entry changed during transfer; nothing was changed")
@@ -1383,11 +1393,14 @@ def main(argv):
                 return _fail("usage: fleetwatch index %s NAME%s" % (verb, {
                     "retag": " [--all]", "forget": " SESSION_ID [--force]"}.get(verb, "")))
             reg = indexes.load_registry()
-            _guard(reg, rest[0])
-            if verb == "forget" and rest[0] in reg["indexes"]:
-                why = indexes.refresh().owner_refusal(reg, rest[0])
-                if why:
-                    raise Refused(why)
+            if verb in ("triage", "forget"):
+                _guard(reg, rest[0], prompt=False)
+                if verb == "forget" and rest[0] in reg["indexes"]:
+                    why = indexes.refresh().owner_refusal(reg, rest[0], "forget", prompt=False)
+                    if why and why != indexes.NEEDS_PRESENCE:
+                        raise Refused(why)
+            else:
+                _guard(reg, rest[0])
         if verb in ("retag", "discover", "triage", "forget"):
             indexes.refresh().main([verb] + rest)
             return 0

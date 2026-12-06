@@ -53,6 +53,11 @@ Changing a pinned index's registry group does not remove enforcement. The approv
 streamed over stdin to a fixed root command, installed through an adjacent root-owned temporary
 file, and compared after installation. A mismatch restores the previous bytes.
 
+An enforced index's owner session reads without a prompt only when the entry records its
+session ID and the process binding succeeds. Changes, including a transfer by that session,
+require one presence prompt naming the action. A terminal owner can pass the same check.
+Listings and dry runs do not prompt; handover prompts once for the enforced indexes it moves.
+
 This boundary guards fleetwatch's own commands. A process running as the same user can still
 read index files directly from disk. Use filesystem permissions or encryption if those files
 must be protected from other processes running under the same account.

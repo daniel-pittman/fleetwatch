@@ -100,10 +100,13 @@ also pins its current index names in the policy; `release GROUP` removes those p
 `fleetwatch presence enforce --index NAME` pins one index by name.
 `fleetwatch presence grant GROUP --reader OTHER_GROUP` or `--extra-reader INDEX=SESSION`
 adds read grants for that group; `revoke` removes a grant, and `release` removes enforcement.
-An enforced index lets its owner session through silently. Other authorized callers must pass
-the presence check, including the owner at a terminal. `fleetwatch doctor` reports policy
-trust, enforced groups, the pinned key fingerprint, and presence availability when enforcement
-is active. A default install with no policy reports that no groups are enforced. See
+An enforced index lets its owner session read silently only when its process is bound and the
+entry records its session ID. Other authorized reads require presence, including reads by the
+owner at a terminal. Changing an enforced index requires one presence check for the named action;
+handover asks once for all enforced indexes it moves. Listings and dry runs never prompt.
+`fleetwatch doctor` reports policy trust, enforced groups, the pinned key fingerprint, and presence
+availability when enforcement is active. A default install with no policy reports that no groups
+are enforced. See
 [SECURITY.md](SECURITY.md#boundary-enforced-groups) for the boundary's scope.
 
 **The plugin cache sweep.** Claude Code's plugin updater leaves a full clone of each marketplace plugin it checks in a `temp_git_*` or `temp_subdir_*` folder under `~/.claude/plugins/cache` and never removes it; one machine had 374 of them (698 MB) after 25 days, and nothing reads them. `fleetwatch plugins sweep` removes only entries directly under that folder whose whole name matches `temp_(git|subdir)_<13 digits>_<6 lowercase letters or digits>` with an optional `.clone`, that are real directories (a symbolic link is skipped, never followed or removed), and that were last modified more than 24 hours ago. It removes each by its own path, does not follow links inside it, logs each removal with the count and bytes freed, and goes on after a folder it cannot remove (exit 1 at the end). `--dry-run` prints what it would remove and changes nothing. It refuses to run if the cache folder resolves outside your home folder. `fleetwatch plugins schedule install|remove|status` writes the daily job; `fleetwatch install` installs it with the others. This works around a missing cleanup in the updater; it does not touch the named plugin folders beside the temp ones.
@@ -1107,9 +1110,11 @@ for device owner authentication once with an action-specific reason, then signs 
 with the Secure Enclave key. fleetwatch verifies the signature against the pinned public key.
 Each action requires a new prompt. A user cancellation, timeout, or failed check refuses the action.
 
-Claude session records used for caller classification are bound to a live `claude` process by pid,
-kernel start time, ancestry and the available Claude environment markers. A copied or stale record
-does not confer session rights.
+Claude session records are classified by ancestry. On macOS, process binding checks the pid,
+kernel start time, ancestry and available Claude environment markers, including Node hosted
+Claude. Failed or unavailable binding prevents silent owner reads of enforced indexes; ordinary
+session rights for unenforced indexes remain available. A terminal owner's challenge names the
+owner, the terminal device when available, and the caller's pid and kernel start time.
 
 ## Privacy and trust
 

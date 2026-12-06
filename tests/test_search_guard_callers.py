@@ -7,7 +7,7 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
-from fleetwatch import index_cli, indexes, search_cmd
+from fleetwatch import index_cli, indexes, policy, search_cmd
 from fleetwatch.memory import routing
 from fleetwatch.memory import refresh
 
@@ -41,9 +41,6 @@ class CallerGuardTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.paths = {"sessions": folder.name}
-        # These synthetic ancestry tests exercise classification after a valid binding.
-        # test_presence covers a binding refusal separately.
-        self.enterContext(mock.patch.object(indexes.procbind, "bound", return_value=(True, "bound")))
 
     def caller(self, tree, env=None, tty=True):
         return indexes.classify_caller(self.paths, tree, 600, env or {}, Terminal(tty))
@@ -104,11 +101,39 @@ class CallerGuardTests(unittest.TestCase):
         (Path(self.paths["sessions"]) / "500.json").write_text(json.dumps(
             {"name": "Owner", "sessionId": "owner-id", "pid": 500}))
         caller = self.caller(Tree({600: 500, 500: 1}, {500: "/opt/bin/claude"}))
-        self.assertEqual(caller, indexes.Caller("session", ("Owner", "owner-id"), None))
+        self.assertEqual(caller.kind, "session")
+        self.assertEqual(caller.session, ("Owner", "owner-id"))
+        self.assertFalse(caller.bound)
         self.assertIsNone(self.refusal(caller, "private"))
         node = Tree({600: 500, 500: 1}, {500: "/usr/bin/node"})
         node.process_args = lambda pid: "node /opt/claude/cli.js" if pid == 500 else None
         self.assertEqual(self.caller(node).kind, "session")
+
+    def test_linux_session_keeps_legacy_read_rights_but_not_silent_enforced_access(self):
+        (Path(self.paths["sessions"]) / "500.json").write_text(json.dumps(
+            {"name": "Owner", "sessionId": "owner-id", "pid": 500}))
+        tree = Tree({600: 500, 500: 1}, {500: "/opt/bin/claude"})
+        with mock.patch.object(indexes.procbind.sys, "platform", "linux"):
+            caller = self.caller(tree)
+        self.assertEqual(caller.kind, "session")
+        self.assertFalse(caller.bound)
+        self.assertIsNone(self.refusal(caller, "private"))
+        rules = policy.Policy(True, frozenset({"private"}))
+        with mock.patch.object(policy, "load", return_value=rules):
+            self.assertIsNotNone(self.refusal(caller, "private"))
+
+    def test_npm_claude_session_keeps_legacy_read_rights(self):
+        (Path(self.paths["sessions"]) / "500.json").write_text(json.dumps(
+            {"name": "Owner", "sessionId": "owner-id", "pid": 500,
+             "procStart": "Tue Nov 14 22:13:20 2023"}))
+        tree = Tree({600: 500, 500: 1}, {500: "/usr/bin/node"})
+        tree.process_args = lambda pid: "node /opt/claude-code/cli.js" if pid == 500 else None
+        with mock.patch.object(indexes.procbind.sys, "platform", "darwin"), \
+                mock.patch.object(indexes.procbind, "start_time", return_value=1_700_000_000):
+            caller = self.caller(tree)
+        self.assertEqual(caller.kind, "session")
+        self.assertTrue(caller.bound)
+        self.assertIsNone(self.refusal(caller, "private"))
 
     def test_claude_ancestor_without_a_usable_record_is_untrusted_even_with_a_tty(self):
         records = {"missing": None, "unparsable": "{not json", "nameless": '{"sessionId": "x-id"}',

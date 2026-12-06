@@ -122,12 +122,17 @@ give the index a denylist, which matches a name in any case.
 
 The macOS presence helper uses LocalAuthentication once, then signs a fresh challenge with the
 same evaluated context and a Secure Enclave P-256 key. The challenge contains a random nonce,
-action, target, session name and ID, caller pid and kernel start time, and UTC time. The Python
+action, target, session name and ID (or "owner at terminal" and its terminal device), caller pid
+and kernel start time, and UTC time. The Python
 verifier checks the DER signature against the public key pinned in the trusted policy. The helper
 path also comes from that policy. There is no proof cache.
 
-Session rights require the session record to name a live Claude ancestor with the same pid and
-kernel start time. A mismatched `CLAUDE_PID` or `CLAUDE_CODE_SESSION_ID` refuses the binding.
+Session classification follows the session record and Claude ancestry on each platform. On macOS,
+binding checks the pid, kernel start time, ancestry, and available environment markers. A
+mismatched `CLAUDE_PID` or `CLAUDE_CODE_SESSION_ID` refuses binding. Only a bound session whose
+ID matches `owner_session_id` silently reads an enforced index. When binding is unavailable,
+the session retains ordinary access to unenforced indexes and needs presence for enforced reads.
+Listings and dry runs never prompt; a handover prompts once for all enforced indexes it moves.
 
 ## Trust groups
 
