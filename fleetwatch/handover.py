@@ -5,7 +5,6 @@ transfers the indexes the caller owns. `--from SESSION` (run from the receiving 
 SESSION has ended) pulls the same things and claims the indexes through the orphan rule. Items
 move first; an index refused by the transfer rules is reported and never undoes them."""
 import argparse
-import inspect
 import os
 import sys
 
@@ -74,11 +73,7 @@ def _move_indexes(args, caller, other, handing, sessions_dir, out, err):
         print("indexes refused: %s" % reason, file=err)
         return 0, 0, "the index step was refused: " + reason
     names = list(dict.fromkeys(args.index)) or owned
-    # transfer_index takes sessions_dir only in newer releases; checking the signature, rather than
-    # retrying on TypeError, never runs a transfer twice when the TypeError came from inside it.
-    extra = {}
-    if sessions_dir and "sessions_dir" in inspect.signature(index_cli.transfer_index).parameters:
-        extra["sessions_dir"] = sessions_dir
+    extra = {"sessions_dir": sessions_dir} if sessions_dir else {}
     moved = refused = 0
     for name in names:
         if name not in owned:
