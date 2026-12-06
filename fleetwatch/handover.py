@@ -146,7 +146,8 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
             print("fleetwatch handover: %s" % data.clean(str(exc))[:500], file=err)
             done = {"todo": exc.counts.get("todo", 0), "question": exc.counts.get("question", 0), "index": 0}
             print(_summary(done, 0, handing, other_label, False,
-                           ["the questions did not move and no index was tried"]), file=out)
+                           ["the questions did not move" + ("" if args.no_index else " and no index was tried")]),
+                  file=out)
             return exc.code
         _print_items(lines, args.dry_run, out)
         done = {"todo": counts["todo"], "question": counts["question"], "index": 0}

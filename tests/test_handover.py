@@ -195,6 +195,10 @@ class HandTo(Handover):
         self.assertEqual(self.load(self.mine)["upcoming"], [])
         self.assertEqual([x["id"] for x in self.load(self.mine)["questions"]], ["aa11bb22"])
         self.assertEqual(self.index()["owner_session_id"], ME)
+        self.put(self.mine, "Widget Docs", ME, upcoming=[{"what": "one more", "due": "2026-12-14", "id": "12121212"}],
+                 questions=[{"q": "Which form, A or B?", "id": "aa11bb22"}])
+        code, out, _ = self.handover("--to", "Billing API", "--no-index")
+        self.assertEqual((code, out.splitlines()[-1]), (2, "handed 1 to-do to Billing API; the questions did not move"))
 
     def test_index_option_refuses_an_index_the_holder_does_not_own(self):
         # B7: with --to the holder is the caller; gadget belongs to Billing API.
