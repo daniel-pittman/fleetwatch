@@ -54,8 +54,9 @@ ONE_LINE = "one line only: no newline, tab or other control character"
 _BREAKS = {"Cc", "Zl", "Zp"}
 
 # What Ctrl-T on a session types when settings.toml `[jump] review_message` is unset or unusable.
-DEFAULT_REVIEW_MESSAGE = ("Please go through your pending questions and your overdue and upcoming to-dos with me "
-                          "one at a time, using the AskUserQuestion tool, and give me the context for each.")
+DEFAULT_REVIEW_MESSAGE = ("Please go through your pending questions and only the to-dos that are overdue or due "
+                          "today with me, one at a time, using the AskUserQuestion tool, and give me the context "
+                          "for each. Leave to-dos due later for another time.")
 
 # fresh_state's answer when the registry does not settle which session the process is.
 AMBIGUOUS = object()
