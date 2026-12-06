@@ -22,7 +22,7 @@ from pathlib import Path
 
 import yaml
 
-from . import data, write_status
+from . import data, procbind, write_status
 from .settings import is_protected, tilde  # noqa: F401  (re-exported: the index commands import it from here)
 
 DATA_ITEMS = ("corpus", "index", "state", "scan-report.md", "logs")
@@ -155,8 +155,14 @@ def classify_caller(paths=None, ppids=None, start_pid=None, environ=None, stdin=
             if isinstance(record, dict) and isinstance(record.get("name"), str) and \
                     record["name"].strip() and isinstance(record.get("sessionId"), str) and \
                     record["sessionId"]:
-                session = (data.clean(record["name"]).strip(), record["sessionId"])
-                session_pid = pid
+                if record.get("pid") != pid:
+                    return Caller("untrusted", sign="session record pid does not match its file")
+                matched, why = procbind.bound(record, first_pid, ancestry=ppids, environ=environ)
+                if matched:
+                    session = (data.clean(record["name"]).strip(), record["sessionId"])
+                    session_pid = pid
+                else:
+                    return Caller("untrusted", sign="session record is not process-bound: " + why)
         if session is None and claude_process and not _usable_record(path):
             claude_without_record = True
         pid = ppids.get(pid)

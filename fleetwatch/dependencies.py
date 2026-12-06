@@ -419,6 +419,10 @@ FOLDERS = (
 )
 
 TOOLS = (
+    Tool("swiftc", "building the macOS presence helper during presence setup",
+         "presence setup cannot build its helper", platforms=("darwin",)),
+    Tool("sudo", "installing the macOS presence helper and key as root",
+         "presence setup cannot install its files", platforms=("darwin",)),
     Tool("claude", "resuming a session; the session tagger during an index refresh",
          "Resume cannot reopen a session, and a refresh needs --no-tag"),
     Tool("gh", "watches (read-only GitHub calls with your login)", "watches report a lookup error"),

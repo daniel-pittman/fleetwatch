@@ -41,6 +41,9 @@ class CallerGuardTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.paths = {"sessions": folder.name}
+        # These synthetic ancestry tests exercise classification after a valid binding.
+        # test_presence covers a binding refusal separately.
+        self.enterContext(mock.patch.object(indexes.procbind, "bound", return_value=(True, "bound")))
 
     def caller(self, tree, env=None, tty=True):
         return indexes.classify_caller(self.paths, tree, 600, env or {}, Terminal(tty))
@@ -84,7 +87,7 @@ class CallerGuardTests(unittest.TestCase):
 
     def test_agent_inside_session_is_delegated_and_cannot_read_protected_group(self):
         (Path(self.paths["sessions"]) / "500.json").write_text(json.dumps(
-            {"name": "Owner", "sessionId": "owner-id"}))
+            {"name": "Owner", "sessionId": "owner-id", "pid": 500}))
         caller = self.caller(Tree({600: 550, 550: 500, 500: 1},
                                   {550: "/opt/bin/codex", 500: "/opt/bin/claude"}),
                              {"CODEX_SANDBOX": "1"}, tty=False)
@@ -99,7 +102,7 @@ class CallerGuardTests(unittest.TestCase):
 
     def test_claude_process_with_session_file_keeps_direct_session_rights(self):
         (Path(self.paths["sessions"]) / "500.json").write_text(json.dumps(
-            {"name": "Owner", "sessionId": "owner-id"}))
+            {"name": "Owner", "sessionId": "owner-id", "pid": 500}))
         caller = self.caller(Tree({600: 500, 500: 1}, {500: "/opt/bin/claude"}))
         self.assertEqual(caller, indexes.Caller("session", ("Owner", "owner-id"), None))
         self.assertIsNone(self.refusal(caller, "private"))
@@ -125,13 +128,13 @@ class CallerGuardTests(unittest.TestCase):
 
     def test_a_claude_ancestor_with_a_record_higher_up_still_resolves_to_that_session(self):
         (Path(self.paths["sessions"]) / "500.json").write_text(json.dumps(
-            {"name": "Owner", "sessionId": "owner-id"}))
+            {"name": "Owner", "sessionId": "owner-id", "pid": 500}))
         tree = Tree({600: 550, 550: 500, 500: 1}, {550: "/opt/bin/claude", 500: "/opt/bin/claude"})
         self.assertEqual(self.caller(tree).kind, "session")
 
     def test_versioned_claude_and_hosted_claude_never_downgrade(self):
         (Path(self.paths["sessions"]) / "600.json").write_text(json.dumps(
-            {"name": "Owner", "sessionId": "owner-id"}))
+            {"name": "Owner", "sessionId": "owner-id", "pid": 600}))
         for command, args in (("/opt/claude-v2.1.0", None),
                               ("/usr/bin/node", "node claude.js codex agy"),
                               ("/usr/bin/electron", "electron claude --codex")):
@@ -143,7 +146,7 @@ class CallerGuardTests(unittest.TestCase):
 
     def test_node_companion_under_claude_plugins_is_delegated(self):
         (Path(self.paths["sessions"]) / "500.json").write_text(json.dumps(
-            {"name": "Owner", "sessionId": "owner-id"}))
+            {"name": "Owner", "sessionId": "owner-id", "pid": 500}))
         tree = Tree({600: 550, 550: 500, 500: 1},
                     {550: "/usr/bin/node", 500: "/opt/bin/claude"})
         tree.process_args = lambda pid: (
@@ -154,7 +157,7 @@ class CallerGuardTests(unittest.TestCase):
 
     def test_agent_ancestor_above_matched_session_is_delegated(self):
         (Path(self.paths["sessions"]) / "550.json").write_text(json.dumps(
-            {"name": "Owner", "sessionId": "owner-id"}))
+            {"name": "Owner", "sessionId": "owner-id", "pid": 550}))
         tree = Tree({600: 550, 550: 500, 500: 1},
                     {550: "/tmp/claude", 500: "/opt/bin/codex"})
         caller = self.caller(tree)
@@ -163,7 +166,7 @@ class CallerGuardTests(unittest.TestCase):
 
     def test_planted_session_file_for_shell_pid_does_not_raise_trust(self):
         (Path(self.paths["sessions"]) / "600.json").write_text(json.dumps(
-            {"name": "Owner", "sessionId": "owner-id"}))
+            {"name": "Owner", "sessionId": "owner-id", "pid": 600}))
         tree = Tree({600: 1}, {600: "/bin/bash"})
         tree.process_args = lambda pid: "bash -c 'echo claude'" if pid == 600 else None
         with mock.patch.dict(os.environ, {"FLEETWATCH_SESSIONS_DIR": self.paths["sessions"]}):

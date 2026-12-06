@@ -118,6 +118,17 @@ a known acronym. A name written wholly in capitals, an all-capital surname on it
 surname that is also a common acronym stay in the text. Where names must stay out of an index,
 give the index a denylist, which matches a name in any case.
 
+## Presence and process binding
+
+The macOS presence helper uses LocalAuthentication once, then signs a fresh challenge with the
+same evaluated context and a Secure Enclave P-256 key. The challenge contains a random nonce,
+action, target, session name and ID, caller pid and kernel start time, and UTC time. The Python
+verifier checks the DER signature against the public key pinned in the trusted policy. The helper
+path also comes from that policy. There is no proof cache.
+
+Session rights require the session record to name a live Claude ancestor with the same pid and
+kernel start time. A mismatched `CLAUDE_PID` or `CLAUDE_CODE_SESSION_ID` refuses the binding.
+
 ## Trust groups
 
 `index transfer NAME --to-session SESSION_ID` changes the owner recorded in the index's

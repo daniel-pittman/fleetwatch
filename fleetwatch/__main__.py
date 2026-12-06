@@ -30,6 +30,7 @@ def build_parser():
                "  install [--dry-run] install and start every scheduled job, retiring older ones\n"
                "  uninstall           stop and remove every scheduled job\n"
                "  doctor [--fix]      check every job, folder and program fleetwatch relies on\n"
+               "  presence setup      install a local Secure Enclave presence key (macOS)\n"
                "  search, index       session memory (need the search and memory extras)")
     p.add_argument("--window", type=data.parse_window, default=data.parse_window("24h"),
                    help="activity window, e.g. 90m, 6h, 3d (default 24h)")
@@ -93,6 +94,9 @@ def main(argv=None):
     if argv[:1] == ["write-status"]:
         from . import write_status
         return write_status.main(argv[1:])
+    if argv[:1] == ["presence"]:
+        from . import presence
+        return presence.main(argv[1:])
     if argv[:1] == ["status"]:
         from . import status
         return status.main(argv[1:])
