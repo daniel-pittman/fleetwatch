@@ -1178,7 +1178,7 @@ def _transfer_refusal(reg, name, target, caller, records):
     """Return the failed transfer rule, or None for an authorized direct caller."""
     entry = reg["indexes"][name]
     if caller.kind in ("delegated", "untrusted"):
-        return "refused: a %s caller may not transfer an index" % caller.kind
+        return "refused: %s caller may not transfer an index" % ("an untrusted" if caller.kind == "untrusted" else "a delegated")
     if caller.kind == "owner":
         return None
     if caller.kind != "session" or not caller.session:
