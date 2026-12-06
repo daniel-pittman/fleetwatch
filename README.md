@@ -563,9 +563,14 @@ fleetwatch status todo edit abcd1234 --due 2026-12-17
 fleetwatch status todo edit abcd1234 --text "Send the signed form" --kind meeting
 fleetwatch status todo done abcd1234
 fleetwatch status todo remove abcd1234
+fleetwatch status todo move abcd1234 --to "Billing API"
+fleetwatch status todo move --all --to "Billing API"
+fleetwatch status todo pull abcd1234 --from "Billing API"
 fleetwatch status question add "Which form?"
 fleetwatch status question edit abcd1234 --text "Which form, A or B?"
 fleetwatch status question answer abcd1234
+fleetwatch status question move abcd1234 --to "Billing API"
+fleetwatch status question pull --all --from "Billing API"
 fleetwatch status clear --upcoming
 fleetwatch status clear --questions
 ```
@@ -573,6 +578,12 @@ fleetwatch status clear --questions
 `done`, `remove` and `answer` accept an item ID prefix of at least four characters or a unique part of its text. An empty or ambiguous match is refused, with candidates listed. `todo remove` and `clear` are intentional removals. `fleetwatch status clear --upcoming` explicitly clears every `upcoming` item without `--drop`. Use `show` first to review the current file.
 
 `done`, `remove`, `answer` and both `edit` commands take an ID or a unique part of the text. `todo edit` changes only the fields given (`--due`, `--text`, `--kind`), keeps the item's ID, and prints what changed, for example `changed abcd1234: due 2026-12-04 -> 2026-12-11`. It cannot clear a due date, and it accepts a later one without `--change`. A stored to-do with no due date needs `--due` with any edit. `question add` and `question edit --text` refuse empty text. `question edit --text` rewords a question and keeps its ID and `since`. An edit that changes nothing says so, exits 0 and writes nothing; an unknown ID exits nonzero and changes nothing.
+
+`todo move` and `question move` hand an item to another session in one step. `MATCH` works as it does for `done` (an ID, an ID prefix of at least four characters, or unique text), or `--all` moves every to-do or question. `--to` takes a session name or session ID. The item lands in the receiver's status file with the same ID, text, due date, kind and every other field, plus a `moved_from` stamp (`session`, `sessionId`, `at`) naming the session that held it; a later move overwrites the stamp. The command prints one line per item, for example `moved todo abcd1234 to Billing API: send the signed form`.
+
+`todo pull` and `question pull` take items from a session that is no longer running (`--from SESSION`, with `MATCH` or `--all`). A running holder is refused: ask that session to `move` the item instead.
+
+A move writes the receiver's file first and then removes the item from the holder's, under one lock. A crash between the two leaves the item on both boards, never on neither, and running the same command again finishes the removal. If the receiver already holds a different item with that ID, the command refuses and shows both texts. It also exits 2 when the session is unknown, has never reported status, is the caller itself, or the match is empty or ambiguous. Nothing is written in any of these cases.
 
 `todo add` requires `--due`. Stored undated items still appear under **Needs a date** and can be carried through single changes. Finish one with `fleetwatch status todo done ID-OR-TEXT`, or include it with a `due` date in a full write.
 
@@ -594,7 +605,7 @@ echo '{"working_on": "adding retry to the invoice job", "questions": ["Should re
 - A session that already has a status file and is renamed onto a stopped session's name keeps its own file. On its next write the stopped session's open upcoming items, questions and watches are carried into it, keeping their IDs (an item whose ID it already holds, a done item, and a watch it already declares are skipped), and the write prints what was carried. The stopped file is moved to `.pruned/` unchanged, where `fleetwatch prune --restore NAME` can bring it back once no newer file holds that name.
 - Every stored upcoming item is protected from silent removal, completion by omission, or postponement. Pass `--drop ID-OR-TEXT` for an intentional removal. Pass `--change ID-OR-TEXT` to postpone an item or change its text or kind. An open item with a due date must keep a due date, even with `--change`. The command reports removed questions, upcoming items and reminders.
 - Include an item with `done: true` in a full write to mark explicit completion, just like `fleetwatch status todo done`. A completion needs no `--drop` or due date, even if the stored date is unreadable.
-- An `upcoming` item accepts `what`, `due`, `kind`, `id` and `done`. A date under `when`, `date`, `by` or `deadline` gets "did you mean due?". Unknown keys and unknown kinds are refused.
+- An `upcoming` item accepts `what`, `due`, `kind`, `id`, `done` and `moved_from` (set by `status todo move`); a question object takes `q`, `since`, `id` and `moved_from`. A date under `when`, `date`, `by` or `deadline` gets "did you mean due?". Unknown keys and unknown kinds are refused.
 - It refuses, exit 3 with nothing written, when the calling session looks like a helper. That includes a registry name that matches a worktree or run ID (`wt-`, `run-`, `t<N>-`, a bare ID) or an entrypoint starting with `sdk-`. The session that started the helper reports for it. `--force` writes anyway.
 - An interactive session with a generated name reports under its folder name and the first eight characters of its session ID, such as `billing abcd1234`. The board marks it `unnamed: /rename it`. After `/rename`, the next write moves the file to the chosen name.
 - `--print-path` prints the target path. `--dry-run` prints the JSON it would write; the helper refusal applies to it too, so use `--force` to preview as a helper. `--sessions-dir` and `--status-dir` override the folders.
