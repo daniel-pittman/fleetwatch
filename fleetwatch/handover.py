@@ -56,7 +56,7 @@ def _move_indexes(args, caller, other, handing, sessions_dir, out, err):
     None); prints one line each. Only indexes the holder owns move: with --to the caller, with
     --from the ended session. `sessions_dir` is the session records folder the caller named, or None."""
     try:
-        from . import index_cli
+        from . import index_cli, indexes, policy
     except ImportError as exc:
         reason = "indexes need the optional dependencies (%s)" % exc
         if args.index:
@@ -81,6 +81,14 @@ def _move_indexes(args, caller, other, handing, sessions_dir, out, err):
             print("index %s: refused: %s does not own it" % (write_status.shown(name, 80), holder_label), file=err)
             refused += 1
             continue
+        reg = indexes.load_registry()
+        if (reg["indexes"].get(name) or {}).get("group") in policy.load().enforced:
+            boundary_caller = indexes.Caller("session", (caller["name"], caller["sid"]))
+            why = indexes.enforced_refusal(reg, boundary_caller, name, "handover")
+            if why:
+                print("index %s: %s" % (name, why), file=err)
+                refused += 1
+                continue
         try:
             line = index_cli.transfer_index(name, target, [holder_sid], args.dry_run, **extra)
         except (index_cli.Refused, index_cli.IndexesError) as exc:

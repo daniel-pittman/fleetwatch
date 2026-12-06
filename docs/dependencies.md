@@ -33,6 +33,8 @@ All optional: a missing one is a warning, and doctor still exits 0.
 
 | Program | Used for | Without it | Platforms |
 |---|---|---|---|
+| `sudo` | copying a proposed boundary policy as root | presence policy changes cannot be installed | all |
+| `/usr/bin/install` | installing a root-owned boundary policy | presence policy changes cannot be installed | all |
 | `claude` | resuming a session; the session tagger during an index refresh | Resume cannot reopen a session, and a refresh needs --no-tag | all |
 | `gh` | watches (read-only GitHub calls with your login) | watches report a lookup error | all |
 | `rsync` | the archive copy | the archive copies with Python instead | all |

@@ -1432,8 +1432,12 @@ def owner_refusal(reg, name, action="remove sessions from"):
     """Why the calling session may not change index `name` (`action` names the change in the
     refusal), or None. Reading is not enough: only the owner at an interactive terminal or the
     session that owns the index may."""
-    from fleetwatch import indexes
+    from fleetwatch import indexes, policy
     caller = indexes.classify_caller()
+    if (indexes.all_entries(reg).get(name) or {}).get("group") in policy.load().enforced:
+        why = indexes.enforced_refusal(reg, caller, name, action)
+        if why:
+            return why
     owner_id = (indexes.all_entries(reg).get(name) or {}).get("owner_session_id")
     # An explicit owner id names the one session that may change the index; a session merely
     # listed in its transcripts.sessions may read it but not change it.

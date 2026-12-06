@@ -22,7 +22,7 @@ from pathlib import Path
 
 import yaml
 
-from . import data, write_status
+from . import data, policy, presence, write_status
 from .settings import is_protected, tilde  # noqa: F401  (re-exported: the index commands import it from here)
 
 DATA_ITEMS = ("corpus", "index", "state", "scan-report.md", "logs")
@@ -254,6 +254,44 @@ def group_readers(reg, group):
     return [str(x) for x in (g.get("readers") or [])]
 
 
+def enforced_refusal(reg, caller, target, action="read", rules=None):
+    """Return a refusal for a boundary-enforced index, or None after its presence gate."""
+    entry = all_entries(reg).get(target) or {}
+    group = entry.get("group")
+    rules = rules if rules is not None else policy.load()
+    if group not in rules.enforced:
+        return None
+    if not isinstance(caller, Caller):
+        caller = classify_caller() if caller is None else Caller("session", caller)
+    owner_id = entry.get("owner_session_id")
+    is_owner_session = (caller.kind == "session" and caller.session and
+                        (str(owner_id) == str(caller.session[1]) if owner_id else
+                         target in owned_by(reg, *caller.session)))
+    if is_owner_session:
+        return None
+    available, reason = presence.available()
+    if not available:
+        return "refused: boundary presence unavailable: %s" % reason
+    if action == "read" and caller.kind != "owner":
+        grant = rules.grants.get(group, {})
+        allowed = False
+        if caller.kind == "session" and caller.session:
+            name, sid = caller.session
+            extra = grant.get("extra_readers", {}).get(target, [])
+            mine = owned_by(reg, name, sid)
+            caller_groups = {all_entries(reg)[n].get("group") for n in mine
+                             if all_entries(reg)[n].get("kind") != "plain"}
+            readers = grant.get("readers", [])
+            allowed = name in extra or sid in extra or "*" in readers or bool(caller_groups & set(readers))
+        if not allowed:
+            return "refused: index %r is in boundary-enforced group %r; no trusted policy grant" % (target, group)
+    try:
+        presence.require(action, target, caller)
+    except presence.PresenceRefused as exc:
+        return str(exc)
+    return None
+
+
 def read_refusal(reg, caller, target, protected=None):
     """Why the caller may not read index `target`, or None when it may. An index in a
     protected group is readable only by its owner session and the sessions its entry names
@@ -261,6 +299,10 @@ def read_refusal(reg, caller, target, protected=None):
     indexer settings' protected groups."""
     if not isinstance(caller, Caller):
         caller = classify_caller() if caller is None else Caller("session", caller)
+    group = (all_entries(reg).get(target) or {}).get("group")
+    rules = policy.load()
+    if group in rules.enforced:
+        return enforced_refusal(reg, caller, target, rules=rules)
     if caller.kind == "owner":
         return None
     entry = all_entries(reg).get(target) or {}
