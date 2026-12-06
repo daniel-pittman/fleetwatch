@@ -293,11 +293,11 @@ def _write(paths, writes, doc, aside, stamp, parked):
     return parked
 
 
-def _my_doc(paths, name, unnamed, sid, now):
+def _my_doc(paths, name, unnamed, sid, now, caller=None):
     """The caller's own status document, ready to change: (doc, took over from, files to set aside).
     Call it holding the status lock."""
     taken, aside = [], []
-    doc = write_status.current(paths["status"], name, sid, paths["sessions"], taken, aside)
+    doc = write_status.current(paths["status"], name, sid, paths["sessions"], taken, aside, caller)
     if not isinstance(doc, dict):
         raise write_status.StatusError("status file is not an object", 2)
     doc = dict(doc)
@@ -310,7 +310,7 @@ def _my_doc(paths, name, unnamed, sid, now):
     return doc, taken, aside
 
 
-def transfer_items(paths, name, unnamed, sid, other, action, now=None, dry_run=False):
+def transfer_items(paths, name, unnamed, sid, other, action, now=None, dry_run=False, caller=None):
     """Move (action "move") or pull (action "pull") every to-do and question between the caller and
     the session `other` (a name or session ID): the same code as `status todo|question move|pull
     --all`, except that an empty list is not an error. Returns ({"todo": n, "question": n}, lines),
@@ -319,11 +319,15 @@ def transfer_items(paths, name, unnamed, sid, other, action, now=None, dry_run=F
     counts, lines = {}, []
 
     def notes(parked):
-        return ["moved the stopped session %s's status file aside to %s"
-                % (write_status.shown(old_sid), write_status.shown(path, 500)) for old_sid, path, _ in parked or []]
+        # parked is None until the caller's own file is written; only then did a takeover happen
+        if parked is None:
+            return []
+        out = [write_status.aside_line(old_sid, path) for old_sid, path, _ in parked]
+        out += [write_status.took_over_line(old_sid) for old_sid in taken]
+        return out + write_status.carry_watch_state(taken + [old_sid for old_sid, _p, _c in parked], sid)
 
     with write_status.locked(paths["status"]):
-        doc, taken, aside = _my_doc(paths, name, unnamed, sid, now)
+        doc, taken, aside = _my_doc(paths, name, unnamed, sid, now, caller)
         write_status.ensure_ids(doc)
         parked = None
         for command in ("todo", "question"):
@@ -339,7 +343,7 @@ def transfer_items(paths, name, unnamed, sid, other, action, now=None, dry_run=F
                 raise PartialTransfer(exc, counts, lines + notes(parked)) from exc
             counts[command] = len(message.splitlines())
             lines += message.splitlines()
-    return counts, lines + notes(parked)
+        return counts, lines + notes(parked)
 
 
 _NOTHING = "nothing to change"
@@ -443,7 +447,8 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
         name, unnamed = write_status.status_name(rec)
         sid = rec["sessionId"]
         with write_status.locked(paths["status"]):
-            doc, taken, aside = _my_doc(paths, name, unnamed, sid, now)
+            doc, taken, aside = _my_doc(paths, name, unnamed, sid, now,
+                                        write_status.Caller(rec, ppids, paths.get("projects")))
             if args.command == "show":
                 _show(doc if args.json else write_status.ensure_ids(copy.deepcopy(doc)), out, args.json)
                 return 0
@@ -516,16 +521,17 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
             parked = _write(paths, writes, doc, aside, stamp, None) or []
             if not any(place is None for _, place in writes):
                 taken = []
+            unmoved = write_status.carry_watch_state(taken + [old_sid for old_sid, _p, _c in parked], sid)
         print(message, file=out)
         for old_sid, path, items in parked:
-            print("moved the stopped session %s's status file aside to %s"
-                  % (write_status.shown(old_sid), write_status.shown(path, 500)), file=out)
+            print(write_status.aside_line(old_sid, path), file=out)
             note = write_status.carried_note(old_sid, items)
             if note:
                 print(note, file=out)
         if taken:
-            print("took over status file from session %s (no longer running)" % write_status.shown(taken[0]),
-                  file=out)
+            print(write_status.took_over_line(taken[0]), file=out)
+        for line in unmoved:
+            print("fleetwatch status: warning: " + line, file=err)
         return 0
     except (write_status.StatusError, OSError, ValueError) as exc:
         print("fleetwatch status: %s" % data.clean(str(exc))[:500], file=err)

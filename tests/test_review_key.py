@@ -176,7 +176,7 @@ class FinderKey(Review):
     def test_the_default_message_asks_for_questions_and_to_dos_one_at_a_time(self):
         text = send.DEFAULT_REVIEW_MESSAGE
         self.assertIsNone(send.check_text(text))
-        for part in ("pending questions", "overdue and upcoming to-dos", "one at a time", "AskUserQuestion"):
+        for part in ("pending questions", "only the to-dos that are overdue or due today", "one at a time", "Leave to-dos due later", "AskUserQuestion"):
             self.assertIn(part, text)
         self.assertNotIn("—", text)
         self.assertEqual(send.review_message(), (text, None))

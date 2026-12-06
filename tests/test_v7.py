@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
@@ -30,6 +31,10 @@ class Tree(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.paths = standin.build(self.tmp.name)
+        # a takeover moves watch state, which lives under the state folder: keep it in the temp tree
+        env = mock.patch.dict(os.environ, {"XDG_STATE_HOME": os.path.join(self.tmp.name, "state")})
+        env.start()
+        self.addCleanup(env.stop)
         for f in os.listdir(self.paths["status"]):
             os.unlink(os.path.join(self.paths["status"], f))
         for f in os.listdir(self.paths["sessions"]):
