@@ -90,7 +90,9 @@ def checks(ctx):
 def policy_checks():
     from . import policy, presence
     rules = policy.load()
-    detail = "trusted" if rules.trusted else "not trusted"
+    missing = not policy._system_path().exists()
+    detail = "no policy file (no groups enforced)" if missing and not rules.enforced else (
+        "trusted" if rules.trusted else "not trusted")
     if rules.problems:
         detail += ": " + "; ".join(rules.problems)
     rows = [deps.Check("boundary policy", "trust", deps.WARN if rules.problems else deps.OK, detail)]
@@ -108,9 +110,10 @@ def policy_checks():
                                "%s: %s" % (rules.helper, "yes" if owned else "no")))
     else:
         rows.append(deps.Check("boundary policy", "helper root-owned", deps.OK, "not configured"))
-    usable, reason = presence.available()
-    rows.append(deps.Check("boundary presence", "available", deps.OK if usable or not rules.enforced else deps.WARN,
-                           "yes" if usable else reason))
+    if rules.enforced or any(rules.enforced_indexes.values()):
+        usable, reason = presence.available()
+        rows.append(deps.Check("boundary presence", "available", deps.OK if usable else deps.WARN,
+                               "yes" if usable else reason))
     return rows
 
 
