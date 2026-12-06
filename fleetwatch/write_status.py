@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import sys
 import time
 import unicodedata
@@ -273,11 +274,14 @@ def _own_file(folder, sid):
 
 
 FORK_FLAG = "--fork-session"
-FORK_SLACK_S = 5   # the owner's host may write one last record as the fork starts
+# How far from the end of the owner's transcript the continued-in entry may sit. The host writes it
+# as the fork starts and the owner's host then appends only a few records, so it lands within a few
+# KB of the end; an entry further back than this is not read, and the fork is refused.
+FORK_TAIL_BYTES = 1 << 20
 
 
 class ForkedSid(str):
-    """A session id on `taken` whose file the caller took over as the owner's fork."""
+    """A session id on `taken` or `aside` whose file the caller took over as the owner's fork."""
 
 
 class Caller:
@@ -296,22 +300,84 @@ def took_over_line(old_sid):
     return "took over status file from session %s (no longer running)" % shown(old_sid)
 
 
-def is_fork_of_owner(caller, old_sid, sessions_dir, now=None):
+def aside_line(old_sid, path):
+    """The line `status` and `write-status` print after moving a session's file aside."""
+    if isinstance(old_sid, ForkedSid):
+        return "moved session %s's status file aside to %s (this session is its fork)" % (
+            shown(old_sid), shown(path, 500))
+    return "moved the stopped session %s's status file aside to %s" % (shown(old_sid), shown(path, 500))
+
+
+def carry_watch_state(old_sids, sid):
+    """Move each session's watch state to sid (watches.move_state) after a write that took its
+    status file over or moved it aside; returns one line per session whose state could not move."""
+    notes = []
+    for old_sid in old_sids:
+        try:
+            watches.move_state(old_sid, sid)
+        except (OSError, ValueError, watches.WatchError) as exc:
+            notes.append("could not carry session %s's watch state over (%s)" % (shown(old_sid),
+                                                                                 data.clean(exc)[:100]))
+    return notes
+
+
+def continued_in(projects, old_sid):
+    """The session id the owner's transcript says it continued in: the continuedInSessionId of the
+    newest continued-in entry in the last FORK_TAIL_BYTES of <projects>/*/<old_sid>.jsonl (the
+    newest file when there are several), else None. An entry naming another session, a candidate
+    line that is not JSON, or any error reading is None."""
+    paths = prune.transcript_paths({"projects": projects}, old_sid)
+    if not paths:
+        return None
+    path = max(paths, key=os.path.getmtime)
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)    # never block on a FIFO planted at the name
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        start = max(0, info.st_size - FORK_TAIL_BYTES)
+        os.lseek(fd, start, os.SEEK_SET)
+        chunks, left = [], info.st_size - start
+        while left > 0:
+            chunk = os.read(fd, min(left, 1 << 16))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            left -= len(chunk)
+    finally:
+        os.close(fd)
+    lines = b"".join(chunks).split(b"\n")
+    if start > 0:
+        lines = lines[1:]       # the first line is cut off at the tail's start
+    for line in reversed(lines):
+        if b"continued-in" not in line:
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            return None
+        if not isinstance(entry, dict) or entry.get("type") != "continued-in":
+            continue
+        new = entry.get("continuedInSessionId")
+        return new if entry.get("sessionId") == old_sid and isinstance(new, str) and new else None
+    return None
+
+
+def is_fork_of_owner(caller, old_sid, sessions_dir):
     """True only when every check shows the caller is the owner's fork, one conversation moved to
     a new session id: the caller's process carries the fork flag, every live record naming the
-    owner belongs to an ancestor of it, and the owner's transcript has not been written since
-    the caller started. Any doubt, or any error while checking, is False."""
+    owner belongs to an ancestor of it, and the owner's transcript records that it continued in
+    the caller's session id (continued_in()). Any doubt, or any error while checking, is False."""
     try:
         rec, ppids = caller.rec, caller.ppids
-        pid, started = rec.get("pid"), rec.get("startedAt")
+        pid, sid = rec.get("pid"), rec.get("sessionId")
         if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1:
             return False
-        if isinstance(started, bool) or not isinstance(started, (int, float)):
+        if not isinstance(sid, str) or not sid or sid == old_sid:
             return False
-        started /= 1000.0
-        now = time.time() if now is None else now
-        if started > now + FORK_SLACK_S:
-            return False
+        # The flag is a cheap first filter only: `ps` flattens argv with spaces, so a quoted prompt
+        # holding the flag as a word passes it. The continued-in proof below is what binds the
+        # caller to this owner, which makes that harmless.
         read_args = getattr(ppids, "process_args", None)
         args = read_args(pid) if read_args is not None else None
         if getattr(ppids, "process_unreadable", True) or not isinstance(args, str) \
@@ -328,8 +394,7 @@ def is_fork_of_owner(caller, old_sid, sessions_dir, now=None):
                 if g.get("sessionId") == old_sid and data.pid_alive(g.get("pid"))]
         if not live or any(p not in above for p in live):
             return False
-        written = prune.transcript_mtime(caller.projects, old_sid)
-        return written is not None and written <= started + FORK_SLACK_S
+        return continued_in(caller.projects, old_sid) == sid
     except Exception:
         return False
 
@@ -359,7 +424,7 @@ def current(folder, name, sid, sessions_dir=None, taken=None, aside=None, caller
             own = _own_file(folder, sid)
             if own is not None and aside is not None:
                 carried = carry(doc, own)
-                aside.append((old_sid, target, carried))
+                aside.append((ForkedSid(old_sid) if fork else old_sid, target, carried))
                 return own
             if taken is not None:
                 taken.append(ForkedSid(old_sid) if fork else old_sid)
@@ -955,15 +1020,17 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
                 return 0
             parked = set_aside(paths["status"], aside)
             target, _ = write_document(paths["status"], doc)
+            unmoved = carry_watch_state(taken + [old_sid for old_sid, _p, _c in parked], sid)
         print("wrote %s" % target, file=out)
         for old_sid, path, items in parked:
-            print("moved the stopped session %s's status file aside to %s" % (shown(old_sid), shown(path, 500)),
-                  file=out)
+            print(aside_line(old_sid, path), file=out)
             note = carried_note(old_sid, items)
             if note:
                 print(note, file=out)
         if taken:
             print(took_over_line(taken[0]), file=out)
+        for line in unmoved:
+            print("fleetwatch write-status: warning: " + line, file=err)
         for item in removed:
             print("fleetwatch write-status: removed %s: %s" % (shown(item.get("id", "(no id)")),
                                                               shown(item_label(item), None)), file=err)

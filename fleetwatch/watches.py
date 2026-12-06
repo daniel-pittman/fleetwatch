@@ -170,6 +170,46 @@ def locked(name, block=True):
         yield True
 
 
+def move_state(old_sid, new_sid):
+    """Give a session's watch state (flags not yet acknowledged, what was seen, check times) to the
+    session id that took its status file over. Nothing moves when the old session has no state or
+    the new one already has its own; the old file is then left for the watch run's cleanup.
+    Returns True when the state moved. Call it after the status file naming new_sid is written:
+    the run's cleanup keeps a state file only while a status file declares its session's watches."""
+    src, dest = state_path(old_sid), state_path(new_sid)
+    if old_sid == new_sid or not os.path.isfile(src):
+        return False
+    first, second = sorted((old_sid, new_sid))
+    with locked(first), locked(second):
+        if os.path.exists(dest):
+            return False
+        try:
+            doc = data.load_json(src)
+        except FileNotFoundError:
+            return False
+        if not isinstance(doc, dict):
+            return False
+        doc["sessionId"] = new_sid
+        save_state(doc)
+        os.unlink(src)
+    return True
+
+
+def _declaring(paths):
+    """Session ids whose status file declares at least one usable watch, read now."""
+    out = set()
+    for sf in data.read_status_files(paths["status"], []):
+        sid = sf.get("sessionId")
+        if not isinstance(sid, str) or not SID.fullmatch(sid):
+            continue
+        try:
+            if validate(sf.get("watches") or []):
+                out.add(sid)
+        except WatchError:
+            continue
+    return out
+
+
 def new_watch_state(w):
     return {"kind": w["kind"], "repo": w["repo"], "last_checked": None, "error": None, "available": True,
             "seen": [], "flags": []}
@@ -680,7 +720,9 @@ def run(paths=None, now=None, out=None, parked_path=None, gh=None, clock=time.ti
             if sid not in declared and SID.fullmatch(sid) and path != run_path():
                 with locked(sid):
                     doc = load_state(sid)
-                    if doc["watches"]:
+                    # Read the status files again under the lock: a takeover during this run may
+                    # have written a file for this session and moved its state here (move_state).
+                    if doc["watches"] and sid not in _declaring(paths):
                         doc.update(watches={}, checked=iso(now))
                         save_state(doc)
         ended = now + (clock() - t0)
