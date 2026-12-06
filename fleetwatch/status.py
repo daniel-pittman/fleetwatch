@@ -212,7 +212,7 @@ def _transfer(args, doc, name, sid, paths, stamp):
     other = _resolve(args.other, paths)
     if other["sid"] == sid or write_status.slug(other["name"]) == write_status.slug(name):
         raise write_status.StatusError("%s is this session; name another session" % write_status.shown(other["name"]), 2)
-    label = write_status.shown(other["name"], 80)
+    label = write_status.shown(other["name"], 80) or "(unnamed session)"
     if args.action == "pull" and _alive(paths, other["sid"] or "", other["name"]):
         raise write_status.StatusError(
             "%s is still running; ask that session to move it (fleetwatch status %s move ... --to %s)"

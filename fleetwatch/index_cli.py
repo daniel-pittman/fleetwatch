@@ -1144,8 +1144,12 @@ def _session_id_by_name(paths, name):
     return sid
 
 
-def _session_records(sessions_dir):
-    """Known session IDs, their newest names, and whether a recorded process is live."""
+def _session_records(sessions_dir, keep_names=()):
+    """Known session IDs, their newest names, and whether a recorded process is live.
+
+    A numeric record without a usable sessionId is skipped, as status._registry skips it: it names
+    no session, so it can neither be a target nor hide a live one. The exception is a record whose
+    name is one in `keep_names` (the owner's), which still refuses, since it could be the owner's."""
     folder = Path(sessions_dir)
     try:
         files = list(folder.iterdir())
@@ -1157,6 +1161,9 @@ def _session_records(sessions_dir):
             continue
         try:
             record = data.load_json(str(path))
+            if isinstance(record, dict) and not (isinstance(record.get("sessionId"), str) and record["sessionId"]) \
+                    and record.get("name") not in keep_names:
+                continue  # no sessionId and not the owner's: it names no session, so skip it
             if not isinstance(record, dict) or not isinstance(record.get("sessionId"), str) \
                     or not record["sessionId"] or not isinstance(record.get("name", ""), str):
                 raise ValueError("missing sessionId or invalid name")
@@ -1254,7 +1261,8 @@ def transfer_index(name, to_session, add_transcripts=(), dry_run=False, sessions
             raise Refused("refused: unknown index %r" % name)
         reg["indexes"][name] = entry
         records = _session_records(sessions_dir if sessions_dir is not None
-                                   else data.default_paths()["sessions"])
+                                   else data.default_paths()["sessions"],
+                                   keep_names=[n for n in (entry.get("owner_session"),) if isinstance(n, str) and n])
         if to_session not in records:
             raise Refused("refused: unknown target session %r" % to_session)
         caller = indexes.classify_caller()
@@ -1315,7 +1323,7 @@ def transfer_index(name, to_session, add_transcripts=(), dry_run=False, sessions
 def cmd_transfer(reg, args):
     ap = argparse.ArgumentParser(
         prog="fleetwatch index transfer",
-        description="Move an index to a known session. Only the owner at a terminal may transfer a protected index; a session transfer cannot grant new read access.")
+        description="Move an index to a known session. Only the owner at a terminal may transfer a protected index; a session transfer cannot give the target or an added transcript id new read access (a former owner may keep read access through transcripts.sessions until that is changed).")
     ap.add_argument("name")
     ap.add_argument("--to-session", required=True, metavar="SESSION_ID")
     ap.add_argument("--add-transcripts", nargs="+", action="extend", default=[], metavar="ID",

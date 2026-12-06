@@ -124,7 +124,7 @@ give the index a denylist, which matches a name in any case.
 `registry.d` entry. The current owner session may transfer an unprotected index. Another
 session can claim an ended owner's index only for itself, only when it can already read it.
 The owner at a terminal may also transfer indexes, including protected ones. A session transfer
-is refused if it would give the target or an added session access to any other index. The old
+is refused if it would give the target or an added session access to any index, the transferred one included. This does not cover the former owner, who may keep read access through the `transcripts.sessions` fallback until that is changed. The old
 transcript IDs stay listed and the target is added. A session may pass only the current owner's
 ID to `--add-transcripts`; the owner at a terminal may add other IDs, except IDs belonging to a
 protected index in a different group. Each move is recorded in the entry's `transferred` list
