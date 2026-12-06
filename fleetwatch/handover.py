@@ -24,7 +24,7 @@ def parser():
     side.add_argument("--from", dest="source", metavar="SESSION",
                       help="take over the work of SESSION, which has ended, from this session")
     p.add_argument("--index", action="append", default=[], metavar="NAME",
-                   help="transfer only this index (repeatable); default: every index the holder owns")
+                   help="transfer only this index, which the holder must own (repeatable); default: every index the holder owns")
     p.add_argument("--no-index", action="store_true", help="move the to-dos and questions only")
     p.add_argument("--dry-run", action="store_true", help="show what would move and change nothing")
     p.add_argument("--sessions-dir", help=argparse.SUPPRESS)
