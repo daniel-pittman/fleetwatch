@@ -275,6 +275,8 @@ def enforced_refusal(reg, caller, target, action="read", rules=None):
                          target in owned_by(reg, *caller.session)))
     if is_owner_session:
         return None
+    if not rules.trusted:
+        return "refused: boundary presence unavailable: policy file is untrusted"
     available, reason = presence.available()
     if not available:
         return "refused: boundary presence unavailable: %s" % reason

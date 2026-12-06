@@ -68,6 +68,15 @@ class PresenceGuardTests(unittest.TestCase):
             self.assertIn("helper missing", indexes.read_refusal(REG, PEER, "private"))
             self.assertIn("helper missing", indexes.read_refusal(REG, TERMINAL, "private"))
 
+    def test_untrusted_policy_retains_enforcement_without_prompt(self):
+        untrusted = policy.Policy(False, frozenset({"sealed"}), problems=["policy is not root-owned"])
+        with mock.patch.object(policy, "load", return_value=untrusted), \
+                mock.patch.object(presence, "require") as required:
+            self.assertIsNone(indexes.read_refusal(REG, OWNER, "private"))
+            self.assertIn("policy file is untrusted", indexes.read_refusal(REG, PEER, "private"))
+            self.assertIn("policy file is untrusted", indexes.read_refusal(REG, TERMINAL, "private"))
+        required.assert_not_called()
+
     def test_owner_change_and_transfer_use_presence(self):
         with mock.patch.object(indexes, "classify_caller", return_value=TERMINAL), \
                 mock.patch.object(presence, "require") as required:

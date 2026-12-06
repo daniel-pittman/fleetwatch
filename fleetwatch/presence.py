@@ -5,6 +5,7 @@ Challenge v1 is UTF-8 JSON, with no whitespace, of this ordered array:
  session id, caller pid, kernel start seconds, UTC ISO-8601 time].
 """
 import argparse
+import base64
 import ctypes
 import datetime as dt
 import hashlib
@@ -37,12 +38,11 @@ class PresenceRefused(Exception):
 def _trusted_policy():
     from . import policy
     result = policy.load_trusted()
-    if not isinstance(result, dict):
+    if result is None:
         raise PresenceRefused("policy file is untrusted")
-    values = result.get("presence")
-    if not isinstance(values, dict):
+    if not result.public_key or not result.helper or not result.key_blob:
         raise PresenceRefused("no presence key is pinned in the trusted policy")
-    return values
+    return result
 
 
 def _root_helper(path):
@@ -84,20 +84,14 @@ def _configuration():
         raise
     except Exception as error:
         raise PresenceRefused("policy file is untrusted") from error
-    helper = values.get("helper")
-    blob = values.get("key_blob")
-    public = values.get("public_key")
+    helper = values.helper
+    blob = values.key_blob
+    key = values.public_key
     if not isinstance(helper, str) or not os.path.isabs(helper) or not _root_helper(helper):
         raise PresenceRefused("presence helper is missing or is not root-owned")
     if not isinstance(blob, str) or not os.path.isabs(blob) or not os.path.isfile(blob):
         raise PresenceRefused("presence key blob is missing")
-    if not isinstance(public, str):
-        raise PresenceRefused("no presence key is pinned")
-    try:
-        key = bytes.fromhex(public)
-    except ValueError as error:
-        raise PresenceRefused("pinned presence key is invalid") from error
-    if len(key) != 64:
+    if not isinstance(key, bytes) or len(key) != 64:
         raise PresenceRefused("pinned presence key is invalid")
     return helper, blob, key
 
@@ -162,9 +156,7 @@ def setup(directory=DEFAULT_DIR):
     if os.geteuid() == 0:
         raise PresenceRefused("run fleetwatch as your user, not root")
     from . import policy
-    if not hasattr(policy, "propose_and_install"):
-        raise PresenceRefused("policy writer is unavailable")
-    directory = Path(directory)
+    directory = Path(directory).absolute()
     helper_path = directory / "fleetwatch-presence"
     blob_path = directory / "presence.key"
     source = importlib.resources.files("fleetwatch").joinpath("helper/fleetwatch_presence.swift")
@@ -185,7 +177,8 @@ def setup(directory=DEFAULT_DIR):
             subprocess.run(["sudo", "/usr/bin/install", "-o", "root", "-g", "wheel",
                             "-m", mode, str(source_path), str(destination)], check=True)
     policy.propose_and_install({"presence": {"helper": str(helper_path),
-                                             "key_blob": str(blob_path), "public_key": public}})
+                                             "key_blob": str(blob_path),
+                                             "public_key": base64.b64encode(key).decode("ascii")}})
     print("Presence key fingerprint: " + hashlib.sha256(key).hexdigest()[:16])
     print("Set up presence only on a machine you trust right now.")
 

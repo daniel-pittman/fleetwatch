@@ -1094,6 +1094,8 @@ Enclave signing key, and installs the helper and key blob in a root-owned folder
 your ordinary user on a machine you trust right now. The command asks for `sudo` only to install
 the files and pins the public key and paths through the trusted policy writer. `fleetwatch doctor`
 reports when `swiftc` is missing.
+The helper prints the public key as hex; setup stores it as base64 in the policy. Policy reads
+decode it to bytes for signature verification and the doctor fingerprint.
 
 When a protected action calls `presence.require`, fleetwatch checks the trusted policy, the
 root-owned helper, the local GUI session, and the caller process. It refuses SSH. The helper asks

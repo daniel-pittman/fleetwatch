@@ -1,14 +1,16 @@
+import base64
 import json
 import io
 import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import unittest
 from unittest import mock
 from types import SimpleNamespace
 
-from fleetwatch import presence
+from fleetwatch import policy, presence
 from tests.test_p256 import PUBLIC
 
 
@@ -51,11 +53,13 @@ class PresenceTests(unittest.TestCase):
         self.helper.chmod(0o755)
         self.blob = Path(folder.name) / "presence.key"
         self.blob.write_bytes(b"test-only")
-        self.config = {"helper": str(self.helper), "key_blob": str(self.blob),
-                       "public_key": PUBLIC.hex()}
+        self.config = policy.Policy(True, public_key=PUBLIC, helper=str(self.helper),
+                                    key_blob=str(self.blob))
+        self.real_trusted_policy = presence._trusted_policy
         self.enterContext(mock.patch.object(presence.sys, "platform", "darwin"))
         self.enterContext(mock.patch.object(presence, "_gui_session", return_value=True))
-        self.enterContext(mock.patch.object(presence, "_trusted_policy", return_value=self.config))
+        self.policy_reader = self.enterContext(
+            mock.patch.object(presence, "_trusted_policy", return_value=self.config))
         self.root_check = self.enterContext(mock.patch.object(presence, "_root_helper", return_value=True))
         self.enterContext(mock.patch.object(presence.procbind, "start_time", return_value=1_700_000_000.25))
         self.caller = SimpleNamespace(session=("Fictional Session", "fictional-id"))
@@ -88,6 +92,13 @@ class PresenceTests(unittest.TestCase):
             with self.assertRaisesRegex(presence.PresenceRefused, "SSH"):
                 presence.require("open", "private index", self.caller)
 
+    def test_missing_policy_makes_presence_unavailable(self):
+        with mock.patch.object(policy, "load", return_value=policy.Policy()), \
+                mock.patch.object(presence, "_trusted_policy", side_effect=self.real_trusted_policy):
+            self.assertEqual(presence.available(), (False, "policy file is untrusted"))
+            with self.assertRaisesRegex(presence.PresenceRefused, "policy file is untrusted"):
+                presence.require("open", "private index", self.caller)
+
     def test_timeout(self):
         with mock.patch.object(presence.subprocess, "run",
                                side_effect=presence.subprocess.TimeoutExpired("fake", 60)):
@@ -97,8 +108,9 @@ class PresenceTests(unittest.TestCase):
     def test_available_refuses_missing_gui_key_and_helper_error(self):
         with mock.patch.object(presence, "_gui_session", return_value=False):
             self.assertIn("GUI", presence.available()[1])
-        with mock.patch.object(presence, "_trusted_policy", return_value={**self.config,
-                                                                          "public_key": ""}):
+        with mock.patch.object(presence, "_trusted_policy",
+                               return_value=policy.Policy(True, helper=str(self.helper),
+                                                          key_blob=str(self.blob))):
             self.assertIn("key", presence.available()[1])
         with mock.patch.dict(os.environ, {"FW_FAKE_EXIT": "22"}):
             self.assertEqual(presence.available(), (False, "user canceled"))
@@ -125,14 +137,13 @@ class PresenceTests(unittest.TestCase):
 
     def test_setup_builds_installs_and_pins(self):
         writer = mock.Mock()
-        fake_policy = SimpleNamespace(propose_and_install=writer)
         calls = []
 
         def run(argv, **kwargs):
             calls.append(argv)
             return SimpleNamespace(stdout=PUBLIC.hex() + "\n")
 
-        with mock.patch.dict(sys.modules, {"fleetwatch.policy": fake_policy}), \
+        with mock.patch.object(policy, "propose_and_install", writer), \
                 mock.patch.object(presence.os, "geteuid", return_value=501), \
                 mock.patch.object(presence.subprocess, "run", side_effect=run), \
                 mock.patch("sys.stdout", new_callable=io.StringIO) as output:
@@ -142,5 +153,46 @@ class PresenceTests(unittest.TestCase):
         self.assertEqual([call[call.index("-m") + 1] for call in calls[2:]],
                          ["0755", "0755", "0644"])
         changes = writer.call_args.args[0]["presence"]
-        self.assertEqual(changes["public_key"], PUBLIC.hex())
+        self.assertEqual(changes["public_key"], base64.b64encode(PUBLIC).decode())
         self.assertIn("fingerprint", output.getvalue())
+
+    def test_setup_pin_load_and_verify_signature(self):
+        destination = Path(os.environ["HOME"]) / "policy.toml"
+        installed = Path(os.environ["HOME"]) / "installed"
+
+        def run(argv, **kwargs):
+            if argv[0] == "swiftc":
+                target = Path(argv[-1])
+                shutil.copyfile(self.helper, target)
+                target.chmod(0o755)
+                return SimpleNamespace()
+            if argv[1] == "keygen":
+                Path(argv[-1]).write_bytes(b"test-only")
+                return SimpleNamespace(stdout=PUBLIC.hex() + "\n")
+            if argv[:2] == ["sudo", "/usr/bin/install"]:
+                target = Path(argv[-1])
+                if "-d" in argv:
+                    target.mkdir()
+                else:
+                    shutil.copyfile(argv[-2], target)
+                    target.chmod(int(argv[argv.index("-m") + 1], 8))
+                return SimpleNamespace()
+            self.fail("unexpected setup command")
+
+        def install_policy(source, target):
+            target.write_bytes(source.read_bytes())
+
+        with mock.patch.dict(os.environ, {"FLEETWATCH_POLICY_FILE": str(destination)}), \
+                mock.patch.object(presence.os, "geteuid", return_value=501), \
+                mock.patch.object(policy, "_sudo_install", side_effect=install_policy), \
+                mock.patch.object(policy, "_owned_by_root", return_value=True), \
+                mock.patch.object(policy, "_parent_problems", return_value=[]):
+            with mock.patch.object(presence.subprocess, "run", side_effect=run), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO):
+                presence.setup(installed)
+            loaded = policy.load()
+            self.assertTrue(loaded.trusted)
+            self.assertEqual(loaded.public_key, PUBLIC)
+            self.assertEqual(loaded.helper, str(installed / "fleetwatch-presence"))
+            self.policy_reader.side_effect = self.real_trusted_policy
+            self.assertIsNone(presence.require("open", "private index", self.caller))

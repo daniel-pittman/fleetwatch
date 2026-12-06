@@ -139,6 +139,12 @@ def load(path=None) -> Policy:
                   doc.get("key_blob") if isinstance(doc.get("key_blob"), str) else None, [])
 
 
+def load_trusted() -> Policy | None:
+    """Return the usable policy, or None when its ownership or contents are untrusted."""
+    result = load()
+    return result if result.trusted else None
+
+
 def _toml_string(value):
     return json.dumps(value, ensure_ascii=False)
 
@@ -164,6 +170,63 @@ def _sudo_install(source: Path, destination: Path):
                     str(source), str(destination)], check=True)
 
 
+def _document(current):
+    return {"enforced": set(current.enforced), "grants": {
+        group: {"readers": list(grant["readers"]),
+                "extra_readers": {index: list(sessions) for index, sessions in grant["extra_readers"].items()}}
+        for group, grant in current.grants.items()},
+        "public_key": base64.b64encode(current.public_key).decode() if current.public_key else None,
+        "helper": current.helper, "key_blob": current.key_blob}
+
+
+def _write_proposal(doc, current, *, out=None, err=None, install=None, dry_run=False):
+    out, err = out or sys.stdout, err or sys.stderr
+    destination = default_path()
+    old = destination.read_bytes() if current.trusted else b""
+    proposed = _serialize(doc)
+    print("".join(difflib.unified_diff(old.decode().splitlines(keepends=True),
+                                       proposed.decode().splitlines(keepends=True),
+                                       fromfile=str(destination), tofile=str(destination) + " (proposed)")),
+          end="", file=out)
+    if dry_run:
+        return 0
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(prefix="fleetwatch-policy-", delete=False) as stream:
+            temp = Path(stream.name)
+            os.chmod(temp, 0o600)
+            stream.write(proposed)
+        (install or _sudo_install)(temp, destination)
+        if destination.read_bytes() != proposed:
+            print("policy install mismatch: installed bytes differ from proposal", file=err)
+            return 1
+    except (OSError, subprocess.CalledProcessError) as exc:
+        print("policy install failed: %s" % exc, file=err)
+        return 1
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
+    return 0
+
+
+def propose_and_install(changes, *, out=None, err=None, install=None):
+    """Pin setup's key and paths through the same diff, sudo copy, and byte check as the CLI."""
+    if os.geteuid() == 0:
+        raise ValueError("run as yourself; fleetwatch asks sudo only for the copy")
+    values = changes["presence"]
+    key = base64.b64decode(values["public_key"], validate=True)
+    if len(key) != 64:
+        raise ValueError("pinned presence key is invalid")
+    if not all(isinstance(values[name], str) and os.path.isabs(values[name])
+               for name in ("helper", "key_blob")):
+        raise ValueError("presence helper and key blob need absolute paths")
+    current = load()
+    doc = _document(current)
+    doc.update({name: values[name] for name in ("public_key", "helper", "key_blob")})
+    if _write_proposal(doc, current, out=out, err=err, install=install):
+        raise OSError("boundary policy could not be installed")
+
+
 def main(argv=None, out=None, err=None, install=None):
     out, err = out or sys.stdout, err or sys.stderr
     parser = argparse.ArgumentParser(prog="fleetwatch presence")
@@ -182,14 +245,7 @@ def main(argv=None, out=None, err=None, install=None):
     if args.action in ("enforce", "release") and (args.reader or args.extra_reader):
         parser.error("reader options apply only to grant and revoke")
     current = load()
-    destination = default_path()
-    old = destination.read_bytes() if current.trusted else b""
-    doc = {"enforced": set(current.enforced), "grants": {
-        group: {"readers": list(grant["readers"]),
-                "extra_readers": {index: list(sessions) for index, sessions in grant["extra_readers"].items()}}
-        for group, grant in current.grants.items()},
-        "public_key": base64.b64encode(current.public_key).decode() if current.public_key else None,
-        "helper": current.helper, "key_blob": current.key_blob}
+    doc = _document(current)
     if args.action == "enforce":
         doc["enforced"].add(args.group)
     elif args.action == "release":
@@ -209,27 +265,4 @@ def main(argv=None, out=None, err=None, install=None):
             entries.append(item)
         if args.action == "revoke" and item in entries:
             entries.remove(item)
-    proposed = _serialize(doc)
-    print("".join(difflib.unified_diff(old.decode().splitlines(keepends=True),
-                                       proposed.decode().splitlines(keepends=True),
-                                       fromfile=str(destination), tofile=str(destination) + " (proposed)")),
-          end="", file=out)
-    if args.dry_run:
-        return 0
-    temp = None
-    try:
-        with tempfile.NamedTemporaryFile(prefix="fleetwatch-policy-", delete=False) as stream:
-            temp = Path(stream.name)
-            os.chmod(temp, 0o600)
-            stream.write(proposed)
-        (install or _sudo_install)(temp, destination)
-        if destination.read_bytes() != proposed:
-            print("policy install mismatch: installed bytes differ from proposal", file=err)
-            return 1
-    except (OSError, subprocess.CalledProcessError) as exc:
-        print("policy install failed: %s" % exc, file=err)
-        return 1
-    finally:
-        if temp is not None:
-            temp.unlink(missing_ok=True)
-    return 0
+    return _write_proposal(doc, current, out=out, err=err, install=install, dry_run=args.dry_run)

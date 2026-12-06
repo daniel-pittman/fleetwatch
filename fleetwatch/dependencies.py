@@ -135,10 +135,16 @@ class Tool:
     def check(self, ctx):
         if not self.applies(ctx.manager.platform):
             return []
-        found = shutil.which(self.name)
+        if self.name == "fleetwatch-presence":
+            from . import policy
+            rules = policy.load()
+            found = rules.helper if rules.trusted and rules.helper and Path(rules.helper).is_file() else None
+        else:
+            found = shutil.which(self.name)
+        place = "installed" if self.name == "fleetwatch-presence" else "on the PATH"
         if found:
-            return [Check(self.name, "on the PATH", OK, _home(found))]
-        return [Check(self.name, "on the PATH", WARN, "not found; %s" % self.without)]
+            return [Check(self.name, place, OK, _home(found))]
+        return [Check(self.name, place, WARN, "not found; %s" % self.without)]
 
 
 # ---------------------------------------------------------------- scheduled jobs

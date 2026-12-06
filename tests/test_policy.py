@@ -6,9 +6,10 @@ import stat
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
-from fleetwatch import install_cli, policy, presence
+from fleetwatch import __main__ as cli, dependencies, install_cli, policy, presence
 
 
 class PolicyTests(unittest.TestCase):
@@ -164,6 +165,22 @@ class PolicyTests(unittest.TestCase):
         self.assertIn("helper missing", details)
         self.assertIn("yes", details)
         self.assertIn(hashlib.sha256(b"raw key").hexdigest()[:16], details)
+
+    def test_presence_cli_routes_setup_and_policy_actions(self):
+        with mock.patch.object(presence, "main", return_value=0) as setup, \
+                mock.patch.object(policy, "main", return_value=0) as policy_main:
+            self.assertEqual(cli.main(["presence", "setup"]), 0)
+            self.assertEqual(cli.main(["presence", "enforce", "private", "--dry-run"]), 0)
+        setup.assert_called_once_with(["setup"])
+        policy_main.assert_called_once_with(["enforce", "private", "--dry-run"])
+
+    def test_helper_tool_checks_pinned_path(self):
+        self.write("enforced = []\n")
+        tool = next(item for item in dependencies.TOOLS if item.name == "fleetwatch-presence")
+        context = SimpleNamespace(manager=SimpleNamespace(platform="darwin"))
+        rules = policy.Policy(True, helper=str(self.file))
+        with mock.patch.object(policy, "load", return_value=rules):
+            self.assertEqual(tool.check(context)[0].detail, str(self.file))
 
 
 if __name__ == "__main__":

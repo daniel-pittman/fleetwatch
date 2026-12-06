@@ -33,8 +33,10 @@ All optional: a missing one is a warning, and doctor still exits 0.
 
 | Program | Used for | Without it | Platforms |
 |---|---|---|---|
-| `sudo` | copying a proposed boundary policy as root | presence policy changes cannot be installed | all |
-| `/usr/bin/install` | installing a root-owned boundary policy | presence policy changes cannot be installed | all |
+| `swiftc` | building the macOS presence helper during presence setup | presence setup cannot build its helper | macOS |
+| `sudo` | copying the boundary policy and installing the macOS presence helper as root | presence policy changes and helper setup cannot be installed | all |
+| `/usr/bin/install` | installing the root-owned policy and macOS presence helper | presence policy changes and helper setup cannot be installed | all |
+| `fleetwatch-presence` | checking local presence and signing challenges | boundary presence is unavailable | macOS |
 | `claude` | resuming a session; the session tagger during an index refresh | Resume cannot reopen a session, and a refresh needs --no-tag | all |
 | `gh` | watches (read-only GitHub calls with your login) | watches report a lookup error | all |
 | `rsync` | the archive copy | the archive copies with Python instead | all |
