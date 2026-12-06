@@ -1,7 +1,7 @@
 import argparse
 import sys
 
-from . import data, migrate
+from . import __version__, data, migrate
 
 
 def build_parser():
@@ -49,6 +49,7 @@ def build_parser():
     p.add_argument("--status-dir")
     p.add_argument("--demo", action="store_true",
                    help="run on built-in synthetic data (fictional sessions in a temp folder)")
+    p.add_argument("--version", action="version", version="fleetwatch " + __version__)
     return p
 
 

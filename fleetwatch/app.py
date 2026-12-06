@@ -21,6 +21,7 @@ from textual.strip import Strip
 from textual.widgets import ContentSwitcher, Input, OptionList, Static, TextArea
 from textual.widgets.option_list import Option
 
+from . import __version__
 from . import (config, data, find, hangup, holds, index_health, iterm, park, persona, prune, radar, resume,
                send, settings, settings_edit, views, watches)
 
@@ -29,7 +30,7 @@ RESCAN_SECONDS = 60.0
 # Below this size the radar is hidden: it floats over the bottom-right corner of the lists, so it only
 # appears where the rows to its left are not crowded.
 RADAR_MIN_ROWS, RADAR_MIN_COLS = 32, 100
-RADAR_BOTTOM_GAP = 2      # the hint line and the tab bar sit below it
+RADAR_BOTTOM_GAP = 2      # the hint line and the tab bar sit below the mark and its version line
 TAB_OPEN_RESCAN_SECONDS = 15.0
 # A window just opened takes a few seconds to show up as a live session. Until it can, this is what
 # stops a second press from putting two processes on one transcript.
@@ -130,7 +131,7 @@ def help_lines(width):
             out += [" " * (col + 2) + p for p in parts[1:]]
         return out
 
-    lines = ["fleetwatch keys", ""] + entries(HELP_KEYS) + [""]
+    lines = ["fleetwatch %s keys" % __version__, ""] + entries(HELP_KEYS) + [""]
     for note in HELP_NOTES:
         lines += textwrap.wrap(note, width) + [""]
     lines += ["On the Resume tab (4):"] + entries(HELP_RESUME) + [""]
@@ -141,6 +142,13 @@ def help_lines(width):
 
 
 HELP_LINES = help_lines(120)
+
+
+def version_label(width):
+    """'v1.8.1' padded to `width` cells so it ends under the mark's right edge; a version too long
+    to fit is cut from the left."""
+    label = "v" + __version__
+    return label.rjust(width) if len(label) <= width else "…" + label[-(width - 1):]
 
 
 TODO_GROUP_NOTE = {
@@ -1596,7 +1604,9 @@ class FleetwatchApp(ReviewGate, App):
     CSS = """
     Screen { layout: vertical; layers: base over; }
     #head { height: 2; }
-    #radar { layer: over; width: 9; height: 5; }
+    #corner { layer: over; width: 9; height: 6; }
+    #radar { width: 9; height: 5; }
+    #version { width: 9; height: 1; }
     #top { height: 1; padding: 0 1; text-wrap: nowrap; text-overflow: ellipsis; }
     #status { height: 1; padding: 0 1; }
     ContentSwitcher { height: 1fr; }
@@ -1694,7 +1704,10 @@ class FleetwatchApp(ReviewGate, App):
         with Vertical(id="head"):
             yield Static(Text("fleetwatch · loading…", no_wrap=True), id="top")
             yield Static("", id="status")
-        yield Static("", id="radar")
+        # One box holds the mark and the version under it, so a single offset places both.
+        with Vertical(id="corner"):
+            yield Static("", id="radar")
+            yield Static("", id="version")
         with ContentSwitcher(initial="pane0"):
             for i, empty in enumerate(views.EMPTY):
                 with Vertical(id="pane%d" % i, classes="pane"):
@@ -1719,11 +1732,16 @@ class FleetwatchApp(ReviewGate, App):
 
         It is decorative and takes no layout space; a terminal too small for it hides it. ASCII off UTF-8."""
         box = self.query_one("#radar", Static)
+        version = self.query_one("#version", Static)
+        corner = self.query_one("#corner")
         fits = self.size.height >= RADAR_MIN_ROWS and self.size.width >= RADAR_MIN_COLS
-        box.display = fits
+        corner.display = box.display = version.display = fits
         if not fits:
             return
-        box.styles.offset = (self.size.width - radar.COLS - 1, self.size.height - radar.ROWS - RADAR_BOTTOM_GAP)
+        corner.styles.offset = (self.size.width - radar.COLS - 1,
+                                self.size.height - radar.ROWS - 1 - RADAR_BOTTOM_GAP)
+        # The running version, right under the mark, so a glance says whether a restart would upgrade.
+        version.update(Text(version_label(radar.COLS), style="dim", no_wrap=True))
         alert = bool(self.snapshot and self.tab_counts()[0])
         cells = radar.mark(alert, self.refreshes, self.utf8)
         text = Text(no_wrap=True)
