@@ -1222,7 +1222,11 @@ def cmd_transfer(reg, args):
                 yaml.safe_load(path.read_text())
             except (OSError, yaml.YAMLError) as e:
                 raise Refused("refused: cannot read registry entry %s (%s)" % (path.name, e)) from e
-        entry_file = _entry_file(a.name)
+        try:
+            entry_file = _entry_file(a.name)
+        except IndexesError as e:
+            raise Refused("refused: index %r needs exactly one registry.d entry to transfer"
+                          % a.name) from e
         # Re-read both authorization inputs while holding the registry writer's lock.
         reg = indexes.load_registry()
         if a.name not in reg["indexes"]:

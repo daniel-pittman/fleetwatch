@@ -174,3 +174,11 @@ class IndexTransfer(unittest.TestCase):
         self.assertEqual(code, 3)
         self.assertIn("cannot read registry entry", err)
         self.assertEqual(self.file.read_bytes(), before)
+
+    def test_inline_registry_entry_refused(self):
+        self.file.unlink()
+        (self.registry / "registry.yaml").write_text(yaml.safe_dump({
+            "groups": {"work": {"readers": ["*"]}}, "indexes": {"widget": self.entry}}))
+        code, _, err = self.run_transfer()
+        self.assertEqual(code, 3)
+        self.assertIn("exactly one registry.d entry", err)
