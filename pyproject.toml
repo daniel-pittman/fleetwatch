@@ -71,6 +71,7 @@ packages = ["fleetwatch", "fleetwatch.search", "fleetwatch.memory", "fleetwatch.
 
 [tool.setuptools.package-data]
 "fleetwatch.memory.data" = ["*.gz", "README.md"]
+"fleetwatch" = ["helper/*.swift"]
 
 [tool.ruff]
 target-version = "py311"

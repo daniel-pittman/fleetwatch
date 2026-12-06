@@ -35,6 +35,8 @@ All three must pass; CI runs the same commands, the suite on Python 3.11 to 3.14
 Add tests for new behavior and bug fixes.
 For boundary policy changes, test trust with a temporary policy path and stub the sudo copy;
 never install a policy file during tests. Run the relevant guard and index tests before review.
+Presence tests use a software signing stand-in and never invoke a real authentication prompt.
+The macOS helper may be compiled and its non-prompting `can-evaluate` verb checked locally.
 For index ownership changes, test direct owners and orphan claims with session records and
 registry files under a temporary HOME, including each refusal rule. Check whether a transfer
 would change read access across the whole registry, and keep refused drop-ins byte-identical.

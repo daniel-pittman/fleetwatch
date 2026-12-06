@@ -419,8 +419,14 @@ FOLDERS = (
 )
 
 TOOLS = (
-    Tool("sudo", "copying a proposed boundary policy as root", "presence policy changes cannot be installed"),
-    Tool("/usr/bin/install", "installing a root-owned boundary policy", "presence policy changes cannot be installed"),
+    Tool("swiftc", "building the macOS presence helper during presence setup",
+         "presence setup cannot build its helper", platforms=("darwin",)),
+    Tool("sudo", "copying the boundary policy and installing the macOS presence helper as root",
+         "presence policy changes and helper setup cannot be installed"),
+    Tool("/usr/bin/install", "installing the root-owned policy and macOS presence helper",
+         "presence policy changes and helper setup cannot be installed"),
+    Tool("fleetwatch-presence", "checking local presence and signing challenges",
+         "boundary presence is unavailable", platforms=("darwin",)),
     Tool("claude", "resuming a session; the session tagger during an index refresh",
          "Resume cannot reopen a session, and a refresh needs --no-tag"),
     Tool("gh", "watches (read-only GitHub calls with your login)", "watches report a lookup error"),

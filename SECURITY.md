@@ -27,6 +27,11 @@ the privacy scanner that scrubs indexed text, ownership changes made by
 `index transfer`, and the commands it launches.
 Reports in any of those areas are welcome.
 
+On macOS, local presence uses a root-owned helper and a Secure Enclave key. The key blob is
+readable but cannot sign without device owner authentication. The trusted policy pins its public
+key and helper path. Each protected action uses a new challenge and a fresh prompt; failures
+refuse the action. Caller session records must also match a live process and its kernel start time.
+
 `index transfer` limits session-initiated moves to unprotected groups and refuses a move that
 would grant the target or an added transcript session new read access, or access to the
 transferred index itself. That guarantee covers the target and added IDs only: a former owner may

@@ -1087,6 +1087,24 @@ corpus text, and exits nonzero on any mismatch. `index schedule install` writes 
 (macOS) or a systemd user timer (elsewhere) that runs `index refresh --all` every 30 minutes, and
 prints the command that starts it; it does not start it.
 
+## Local presence (macOS)
+
+`fleetwatch presence setup` builds the bundled Swift helper with `swiftc`, creates a Secure
+Enclave signing key, and installs the helper and key blob in a root-owned folder. Run setup as
+your ordinary user on a machine you trust right now. The command asks for `sudo` only to install
+the files and pins the public key and paths through the trusted policy writer. `fleetwatch doctor`
+reports when `swiftc` is missing.
+
+When a protected action calls `presence.require`, fleetwatch checks the trusted policy, the
+root-owned helper, the local GUI session, and the caller process. It refuses SSH. The helper asks
+for device owner authentication once with an action-specific reason, then signs a fresh challenge
+with the Secure Enclave key. fleetwatch verifies the signature against the pinned public key.
+Each action requires a new prompt. A user cancellation, timeout, or failed check refuses the action.
+
+Claude session records used for caller classification are bound to a live `claude` process by pid,
+kernel start time, ancestry and the available Claude environment markers. A copied or stale record
+does not confer session rights.
+
 ## Privacy and trust
 
 **The scrubber.** Every transcript exchange and reference document is scrubbed before anything is written to an index's corpus or state, and before any text is sent to the tagger. Secrets become `[secret]`, email addresses not on the allowlist `[email]`, phone numbers `[phone]`, numbers beside an id word (`user 4471923`) and each rule pack's id patterns `[id]`, and person names spaCy finds that are not allowlisted `[name]`. File and folder names are scrubbed like text. Besides the known key shapes, a run of 40 or more base64 or URL-safe characters that mixes case and digits like a random token is a secret, except a name made of three or more word-like segments between hyphens and underscores (numbers, words, short codes such as `AY2026` or `Q3`, acronyms), so a document named `2026-07-01_Faculty-Handbook_AY2026-27` keeps its name. The index records categories and counts, never values. The core rules are always on; settings.toml `[scanner] rule_packs` adds packs: the built-in `education` pack, or your own YAML files (`id_context_words`, `id_patterns`, `anon_ids` with a pairing rule that drops an exchange pairing an anonymous id with a name, `private_paths`, `institution_words`, `column_denylist`). Each index has an allowlist (`scan_allowlist.yaml`: emails, staff and other names that may stay, `keep` literals, `keep_patterns`) and a denylist stored as sha256 hashes of name tokens, so the names it holds are never written down. `fleetwatch index triage NAME` lists person-name candidates the allowlist does not cover, as counts.
