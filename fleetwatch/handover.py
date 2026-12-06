@@ -134,7 +134,8 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
         other_label = write_status.shown(other["name"], 80)
         try:
             counts, lines = status.transfer_items(paths, name, unnamed, sid, query,
-                                                  "move" if handing else "pull", now, args.dry_run)
+                                                  "move" if handing else "pull", now, args.dry_run,
+                                                  write_status.Caller(rec, ppids, paths.get("projects")))
         except status.PartialTransfer as exc:
             # The to-dos are written; say so before the error, and never claim the rest moved.
             _print_items(exc.lines, False, out)
