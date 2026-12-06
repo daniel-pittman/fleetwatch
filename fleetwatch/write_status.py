@@ -272,7 +272,69 @@ def _own_file(folder, sid):
     return None
 
 
-def current(folder, name, sid, sessions_dir=None, taken=None, aside=None):
+FORK_FLAG = "--fork-session"
+FORK_SLACK_S = 5   # the owner's host may write one last record as the fork starts
+
+
+class ForkedSid(str):
+    """A session id on `taken` whose file the caller took over as the owner's fork."""
+
+
+class Caller:
+    """What current() needs to tell a fork of a file's owner from another live session: the
+    caller's registry record, its process ancestry (data.Ancestry or a stand-in with get(),
+    process_args() and process_unreadable) and the folder of session transcripts."""
+
+    def __init__(self, rec, ppids, projects):
+        self.rec, self.ppids, self.projects = rec, ppids, projects
+
+
+def took_over_line(old_sid):
+    """The line `status` and `write-status` print after taking over a status file."""
+    if isinstance(old_sid, ForkedSid):
+        return "took over status file from session %s (this session is its fork)" % shown(old_sid)
+    return "took over status file from session %s (no longer running)" % shown(old_sid)
+
+
+def is_fork_of_owner(caller, old_sid, sessions_dir, now=None):
+    """True only when every check shows the caller is the owner's fork, one conversation moved to
+    a new session id: the caller's process carries the fork flag, every live record naming the
+    owner belongs to an ancestor of it, and the owner's transcript has not been written since
+    the caller started. Any doubt, or any error while checking, is False."""
+    try:
+        rec, ppids = caller.rec, caller.ppids
+        pid, started = rec.get("pid"), rec.get("startedAt")
+        if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1:
+            return False
+        if isinstance(started, bool) or not isinstance(started, (int, float)):
+            return False
+        started /= 1000.0
+        now = time.time() if now is None else now
+        if started > now + FORK_SLACK_S:
+            return False
+        read_args = getattr(ppids, "process_args", None)
+        args = read_args(pid) if read_args is not None else None
+        if getattr(ppids, "process_unreadable", True) or not isinstance(args, str) \
+                or FORK_FLAG not in args.split():
+            return False
+        above, seen, up = set(), {pid}, ppids.get(pid)
+        while isinstance(up, int) and up > 1 and up not in seen and len(seen) < 512:
+            above.add(up)
+            seen.add(up)
+            up = ppids.get(up)
+        if getattr(ppids, "process_unreadable", True):
+            return False
+        live = [g.get("pid") for g in data.read_registry(sessions_dir)
+                if g.get("sessionId") == old_sid and data.pid_alive(g.get("pid"))]
+        if not live or any(p not in above for p in live):
+            return False
+        written = prune.transcript_mtime(caller.projects, old_sid)
+        return written is not None and written <= started + FORK_SLACK_S
+    except Exception:
+        return False
+
+
+def current(folder, name, sid, sessions_dir=None, taken=None, aside=None, caller=None):
     """The caller's status document: the file at its name, else a file holding its sessionId.
 
     When the name's file belongs to a stopped session and the caller already has a file of its
@@ -280,22 +342,27 @@ def current(folder, name, sid, sessions_dir=None, taken=None, aside=None):
     upcoming items, questions and watches carried into it (carry()), and (sessionId, path,
     carried) goes on `aside`; the caller must move the file with set_aside() before writing, or
     the write overwrites it. Without a file of its own, the caller takes over the stopped file
-    (`taken`).
+    (`taken`). A live owner's file is taken over the same way when the caller is that session's
+    fork (is_fork_of_owner(); `caller` is a Caller), and the id goes on `taken` as a ForkedSid.
     """
     target = os.path.join(folder, slug(name) + ".json")
     try:
         doc = data.load_json(target)
         if isinstance(doc, dict) and doc.get("sessionId") not in (None, sid):
             old_sid = doc["sessionId"]
+            fork = False
             if sessions_dir is None or prune.live_now({"sessions": sessions_dir}, time.time(), old_sid, ""):
-                raise StatusError("status file belongs to another live session; /rename one of the two sessions", 2)
+                fork = sessions_dir is not None and caller is not None \
+                    and is_fork_of_owner(caller, old_sid, sessions_dir)
+                if not fork:
+                    raise StatusError("status file belongs to another live session; /rename one of the two sessions", 2)
             own = _own_file(folder, sid)
             if own is not None and aside is not None:
                 carried = carry(doc, own)
                 aside.append((old_sid, target, carried))
                 return own
             if taken is not None:
-                taken.append(old_sid)
+                taken.append(ForkedSid(old_sid) if fork else old_sid)
         return doc
     except FileNotFoundError:
         pass
@@ -850,7 +917,8 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
         doc = build_document(validate(payload), name, sid, now)
         with locked(paths["status"]):
             taken, aside = [], []
-            old = current(paths["status"], name, sid, paths["sessions"], taken, aside)
+            old = current(paths["status"], name, sid, paths["sessions"], taken, aside,
+                          Caller(rec, ppids, paths.get("projects")))
             if taken:
                 doc = {**old, **doc}
             if unnamed:
@@ -895,7 +963,7 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
             if note:
                 print(note, file=out)
         if taken:
-            print("took over status file from session %s (no longer running)" % shown(taken[0]), file=out)
+            print(took_over_line(taken[0]), file=out)
         for item in removed:
             print("fleetwatch write-status: removed %s: %s" % (shown(item.get("id", "(no id)")),
                                                               shown(item_label(item), None)), file=err)

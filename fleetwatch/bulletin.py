@@ -357,7 +357,8 @@ def _caller_reader(paths=None, ppids=None, start_pid=None):
         # scope is the one the session's first status write would start from, a stopped
         # session's file under the name. Another live session's file there gives no scope.
         try:
-            doc = write_status.current(paths["status"], reg_name, rec["sessionId"], paths["sessions"])
+            doc = write_status.current(paths["status"], reg_name, rec["sessionId"], paths["sessions"],
+                                        caller=write_status.Caller(rec, ppids, paths.get("projects")))
         except write_status.StatusError:
             doc = None
     raw_scope = doc.get("scope") if isinstance(doc, dict) else None
