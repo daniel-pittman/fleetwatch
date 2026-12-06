@@ -60,7 +60,7 @@ def main(argv):
             name = indexes.own_index(reg, caller.session)
         if name not in reg["indexes"]:
             raise IndexesError("no index %r in the registry (see `fleetwatch index list`)" % name)
-        why = indexes.read_refusal(reg, caller, name)
+        why = indexes.read_refusal(reg, caller, name, prompt=True)
         if why:
             print("fleetwatch search: " + why, file=sys.stderr)
             return 3

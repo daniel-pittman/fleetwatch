@@ -1,8 +1,8 @@
 """Local, uncached presence proof for an action on a trusted policy target.
 
 Challenge v1 is UTF-8 JSON, with no whitespace, of this ordered array:
-['fleetwatch-presence-v1', nonce hex, action, target, session name,
- session id, caller pid, kernel start seconds, UTC ISO-8601 time].
+['fleetwatch-presence-v1', nonce hex, action, target, caller name,
+ session id or terminal device, caller pid, kernel start seconds, UTC ISO-8601 time].
 """
 import argparse
 import base64
@@ -121,7 +121,16 @@ def require(action, target, caller):
     """Prompt once, verify one signature, and refuse every failure."""
     helper, blob, public = _configuration()
     session = getattr(caller, "session", None)
-    if not isinstance(session, tuple) or len(session) != 2:
+    if getattr(caller, "kind", None) == "owner":
+        try:
+            terminal = os.ttyname(sys.stdin.fileno())
+        except (OSError, ValueError, AttributeError):
+            terminal = ""
+        session = ("owner at terminal", terminal)
+        reason = " ".join(("%s %s from your terminal" % (action, target)).split())[:150]
+    elif isinstance(session, tuple) and len(session) == 2:
+        reason = _reason(action, target, session[0])
+    else:
         raise PresenceRefused("caller has no bound session")
     pid = os.getpid()
     started = procbind.start_time(pid)
@@ -132,7 +141,7 @@ def require(action, target, caller):
                             pid, started, dt.datetime.now(dt.timezone.utc).isoformat()],
                            separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     try:
-        result = subprocess.run([helper, "sign", "--reason", _reason(action, target, session[0]),
+        result = subprocess.run([helper, "sign", "--reason", reason,
                                  "--challenge", challenge.hex(), "--key", blob],
                                 capture_output=True, text=True, timeout=60, check=False)
     except subprocess.TimeoutExpired as error:

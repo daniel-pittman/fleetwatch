@@ -62,6 +62,8 @@ def bound(record, caller_pid, *, ancestry=None, environ=None):
     pid = record.get("pid")
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1:
         return False, "invalid session pid"
+    if sys.platform != "darwin":
+        return False, "process binding is not available on this platform"
     started = start_time(pid)
     expected = _record_time(record.get("procStart"))
     if started is None:
@@ -77,7 +79,12 @@ def bound(record, caller_pid, *, ancestry=None, environ=None):
             seen.add(current)
             if current == pid:
                 name = ancestry.process_name(pid) if hasattr(ancestry, "process_name") else None
-                if not name or not re.match(r"^claude(?:$|[- .])", os.path.basename(name).lower()):
+                from .indexes import _hosted_claude, JS_HOSTS
+                executable = os.path.basename(name).lower() if name else ""
+                args = (ancestry.process_args(pid) if executable in JS_HOSTS and
+                        hasattr(ancestry, "process_args") else None)
+                if not (re.match(r"^claude(?:$|[- .])", executable) or
+                        executable in JS_HOSTS and args and _hosted_claude(args)):
                     return False, "session ancestor is not a Claude process"
                 marker = environ.get("CLAUDE_PID")
                 if marker is not None and marker != str(pid):

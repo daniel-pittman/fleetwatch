@@ -12,8 +12,9 @@ import yaml
 
 os.environ.setdefault("FLEETWATCH_NO_MIGRATE", "1")
 
-from fleetwatch import index_cli, indexes, settings  # noqa: E402
+from fleetwatch import index_cli, indexes, policy, settings  # noqa: E402
 from fleetwatch.memory import refresh  # noqa: E402
+from tests.test_presence_guard import standin  # noqa: E402
 
 
 OLD = "aa11bb22-0000-4000-8000-000000000001"
@@ -102,6 +103,46 @@ class IndexTransfer(unittest.TestCase):
         self.write_entry()
         self.who = indexes.Caller("owner")
         self.assertEqual(self.run_transfer()[0], 0)
+
+    def test_terminal_owner_transfers_protected_enforced_index_once(self):
+        self.entry["group"] = "ferpa"
+        self.write_entry()
+        self.who = indexes.Caller("owner")
+        calls = standin(self, self.home, policy.Policy(True, frozenset({"ferpa"})))
+        self.assertEqual(self.run_transfer()[0], 0)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("transfer widget to Widget Review from your terminal", calls[0][3])
+
+    def test_enforced_owner_and_peer_transfer_once_and_dry_run_never_prompts(self):
+        self.entry["group"] = "work"
+        self.write_entry()
+        self.who = indexes.Caller("session", ("Widget Docs", OLD), bound=True)
+        rules = policy.Policy(True, frozenset({"work"}),
+                              {"work": {"readers": ["work"],
+                                        "extra_readers": {"widget": [NEW]}}})
+        calls = standin(self, self.home, rules)
+        self.assertIn("would transfer", index_cli.transfer_index("widget", NEW, dry_run=True))
+        self.assertEqual(len(calls), 0)
+        self.assertEqual(self.run_transfer()[0], 0)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("transfer widget to Widget Review", calls[0][3])
+
+    def test_enforced_peer_claim_prompts_once(self):
+        rules = policy.Policy(True, frozenset({"work"}),
+                              {"work": {"readers": [], "extra_readers": {"widget": [NEW]}}})
+        calls = standin(self, self.home, rules)
+        self.who = indexes.Caller("session", ("Widget Review", NEW))
+        self.assertEqual(self.run_transfer()[0], 0)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("transfer widget to Widget Review", calls[0][3])
+
+    def test_delegated_enforced_transfer_is_refused_without_prompt(self):
+        calls = standin(self, self.home, policy.Policy(True, frozenset({"work"})))
+        self.who = indexes.Caller("delegated", ("Widget Docs", OLD), "codex process")
+        code, _, err = self.run_transfer()
+        self.assertEqual(code, 3)
+        self.assertIn("delegated", err)
+        self.assertEqual(len(calls), 0)
 
     def test_owner_session_cannot_transfer_protected_index(self):
         self.entry["group"] = "ferpa"

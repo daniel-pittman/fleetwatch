@@ -15,8 +15,9 @@ sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from test_v7 import Tree  # noqa: E402
-from fleetwatch import __main__ as cli, data, handover, index_cli, indexes, settings, status  # noqa: E402
+from fleetwatch import __main__ as cli, data, handover, index_cli, indexes, policy, settings, status  # noqa: E402
 from fleetwatch.memory import refresh  # noqa: E402
+from tests.test_presence_guard import standin  # noqa: E402
 
 ME = "aa11bb22-0000-4000-8000-000000000001"
 BILLING = "cc33dd44-0000-4000-8000-000000000002"
@@ -91,6 +92,17 @@ class Handover(Tree):
 
 
 class HandTo(Handover):
+    def test_two_enforced_indexes_need_one_handover_prompt(self):
+        self.add_index("gadget", ME, "Widget Docs")
+        calls = standin(self, Path(self.tmp.name) / "home",
+                        policy.Policy(True, frozenset({"work"})))
+        code, out, err = self.handover("--to", "Billing API")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(len(calls), 1)
+        self.assertIn("handover gadget, widget", calls[0][3])
+        self.assertIn("transferred index widget", out)
+        self.assertIn("transferred index gadget", out)
+
     def test_to_moves_items_and_owned_index(self):
         code, out, err = self.handover("--to", "Billing API")
         self.assertEqual((code, err), (0, ""))

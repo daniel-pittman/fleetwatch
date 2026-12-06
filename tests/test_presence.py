@@ -115,7 +115,7 @@ class PresenceTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"FW_FAKE_EXIT": "22"}):
             self.assertEqual(presence.available(), (False, "user canceled"))
 
-    def test_unbound_record_is_untrusted(self):
+    def test_unbound_record_keeps_session_identity_without_binding(self):
         try:
             from fleetwatch import indexes
         except ModuleNotFoundError as error:
@@ -132,8 +132,30 @@ class PresenceTests(unittest.TestCase):
             caller = indexes.classify_caller({"sessions": os.environ["HOME"]},
                                              Tree({600: 500, 500: 1}), 600, {},
                                              mock.Mock(isatty=lambda: True))
-        self.assertEqual(caller.kind, "untrusted")
-        self.assertIn("start mismatch", caller.sign)
+        self.assertEqual(caller.kind, "session")
+        self.assertFalse(caller.bound)
+        self.assertIn("start mismatch", caller.binding_reason)
+
+    def test_terminal_owner_uses_own_process_and_terminal_identity(self):
+        from fleetwatch import indexes
+        calls = []
+        original = presence.subprocess.run
+
+        def capture(argv, **kwargs):
+            calls.append(argv)
+            return original(argv, **kwargs)
+
+        with mock.patch.object(presence.subprocess, "run", side_effect=capture), \
+                mock.patch.object(presence.os, "ttyname", return_value="/dev/ttys007"):
+            self.assertIsNone(presence.require("read", "private", indexes.Caller("owner")))
+        sign = calls[0]
+        self.assertIn("read private from your terminal", sign)
+        challenge = json.loads(bytes.fromhex(sign[sign.index("--challenge") + 1]))
+        self.assertEqual(challenge[4:6], ["owner at terminal", "/dev/ttys007"])
+        self.assertEqual(challenge[6:8], [os.getpid(), 1_700_000_000.25])
+        with mock.patch.dict(os.environ, {"FW_FAKE_EXIT": "22"}):
+            with self.assertRaisesRegex(presence.PresenceRefused, "user canceled"):
+                presence.require("read", "private", indexes.Caller("owner"))
 
     def test_setup_builds_installs_and_pins(self):
         writer = mock.Mock()

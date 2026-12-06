@@ -1416,28 +1416,30 @@ def cmd_triage(reg, name):
         print("  %5d  %s" % (c, n))
 
 
-def guard(reg, name):
+def guard(reg, name, action="read"):
     """Exit 3 unless the calling session may read index `name`. triage prints raw name
     candidates, so it runs the trust guard even when this module is run as a script rather
     than through `fleetwatch index`."""
     from fleetwatch import indexes
+    caller = indexes.classify_caller()
     why = indexes.read_refusal(dict(reg, groups=reg.get("groups") or {}),
-                               indexes.classify_caller(), name, SETTINGS.protected_groups)
+                               caller, name, SETTINGS.protected_groups)
+    if why == indexes.NEEDS_PRESENCE:
+        why = indexes.enforced_refusal(reg, caller, name, action, prompt=True)
     if why:
         print(why, file=sys.stderr)
         sys.exit(3)
 
 
-def owner_refusal(reg, name, action="remove sessions from"):
+def owner_refusal(reg, name, action="remove sessions from", prompt=True):
     """Why the calling session may not change index `name` (`action` names the change in the
     refusal), or None. Reading is not enough: only the owner at an interactive terminal or the
     session that owns the index may."""
-    from fleetwatch import indexes, policy
+    from fleetwatch import indexes
     caller = indexes.classify_caller()
-    if (indexes.all_entries(reg).get(name) or {}).get("group") in policy.load().enforced:
-        why = indexes.enforced_refusal(reg, caller, name, action)
-        if why:
-            return why
+    if caller.kind in ("untrusted", "delegated"):
+        return ("refused: index %r cannot be changed because the caller was not identified "
+                "as a Claude session or the owner (%s)" % (name, caller.sign))
     owner_id = (indexes.all_entries(reg).get(name) or {}).get("owner_session_id")
     # An explicit owner id names the one session that may change the index; a session merely
     # listed in its transcripts.sessions may read it but not change it.
@@ -1446,17 +1448,17 @@ def owner_refusal(reg, name, action="remove sessions from"):
                 "owner_session_id names, or the owner at a terminal, may %s it" % (name, action))
     if caller.kind == "owner" or (caller.kind == "session" and
                                    name in indexes.owned_by(reg, *caller.session)):
+        group = (indexes.all_entries(reg).get(name) or {}).get("group")
+        if indexes.is_enforced(name, group):
+            return indexes.enforced_refusal(reg, caller, name, action, prompt=prompt)
         return None
-    if caller.kind in ("untrusted", "delegated"):
-        return ("refused: index %r cannot be changed because the caller was not identified "
-                "as a Claude session or the owner (%s)" % (name, caller.sign))
     return ("refused: index %r is not owned by this session; only its owner session, or the "
             "owner at a terminal, may %s it" % (name, action))
 
 
 def owner_guard(reg, name):
     """Exit 3 unless owner_refusal allows the calling session to change index `name`."""
-    why = owner_refusal(reg, name)
+    why = owner_refusal(reg, name, "forget")
     if why:
         print(why, file=sys.stderr)
         sys.exit(3)
@@ -1579,14 +1581,19 @@ def _main(argv):
     if argv and argv[0] == "status":
         from fleetwatch import indexes
         caller = indexes.classify_caller()
+        verdicts = {name: indexes.read_refusal(reg, caller, name, SETTINGS.protected_groups)
+                    for name in reg["indexes"]}
         visible = {name: entry for name, entry in reg["indexes"].items()
-                   if indexes.read_refusal(reg, caller, name, SETTINGS.protected_groups) is None}
+                   if verdicts[name] in (None, indexes.NEEDS_PRESENCE)}
+        needs = sorted(name for name in visible if verdicts[name] == indexes.NEEDS_PRESENCE)
+        if needs:
+            print("needs presence: %s" % ", ".join(needs))
         return cmd_status(dict(reg, indexes=visible), full_reg=reg)
     if argv and argv[0] == "triage":
         if len(argv) < 2:
             sys.exit("usage: refresh_all.py triage NAME")
         selected(reg, argv[1])
-        guard(reg, argv[1])
+        guard(reg, argv[1], "triage")
         return cmd_triage(reg, argv[1])
     if argv and argv[0] == "forget":
         rest = [a for a in argv[1:] if a != "--force"]
