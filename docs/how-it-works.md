@@ -39,6 +39,11 @@ fleetwatch has three layers. Each one reads less than the one above it needs to 
   count (the tabs, the header, Needs you) follows what is visible, and the held rows are kept
   aside for the `u` view. A snooze ends on its date; a done hold ends when the session reports the
   item changed or gone.
+- **Needs you filter** (`f`) keeps its choice in board memory for this run. It selects matching
+  session rows and their matching tasks, questions or prompts before building project groups,
+  so group counts and the tab count follow the visible rows. Urgent includes overdue to-dos,
+  waiting prompts and sessions in the blocked or waiting states. The all choice also shows
+  Indexes, Watches and Personas; those sections have no matching filter field.
 - **The Settings tab** writes `settings.toml` only when you change an option there, and only the
   options its registry lists (`fleetwatch/settings_edit.py`); paths, trust and protected groups and
   other guard settings are never among them. It edits the one key on the file's text, so comments

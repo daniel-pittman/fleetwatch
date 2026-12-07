@@ -64,6 +64,7 @@ HELP_KEYS = [
     ("y", "on the Indexes tab (5): copy the highlighted index's next command, or a search command for a "
           "healthy one"),
     ("s", "change the sort order of this tab (remembered)"),
+    ("f", "on Needs you: filter urgent, overdue, due today, blocked, prompts, questions or to-dos; a shows all"),
     ("G", "group every tab by project folder, or ungroup; on To-dos, cycle by day, by project folder and "
           "no groups"),
     ("m", "move the highlighted session to another group"),
@@ -166,10 +167,14 @@ DROP_ORDER = ("⌃⇧F", "r", "G", "z", "s", "m", "⌃T", "⌃K", "t")     # lea
 # Needs you and Your to-dos carry to-do rows, which S snoozes and x marks done.
 TODO_HINTS = HINTS[:4] + [("S", "snooze"), ("x", "done")] + HINTS[4:]
 TODO_DROP = ("⌃⇧F", "r", "G", "m", "z", "s", "S", "x", "⌃T", "⌃K", "t")
+NEEDS_HINTS = TODO_HINTS[:6] + [("f", "filter")] + TODO_HINTS[6:]
+NEEDS_DROP = TODO_DROP[:6] + ("f",) + TODO_DROP[6:]
 # While something is held, `u` (show held items) joins the hints so the key stays visible when the held
 # note does not fit. It drops after the secondary hints (Space, S, x) and before ⌃T, ⌃K, t and `?`.
 TODO_HINTS_HELD = TODO_HINTS[:6] + [("u", "held")] + TODO_HINTS[6:]
 TODO_DROP_HELD = ("⌃⇧F", "r", "G", "m", "z", "s", "␣", "S", "x", "u", "⌃T", "⌃K", "t")
+NEEDS_HINTS_HELD = TODO_HINTS_HELD[:7] + [("f", "filter")] + TODO_HINTS_HELD[7:]
+NEEDS_DROP_HELD = TODO_DROP_HELD[:7] + ("f",) + TODO_DROP_HELD[7:]
 RESUME_HINTS = [("⏎", "resume here"), ("o", "new window"), ("/", "find"), ("⌃K", "find session"),
                 ("p", "park"), ("u", "unpark"),
                 ("i", "details"), ("␣", "fold"), ("z", "fold all"), ("s", "sort"), ("?", "help"), ("q", "quit"),
@@ -1238,6 +1243,45 @@ class ReopenScreen(ModalScreen):
         self.dismiss(False)
 
 
+class NeedsFilterScreen(ModalScreen):
+    """Choose one Needs you filter; Escape leaves the current choice in place."""
+
+    DEFAULT_CSS = """
+    NeedsFilterScreen { align: center middle; }
+    NeedsFilterScreen #picker { width: 38; max-width: 90%; height: auto; max-height: 90%;
+                                border: round $primary; padding: 0 1; background: $surface; }
+    NeedsFilterScreen OptionList { height: auto; max-height: 10; border: none; padding: 0; }
+    """
+    BINDINGS = [Binding("escape", "cancel", show=False, priority=True)] + [
+        Binding(key, "choose('%s')" % label, show=False, priority=True)
+        for label, key in views.NEEDS_FILTERS]
+
+    def __init__(self, counts, current):
+        super().__init__()
+        self.counts, self.current = counts, current
+
+    def compose(self):
+        with Vertical(id="picker"):
+            yield Static(Text("Show on Needs you", style="bold"))
+            yield OptionList(*[Option("%s %s (%d)" % (key, label, self.counts[label]), id=key)
+                               for label, key in views.NEEDS_FILTERS], id="choices")
+
+    def on_mount(self):
+        choices = self.query_one("#choices", OptionList)
+        choices.highlighted = [label for label, _key in views.NEEDS_FILTERS].index(self.current)
+        choices.focus()
+
+    def on_option_list_option_selected(self, event):
+        event.stop()
+        self.dismiss(next(label for label, key in views.NEEDS_FILTERS if key == event.option.id))
+
+    def action_choose(self, label):
+        self.dismiss(label)
+
+    def action_cancel(self):
+        self.dismiss(None)
+
+
 class GroupPicker(ModalScreen):
     """Pick a group for one session, or type a new group name."""
 
@@ -1644,6 +1688,7 @@ class FleetwatchApp(ReviewGate, App):
         Binding("e", "all(True)", show=False),
         Binding("c", "all(False)", show=False),
         Binding("s", "sort", show=False),
+        Binding("f", "filter", show=False),
         Binding("G", "groups", show=False),
         Binding("m", "regroup", show=False),
         Binding("P", "prune", show=False),
@@ -1694,6 +1739,7 @@ class FleetwatchApp(ReviewGate, App):
         self.todo_group = self.state["todo_group"]
         self.holds = holds.Holds(self.state.get("holds"))
         self.show_held = False
+        self.needs_filter = "all"
         self.needs_seen = []
         self.sortline_plain = []
         self.footer_plain = ""
@@ -1745,7 +1791,7 @@ class FleetwatchApp(ReviewGate, App):
                                 self.size.height - radar.ROWS - 1 - RADAR_BOTTOM_GAP)
         # The running version, right under the mark, so a glance says whether a restart would upgrade.
         version.update(Text(version_label(radar.COLS), style="dim", no_wrap=True))
-        alert = bool(self.snapshot and self.tab_counts()[0])
+        alert = bool(self.snapshot and self.needs_filter_summary_total())
         cells = radar.mark(alert, self.refreshes, self.utf8)
         text = Text(no_wrap=True)
         for i, line in enumerate(cells):
@@ -1774,9 +1820,12 @@ class FleetwatchApp(ReviewGate, App):
             show_move = node is not None and node.session is not None
             todos = self.active in (0, views.TODO_TAB)
             hints, drop = (TODO_HINTS, TODO_DROP) if todos else (HINTS, DROP_ORDER)
+            if self.active == 0:
+                hints, drop = NEEDS_HINTS, NEEDS_DROP
             held = todos and self.held_note()
             if held:
-                hints, drop = TODO_HINTS_HELD, TODO_DROP_HELD
+                hints, drop = (NEEDS_HINTS_HELD, NEEDS_DROP_HELD) if self.active == 0 else (
+                    TODO_HINTS_HELD, TODO_DROP_HELD)
             text = footer_text(width, show_move, hints, drop)
             if held:
                 # The count may displace secondary hints, but keep the action keys and `u` that fit without it.
@@ -1879,6 +1928,8 @@ class FleetwatchApp(ReviewGate, App):
             # The widest form that fits: with the time, without it, then the short words.
             room = self.size.width - 2
             shown = next((h for h in (snap.header, snap.header_mid) if h.cell_len <= room), snap.header_short)
+            if self.active == 0 and self.needs_filter != "all":
+                shown = Text("Needs you · " + self.needs_filter_summary(), style="bold", no_wrap=True)
             self.query_one("#top", Static).update(shown)
 
     def apply(self, snap):
@@ -1922,8 +1973,10 @@ class FleetwatchApp(ReviewGate, App):
             snap.view, snap.stale, snap.now, self.sorts, snap.grouping if self.grouped else None,
             self.needs_seen, len(snap.prune_plan.candidates), snap.indexes.rows, owners, snap.watches, snap.held,
             todo_group=self.todo_group, folders=snap.grouping, holds=self.holds, show_held=self.show_held,
-            personas=snap.persona_flags)
+            personas=snap.persona_flags, needs_filter=self.needs_filter)
         for lst, nodes in zip(self.lists, tabs):
+            if lst is self.lists[0]:
+                lst.empty = "Nothing matches; f changes the filter." if self.needs_filter != "all" else views.EMPTY[0]
             lst.set_nodes(nodes)
         index_list = self.lists[views.INDEXES_TAB]
         index_list.empty = snap.indexes.note or views.EMPTY[views.INDEXES_TAB]
@@ -1935,7 +1988,23 @@ class FleetwatchApp(ReviewGate, App):
             counts[0] += len(index_health.problem_rows(self.snapshot.indexes.rows, self.snapshot.now))
             counts[0] += len(self.snapshot.watches)
             counts[0] += len(self.snapshot.persona_flags)
+            if self.needs_filter != "all":
+                counts[0] = len(views.filtered_needs(self.snapshot.view, self.needs_filter)["for_you"])
         return counts + [len(self.resume_rows), len(self.snapshot.indexes.rows) if self.snapshot else 0, None]
+
+    def needs_filter_summary(self):
+        snap = self.snapshot
+        if snap is None:
+            return ""
+        return "showing: %s (%d of %d)" % (
+            self.needs_filter, self.tab_counts()[0], self.needs_filter_summary_total())
+
+    def needs_filter_summary_total(self):
+        snap = self.snapshot
+        if snap is None:
+            return 0
+        return (snap.counts[0] + len(index_health.problem_rows(snap.indexes.rows, snap.now))
+                + len(snap.watches) + len(snap.persona_flags))
 
     def index_owner(self, h):
         return self.owner_of(h.owner_id, h.owner)
@@ -2233,6 +2302,7 @@ class FleetwatchApp(ReviewGate, App):
         self.query_one(TabBar).update_tabs(self.tab_counts(), self.active)
         self.current.focus()
         self.update_footer()
+        self.show_header()
         if self.active == views.RESUME_TAB and time.monotonic() - self.scanned_at > TAB_OPEN_RESCAN_SECONDS:
             self.scan_resume()
 
@@ -2289,6 +2359,25 @@ class FleetwatchApp(ReviewGate, App):
 
     def action_help(self):
         self.push_screen(HelpScreen())
+
+    def action_filter(self):
+        if self.active != 0 or self.snapshot is None:
+            return
+        counts = {label: len(views.filtered_needs(self.snapshot.view, label)["for_you"])
+                  for label, _key in views.NEEDS_FILTERS}
+        counts["all"] = self.needs_filter_summary_total()
+
+        def selected(label):
+            if label is None:
+                return
+            self.needs_filter = label
+            self.rebuild()
+            self.update_sortlines()
+            self.show_header()
+            self.query_one(TabBar).update_tabs(self.tab_counts(), self.active)
+            self.update_footer()
+
+        self.push_screen(NeedsFilterScreen(counts, self.needs_filter), selected)
 
     def action_sort(self):
         if self.active == views.SETTINGS_TAB:
