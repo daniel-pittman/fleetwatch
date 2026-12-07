@@ -78,6 +78,10 @@ fleetwatch has three layers. Each one reads less than the one above it needs to 
   checks the trust guard when you name another index, and hands the query to the engine.
   Repeatable `--provider` filters apply to both keyword and similarity retrieval. A mixed
   index labels exchange hits with their providers.
+  With `--all`, it classifies the caller once, checks each index without a presence prompt,
+  searches only allowed indexes, and merges hits by cross-encoder score. Results name their
+  source index. The standard-error summary counts searched indexes, unreadable indexes, and
+  indexes requiring a presence check; those require a separate `--index NAME` search.
 
 The board loads the memory layers only for the `search` and `index` commands, so `fleetwatch`
 and `write-status` start without importing the model libraries.
@@ -153,6 +157,8 @@ the groups and says which groups may read which. A session's own group is the gr
 index. A session always reads its own index. When it runs `fleetwatch search --index X`, fleetwatch
 checks that its group is among X's group readers, or that the session is named in X's
 `extra_readers`, and otherwise refuses and names the rule.
+`fleetwatch search --all` applies the same read decision separately to every index before
+opening it and never prompts. An index needing a presence check is skipped.
 
 Declare groups in `registry.yaml`. These three cover the usual cases:
 
