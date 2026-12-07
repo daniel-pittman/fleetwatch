@@ -647,9 +647,14 @@ class Scanner:
         plain = lambda w: all(p.lower() not in self.names and p.lower() not in self.inst
                               for p in w.split("-"))
         known = lambda w: any(p in seen or token_hash(p) in self.deny for p in w.split("-"))
-        if not plain(given) or not (known(sur) or known(given)):
+        institutional_given = all(p.lower() in self.inst and p.lower() not in self.names
+                                  for p in given.split("-"))
+        if institutional_given and known(sur):
+            out = NAME_MARK + ", " + given
+        elif plain(given) and (known(sur) or known(given)):
+            out = NAME_MARK + ", " + NAME_MARK
+        else:
             return None
-        out = NAME_MARK + ", " + NAME_MARK
         if mid:
             out += " " + (NAME_MARK if plain(mid) and known(mid) else mid)
         return out

@@ -973,6 +973,60 @@ class PersonaTests(unittest.TestCase):
         self.assertEqual({"present": True, "value": "a,b"}, json.loads((folders / "one" / "read.json").read_text()))
         self.assertEqual({"present": True, "value": "d,c"}, json.loads((folders / "two" / "read.json").read_text()))
 
+    def test_commit_read_accepts_gone_baseline_id_without_acking_it(self):
+        self.set_case(lines=[{"id": "gone"}, {"mark": "first"}], capture_read=True)
+        self.assertEqual(10, self.call("check", "daily")[0])
+        self.assertEqual(0, self.call("commit", "daily")[0])
+        self.set_case(lines=[{"mark": "second"}], capture_read=True)
+        code, output, _ = self.call("check", "daily")
+        self.assertEqual(10, code, output)
+        self.assertIn("GONE one gone", output)
+        code, output, _ = self.call("commit", "daily", "--read", "gone")
+        self.assertEqual(0, code, output)
+        read = self.check_record.parent / "modules" / "one" / "read.json"
+        self.assertEqual("", json.loads(read.read_text())["value"])
+
+    def test_commit_read_retry_after_partial_commit(self):
+        second = self.root / "second.py"
+        shutil.copyfile(self.module, second)
+        second.chmod(0o700)
+        self.write_config(second=second)
+        self.set_case(modules={
+            "one": {"lines": [{"id": "a"}, {"mark": "first"}], "capture_read": True,
+                    "ack_fail": True},
+            "two": {"lines": [{"id": "b"}, {"mark": "second"}], "capture_read": True},
+        })
+        self.assertEqual(10, self.call("check", "daily")[0])
+        self.assertEqual(2, self.call("commit", "daily", "--read", "a,b")[0])
+        self.set_case(modules={
+            "one": {"lines": [{"id": "a"}, {"mark": "first"}], "capture_read": True},
+            "two": {"lines": [{"id": "b"}, {"mark": "second"}], "capture_read": True},
+        })
+        read_two = self.check_record.parent / "modules" / "two" / "read.json"
+        read_two.unlink()
+        code, output, _ = self.call("commit", "daily", "--read", "a,b")
+        self.assertEqual(0, code, output)
+        self.assertEqual("a", json.loads((self.check_record.parent / "modules" / "one" / "read.json").read_text())["value"])
+        self.assertFalse(read_two.exists())
+
+    def test_commit_read_deduplicates_in_first_seen_order(self):
+        self.set_case(lines=[{"id": "a"}, {"id": "b"}, {"mark": "first"}], capture_read=True)
+        self.assertEqual(10, self.call("check", "daily")[0])
+        code, output, _ = self.call("commit", "daily", "--read", "b,a,b", "--read", "a")
+        self.assertEqual(0, code, output)
+        read = self.check_record.parent / "modules" / "one" / "read.json"
+        self.assertEqual("b,a", json.loads(read.read_text())["value"])
+
+    def test_commit_read_refuses_oversized_module_value(self):
+        ids = [f"id-{i:04d}-" + "x" * 112 for i in range(550)]
+        pending = {"v": 1, "checked_at": "2026-01-01T00:00:00Z",
+                   "items": {ident: "0" * 16 for ident in ids}, "mark": "first"}
+        with patch.object(persona, "_load", return_value=pending):
+            code, output, _ = self.call("commit", "daily", "--read", ",".join(ids))
+        self.assertEqual(2, code, output)
+        self.assertIn("64 KiB", output)
+        self.assertFalse((self.check_record.parent / "one.baseline.json").exists())
+
     def test_unknown_read_id_refuses_all_acks_and_preserves_baselines(self):
         second = self.root / "second.py"
         shutil.copyfile(self.module, second)

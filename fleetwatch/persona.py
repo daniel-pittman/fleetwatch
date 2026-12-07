@@ -766,6 +766,7 @@ def cmd_commit(cfg, names, out, read_ids=()):
         return fail(out, "config", "unknown module " + unknown[0])
     folder = _state_dir(cfg["name"])
     with _locked(folder):
+        read_by_module = {}
         if read_ids:
             found = set()
             for mod in cfg["modules"]:
@@ -775,8 +776,17 @@ def cmd_commit(cfg, names, out, read_ids=()):
                     pending = _load(_state_path(folder, mod, "pending"), pending=True)
                 except PersonaError as exc:
                     return fail(out, "pending " + mod["id"], exc)
+                try:
+                    baseline = _load(_state_path(folder, mod, "baseline"))
+                except PersonaError as exc:
+                    return fail(out, "baseline " + mod["id"], exc)
+                found.update(baseline["items"] if baseline is not None else ())
                 if pending is not None:
                     found.update(pending["items"])
+                    own_ids = [ident for ident in read_ids if ident in pending["items"]]
+                    if sum(map(len, own_ids)) + max(0, len(own_ids) - 1) > 64 * 1024:
+                        return fail(out, "usage", "FLEETWATCH_READ exceeds 64 KiB for " + mod["id"])
+                    read_by_module[mod["id"]] = own_ids
             for ident in read_ids:
                 if ident not in found:
                     return fail(out, "usage", "unknown read id " + ident)
@@ -805,7 +815,7 @@ def cmd_commit(cfg, names, out, read_ids=()):
                 _mkdir(own)
                 try:
                     base = _load(_state_path(folder, mod, "baseline"))
-                    own_ids = [ident for ident in read_ids if ident in pending["items"]]
+                    own_ids = read_by_module.get(mod["id"], [])
                     run_module(cfg, mod, "ack", own, base["checked_at"] if base else "", pending["mark"], own_ids)
                 except PersonaError as exc:
                     emit(out, "FAIL", "ack", mod["id"], "(" + clean(exc)[:120] + ")")
@@ -887,7 +897,7 @@ def main(argv, out=None, err=None):
             or (args.action != "commit" and (args.modules or args.read))):
         print("usage: fleetwatch persona check NAME | commit NAME [MODULE..] [--read ID[,ID...]]... | show [NAME]", file=err)
         return fail(out, "usage", "invalid arguments")
-    read_ids = [ident for group in args.read for ident in group.split(",")]
+    read_ids = list(dict.fromkeys(ident for group in args.read for ident in group.split(",")))
     if any(not ITEM.fullmatch(ident) for ident in read_ids):
         return fail(out, "usage", "invalid read id")
     if args.action == "show":
