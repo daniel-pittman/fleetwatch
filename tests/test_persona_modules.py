@@ -957,6 +957,90 @@ class PersonaTests(unittest.TestCase):
         self.assertNotIn("COMMITTED two", output)
         self.assertEqual(2, self.call("commit", "daily", "missing")[0])
 
+    def test_commit_read_ids_follow_each_module_in_order(self):
+        second = self.root / "second.py"
+        shutil.copyfile(self.module, second)
+        second.chmod(0o700)
+        self.write_config(second=second)
+        self.set_case(modules={
+            "one": {"lines": [{"id": "a"}, {"id": "b"}, {"mark": "first"}], "capture_read": True},
+            "two": {"lines": [{"id": "c"}, {"id": "d"}, {"mark": "second"}], "capture_read": True},
+        })
+        self.assertEqual(10, self.call("check", "daily")[0])
+        code, output, _ = self.call("commit", "daily", "two", "one", "--read", "d,a", "--read", "c,b")
+        self.assertEqual(0, code, output)
+        folders = self.check_record.parent / "modules"
+        self.assertEqual({"present": True, "value": "a,b"}, json.loads((folders / "one" / "read.json").read_text()))
+        self.assertEqual({"present": True, "value": "d,c"}, json.loads((folders / "two" / "read.json").read_text()))
+
+    def test_unknown_read_id_refuses_all_acks_and_preserves_baselines(self):
+        second = self.root / "second.py"
+        shutil.copyfile(self.module, second)
+        second.chmod(0o700)
+        self.write_config(second=second)
+        self.set_case(modules={
+            "one": {"lines": [{"id": "a"}, {"mark": "first"}], "capture_read": True},
+            "two": {"lines": [{"id": "b"}, {"mark": "second"}], "capture_read": True},
+        })
+        self.assertEqual(10, self.call("check", "daily")[0])
+        self.assertEqual(0, self.call("commit", "daily")[0])
+        self.set_case(modules={
+            "one": {"lines": [{"id": "a", "key": "next"}, {"mark": "first"}], "capture_read": True},
+            "two": {"lines": [{"id": "b", "key": "next"}, {"mark": "second"}], "capture_read": True},
+        })
+        self.assertEqual(10, self.call("check", "daily")[0])
+        folder = self.check_record.parent
+        baselines = {ident: (folder / f"{ident}.baseline.json").read_bytes() for ident in ("one", "two")}
+        for ident in ("one", "two"):
+            (folder / "modules" / ident / "read.json").unlink()
+        code, output, _ = self.call("commit", "daily", "--read", "a,missing")
+        self.assertEqual(2, code, output)
+        self.assertIn("missing", output)
+        for ident in ("one", "two"):
+            self.assertEqual(baselines[ident], (folder / f"{ident}.baseline.json").read_bytes())
+            self.assertTrue((folder / f"{ident}.pending.json").exists())
+            self.assertFalse((folder / "modules" / ident / "read.json").exists())
+        code, output, _ = self.call("commit", "daily", "one", "--read", "b")
+        self.assertEqual(2, code, output)
+        self.assertIn("unknown read id b", output)
+
+    def test_commit_without_read_sets_empty_variable(self):
+        self.set_case(lines=[{"id": "a"}, {"mark": "first"}], capture_read=True)
+        self.assertEqual(10, self.call("check", "daily")[0])
+        code, output, _ = self.call("commit", "daily")
+        self.assertEqual(0, code, output)
+        own = self.check_record.parent / "modules" / "one" / "read.json"
+        self.assertEqual({"present": True, "value": ""}, json.loads(own.read_text()))
+
+    def test_refused_ack_keeps_its_pending_and_other_module_commits(self):
+        second = self.root / "second.py"
+        shutil.copyfile(self.module, second)
+        second.chmod(0o700)
+        self.write_config(second=second)
+        self.set_case(modules={
+            "one": {"lines": [{"id": "a"}, {"mark": "first"}], "capture_read": True,
+                    "ack_fail": True, "ack_stderr": "cannot acknowledge a"},
+            "two": {"lines": [{"id": "b"}, {"mark": "second"}], "capture_read": True},
+        })
+        self.assertEqual(10, self.call("check", "daily")[0])
+        folder = self.check_record.parent
+        code, output, _ = self.call("commit", "daily", "--read", "a,b")
+        self.assertEqual(2, code, output)
+        self.assertIn("FAIL ack one (exit 7: cannot acknowledge a)", output)
+        self.assertIn("COMMITTED two", output)
+        first = json.loads((folder / "one.pending.json").read_text())
+        self.assertEqual("first", first["mark"])
+        self.assertFalse((folder / "one.baseline.json").exists())
+        self.assertFalse((folder / "two.pending.json").exists())
+        self.assertTrue((folder / "two.baseline.json").exists())
+
+    def test_read_option_is_commit_only(self):
+        for action in ("check", "show"):
+            with self.subTest(action=action):
+                code, output, _ = self.call(action, "daily", "--read", "a")
+                self.assertEqual(2, code, output)
+                self.assertIn("FAIL usage", output)
+
     def test_no_decoy_home_writes(self):
         decoy = self.root / "home"
         decoy.mkdir()

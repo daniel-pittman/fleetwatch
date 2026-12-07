@@ -487,7 +487,7 @@ def _digest(key):
     return hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
 
 
-def build_env(cfg, mod, action, folder, since="", mark=None):
+def build_env(cfg, mod, action, folder, since="", mark=None, read_ids=()):
     try:
         pw = pwd.getpwuid(os.geteuid())
     except KeyError:
@@ -504,6 +504,8 @@ def build_env(cfg, mod, action, folder, since="", mark=None):
                FLEETWATCH_STATE_DIR=folder, FLEETWATCH_SINCE=since)
     if mark is not None:
         env["FLEETWATCH_MARK"] = mark
+    if action == "ack":
+        env["FLEETWATCH_READ"] = ",".join(read_ids)
     return env
 
 
@@ -543,8 +545,8 @@ def _interrupt(signum, frame):
     raise SystemExit(128 + signum)
 
 
-def run_module(cfg, mod, action, folder, since="", mark=None):
-    env = build_env(cfg, mod, action, folder, since, mark)
+def run_module(cfg, mod, action, folder, since="", mark=None, read_ids=()):
+    env = build_env(cfg, mod, action, folder, since, mark, read_ids)
     try:
         proc = subprocess.Popen([mod["path"], *mod["args"]], stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=folder,
@@ -757,13 +759,27 @@ def cmd_check(cfg, out):
         return 0
 
 
-def cmd_commit(cfg, names, out):
+def cmd_commit(cfg, names, out, read_ids=()):
     known = {mod["id"] for mod in cfg["modules"]}
     unknown = [name for name in names if name not in known]
     if unknown:
         return fail(out, "config", "unknown module " + unknown[0])
     folder = _state_dir(cfg["name"])
     with _locked(folder):
+        if read_ids:
+            found = set()
+            for mod in cfg["modules"]:
+                if names and mod["id"] not in names:
+                    continue
+                try:
+                    pending = _load(_state_path(folder, mod, "pending"), pending=True)
+                except PersonaError as exc:
+                    return fail(out, "pending " + mod["id"], exc)
+                if pending is not None:
+                    found.update(pending["items"])
+            for ident in read_ids:
+                if ident not in found:
+                    return fail(out, "usage", "unknown read id " + ident)
         had_pending = False
         failed = False
         for mod in cfg["modules"]:
@@ -789,7 +805,8 @@ def cmd_commit(cfg, names, out):
                 _mkdir(own)
                 try:
                     base = _load(_state_path(folder, mod, "baseline"))
-                    run_module(cfg, mod, "ack", own, base["checked_at"] if base else "", pending["mark"])
+                    own_ids = [ident for ident in read_ids if ident in pending["items"]]
+                    run_module(cfg, mod, "ack", own, base["checked_at"] if base else "", pending["mark"], own_ids)
                 except PersonaError as exc:
                     emit(out, "FAIL", "ack", mod["id"], "(" + clean(exc)[:120] + ")")
                     failed = True
@@ -857,17 +874,22 @@ def main(argv, out=None, err=None):
     parser.add_argument("action", nargs="?")
     parser.add_argument("name", nargs="?")
     parser.add_argument("modules", nargs="*")
+    parser.add_argument("--read", action="append", default=[])
     parser.add_argument("-h", "--help", action="store_true")
     try:
-        args = parser.parse_args(argv)
+        args = parser.parse_intermixed_args(argv)
     except SystemExit:
         return fail(out, "usage", "invalid arguments")
     if args.help:
-        print("usage: fleetwatch persona check NAME | commit NAME [MODULE..] | show [NAME]", file=out)
+        print("usage: fleetwatch persona check NAME | commit NAME [MODULE..] [--read ID[,ID...]]... | show [NAME]", file=out)
         return 0
-    if args.action not in ("check", "commit", "show") or (args.action != "show" and not args.name) or (args.action != "commit" and args.modules):
-        print("usage: fleetwatch persona check NAME | commit NAME [MODULE..] | show [NAME]", file=err)
+    if (args.action not in ("check", "commit", "show") or (args.action != "show" and not args.name)
+            or (args.action != "commit" and (args.modules or args.read))):
+        print("usage: fleetwatch persona check NAME | commit NAME [MODULE..] [--read ID[,ID...]]... | show [NAME]", file=err)
         return fail(out, "usage", "invalid arguments")
+    read_ids = [ident for group in args.read for ident in group.split(",")]
+    if any(not ITEM.fullmatch(ident) for ident in read_ids):
+        return fail(out, "usage", "invalid read id")
     if args.action == "show":
         return cmd_show(args.name, out)
     if os.geteuid() == 0:
@@ -885,7 +907,7 @@ def main(argv, out=None, err=None):
         old_int = signal.signal(signal.SIGINT, _interrupt)
         old_term = signal.signal(signal.SIGTERM, _interrupt)
         try:
-            return cmd_check(cfg, out) if args.action == "check" else cmd_commit(cfg, args.modules, out)
+            return cmd_check(cfg, out) if args.action == "check" else cmd_commit(cfg, args.modules, out, read_ids)
         finally:
             signal.signal(signal.SIGINT, old_int)
             signal.signal(signal.SIGTERM, old_term)
