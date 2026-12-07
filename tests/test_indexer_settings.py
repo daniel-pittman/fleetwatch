@@ -205,6 +205,14 @@ class TaggerGuidance(unittest.TestCase):
 
 
 class RulePacks(unittest.TestCase):
+    REGISTRAR_WORDS = frozenset("""
+        withdrawal withdrawals incomplete incompletes probation suspension hardship waiver waivers
+        petition petitions appeal appeals
+        """.split())
+    REGISTRAR_TEXT = ("# Withdrawal, holds, Incompletes and hardship resources\n\n"
+                      "An Administrative Withdrawal (AW) removes a student from all classes.\n\n"
+                      "Alex Rivera wrote the summary.")
+
     def setUp(self):
         self.dir = tmpdir(self)
         (self.dir / "allow.yaml").write_text("version: 1\nperson_names: false\n")
@@ -233,6 +241,35 @@ class RulePacks(unittest.TestCase):
         self.assertEqual(ecats.get("private-path-mention"), 1)
         self.assertNotIn("registrar", privacy_scan.RuleSet([]).institution_words)
         self.assertIn("registrar", privacy_scan.RuleSet(["education"]).institution_words)
+
+    def test_education_keeps_registrar_terms_and_still_redacts_a_person(self):
+        try:
+            privacy_scan.nlp()
+        except Exception as e:
+            self.skipTest("spaCy unavailable: %s" % type(e).__name__)
+        (self.dir / "names.yaml").write_text("version: 1\n")
+        core = privacy_scan.Scanner(self.dir / "names.yaml", rules=privacy_scan.RuleSet([]))
+        edu = privacy_scan.Scanner(self.dir / "names.yaml", rules=privacy_scan.RuleSet(["education"]))
+        self.assertEqual(privacy_scan.Scanner.person_candidates([self.REGISTRAR_TEXT]),
+                         [["Alex Rivera", "Withdrawal"]])
+        core_text, _, _ = core.scan_text(self.REGISTRAR_TEXT)
+        edu_text, _, _ = edu.scan_text(self.REGISTRAR_TEXT)
+        self.assertIn("# [name], holds, Incompletes and hardship resources", core_text)
+        self.assertIn("An Administrative [name] (AW)", core_text)
+        self.assertIn("# Withdrawal, holds, Incompletes and hardship resources", edu_text)
+        self.assertIn("An Administrative Withdrawal (AW)", edu_text)
+        self.assertIn("[name] wrote the summary.", edu_text)
+        self.assertNotIn("Alex Rivera", edu_text)
+
+    def test_education_registrar_vocabulary_changes_the_scan_version(self):
+        core = privacy_scan.RuleSet([])
+        edu = privacy_scan.RuleSet(["education"])
+        self.assertTrue(self.REGISTRAR_WORDS <= edu.institution_words)
+        self.assertTrue(self.REGISTRAR_WORDS.isdisjoint(core.institution_words))
+        self.assertTrue(self.REGISTRAR_WORDS.isdisjoint(privacy_scan.surnames()))
+        self.assertTrue({"hold", "drop"}.isdisjoint(edu.institution_words))
+        self.assertNotEqual(edu.fingerprint, "5761d848d39cccfb8ad77cf05166de1497d8276d")
+        self.assertNotEqual(self.scanner(["education"]).version, "a1ed0b51e1d7")
 
     def test_a_pack_file_adds_ids_paths_words_and_columns(self):
         school = str(self.dir / "school.yaml")
