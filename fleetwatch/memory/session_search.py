@@ -114,6 +114,11 @@ def search_around(ix, store, query, opts, around):
     exchange's `around` neighbours on each side. Returns (groups, notes); each group is
     dict(result=<result dict>, exchange=<id or None>, around=[exchange metas])."""
     res = search_engine.search(ix, query, opts)
+    return group_around(res, store, around), res.notes
+
+
+def group_around(res, store, around):
+    """Group ranked results by exchange and attach neighbouring exchanges."""
     seen, groups = set(), []
     for r in search_engine.result_dicts(res.results):
         ex = exchange_of(r["path"])
@@ -123,7 +128,7 @@ def search_around(ix, store, query, opts, around):
         seen.add(key)
         metas = [store.read_exchange(x) for x in store.neighbours(ex, around)] if ex else []
         groups.append(dict(result=r, exchange=ex, around=metas))
-    return groups, res.notes
+    return groups
 
 
 def heartbeat_kind(here):

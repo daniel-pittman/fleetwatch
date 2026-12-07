@@ -90,8 +90,9 @@ def print_results(results, query, as_json, tag="rrf", header=None):
         loc = "L%s" % r["level"] if r["level"] is not None else (r["region"] or "-")
         area = r["area"] or "-"
         head = r["heading_path"] or r["heading"] or r["file_title"]
-        tprint("%2d. [%s %-7.4f] %-6s area %-4s %-8s %s%s"
-               % (i, tag, score, loc, area, r["kind"], Path(r["path"]).name, provider_label(r)))
+        tprint("%2d. [%s %-7.4f] %-6s area %-4s %-8s %s%s%s"
+               % (i, tag, score, loc, area, r["kind"], Path(r["path"]).name,
+                  provider_label(r), " [%s]" % r["index"] if r.get("index") else ""))
         tprint("    %s" % head)
         tprint("    %s" % engine.snippet(r["text"], query))
         if r.get("tags"):
