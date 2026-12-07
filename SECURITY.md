@@ -59,6 +59,8 @@ as the same user can still edit that account-home session record. Changes, inclu
 by that session, require one presence prompt naming the action. A terminal owner can pass the
 same check.
 Listings and dry runs do not prompt; handover prompts once for the enforced indexes it moves.
+`fleetwatch search --all` does not prompt. It skips each index that needs a presence check and
+reports the count, so that index can be searched separately with `--index NAME`.
 
 This boundary guards fleetwatch's own commands. A process running as the same user can still
 read index files directly from disk. Use filesystem permissions or encryption if those files

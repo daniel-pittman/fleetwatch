@@ -1407,7 +1407,8 @@ def result_dicts(results):
          "text": r["text"],
          "also_in": json.loads(r["also_in"]) if r.get("also_in") else [],
          "tags": (r.get("tags") or "").split(),
-         **({"provider": r["provider"]} if r.get("provider") else {})}
+         **({"provider": r["provider"]} if r.get("provider") else {}),
+         **({"index": r["index"]} if r.get("index") else {})}
         for i, (r, s) in enumerate(results, start=1)]
 
 

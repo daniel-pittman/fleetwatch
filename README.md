@@ -851,7 +851,8 @@ documents), scrubbed, tagged and searchable. Config (registry, tags, allowlist, 
 ```
 fleetwatch search "question" [--similar] [--provider claude|codex|antigravity] [--kind K] [--tag T] [--level D]
                              [--path SUBSTR] [--around N] [--limit N]
-                             [--json] [--no-rerank] [--expand | --no-expand] [--exact] [--index NAME]
+                             [--json] [--no-rerank] [--expand | --no-expand] [--exact]
+                             [--index NAME | --all]
 fleetwatch search show ID [ID ...] [--around N] [--full]
 fleetwatch search eval | stats [--index NAME]
 
@@ -887,6 +888,15 @@ shared engine folder, which is not copied.
 An index with exchanges from multiple providers labels each exchange hit. Use `--provider`
 to search only exchanges from the named provider, or repeat it to include several providers.
 It works with `--index` and `--similar`. By default the search includes the whole index.
+
+`fleetwatch search "question" --all` searches every index the caller may read and merges the
+results by cross-encoder score. Each hit names its index in text and in the `index` field of
+`--json`. The merged list defaults to 10 hits; `--limit N` changes that cap. The command never
+asks for a presence check. It reports counts of searched, unreadable, and presence-check indexes
+on standard error; search an index needing presence one at a time with `--index NAME`.
+`--all` cannot be combined with `--index` or `--no-rerank`, and does not apply to `show`, `eval`,
+or `stats`. A broken readable index is reported and the others are still searched. Exit 0 means
+at least one index was searched, including when it had no matches; exit 3 means all were skipped.
 
 `--path` keeps only results whose file path contains the text. `--no-rerank` skips the reranking stage. `--expand` also searches the synonyms in `synonyms.yaml` at lower weight, and `--no-expand` turns off an `expand_by_default` setting. `--exact` stops fleetwatch correcting a word that appears nowhere in the corpus. `search eval --typos` misspells every probe to measure typo tolerance. `index add` names the index `<session>-session` unless `--name` says otherwise, and `--label` names a `--docs` folder (default `docs` for one folder, the folder's name for several).
 
