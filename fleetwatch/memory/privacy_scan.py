@@ -206,12 +206,13 @@ tempore
 """.split()
 
 EDUCATION_INSTITUTION_WORDS = """
-adjunct admissions advising advisor advisors aid alumni bursar catalog catalogue
+adjunct admissions advising advisor advisors aid alumni appeal appeals bursar catalog catalogue
 certificate classroom clinical coordinator credit credits degree degrees diploma
-enrollment extension fellowship financial freedom grade grades honorary instructor instructors
-lecturer lecturers library major majors minor minors online prerequisite registrar research
-revised schedule scholarship semester senior statute statutes syllabus teaching tenure
-transcript tuition vitae workload
+enrollment extension fellowship financial freedom grade grades hardship honorary incomplete
+incompletes instructor instructors lecturer lecturers library major majors minor minors online
+petition petitions prerequisite probation registrar research revised schedule scholarship
+semester senior statute statutes suspension syllabus teaching tenure transcript tuition vitae
+waiver waivers withdrawal withdrawals workload
 """.split()
 
 PACK_KEYS = ("id_context_words", "id_patterns", "anon_ids", "private_paths", "institution_words",
