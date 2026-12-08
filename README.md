@@ -599,6 +599,12 @@ fleetwatch status clear --upcoming
 fleetwatch status clear --questions
 ```
 
+If a new `working_on` says it is waiting on you but has no `upcoming` item or question,
+`status working-on` and `write-status` save it and print one warning with a `status todo add`
+check-in command. The match ignores letter case. Add phrases with `[status] waiting_phrases`
+in `settings.toml`; the defaults are `waiting on you`, `waiting for you`, `needs your`,
+`your call`, `your ok` and `your approval`. Set `waiting_phrases = []` to disable the warning.
+
 `done`, `remove` and `answer` accept an item ID prefix of at least four characters or a unique part of its text. An empty or ambiguous match is refused, with candidates listed. `todo remove` and `clear` are intentional removals. `fleetwatch status clear --upcoming` explicitly clears every `upcoming` item without `--drop`. Use `show` first to review the current file.
 
 `done`, `remove`, `answer` and both `edit` commands take an ID or a unique part of the text. `todo edit` changes only the fields given (`--due`, `--text`, `--kind`, `--unsnooze`, `--undone`), keeps the item's ID and any remaining hold, and prints what changed, for example `changed abcd1234: due 2026-12-04 -> 2026-12-11`. `--unsnooze` removes `snoozed_until`; `--undone` removes `done_at`. It cannot clear a due date, and it accepts a later one without `--change`. A stored to-do with no due date needs `--due` with a text, kind or date edit. `question add` and `question edit --text` refuse empty text. `question edit --text` rewords a question and keeps its ID and `since`. An edit that changes nothing says so, exits 0 and writes nothing; an unknown ID exits nonzero and changes nothing.
