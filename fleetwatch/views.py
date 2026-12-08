@@ -29,10 +29,9 @@ _FILTER_CHOICES = (
      ("later", "l"), ("undated", "n"), ("check-ins", "c"), ("held", "h"), ("all", "a")),
     (("working", "w"), ("idle", "i"), ("quiet", "q"), ("needs you", "n"),
      ("not running", "r"), ("personas", "p"), ("helpers", "h"), ("all", "a")),
-    (("can resume here", "c"), ("folder missing", "f"), ("archived only", "a"),
+    (("can resume here", "c"), ("folder missing", "f"), ("archived only", "r"),
      ("named", "n"), ("unnamed", "u"), ("last 24 hours", "h"),
-     # Additional Resume source rows can add a hidden option here.
-     ("last 7 days", "d"), ("all", "l")),
+     ("last 7 days", "d"), ("hidden", "x"), ("all", "a")),
     (("problems", "p"), ("refreshing", "r"), ("healthy", "h"),
      ("protected groups", "g"), ("all", "a")),
     (("changed from default", "c"), ("all", "a")),
@@ -62,7 +61,7 @@ def _row_matches(tab, choice, row, now):
         if choice == "helpers":
             return bool(row["r"]["children"])
         return {"working": bool(row["working"] and not row["quiet"]),
-                "idle": bool(not row["working"] and not row["quiet"] and row["r"]["live"]),
+                "idle": bool(session_state(row)[0] == "idle"),
                 "quiet": bool(row["quiet"]),
                 "needs you": bool(row["qs"] or row["tasks"] or row["stuck"] is not None
                                   or row["helper_stuck"]),
@@ -72,16 +71,17 @@ def _row_matches(tab, choice, row, now):
         return {"can resume here": bool(row["path"] and row["folder_ok"] and usable_folder(row["cwd"])
                                         and not row["held"] and (row["last"] is None
                                                                or now - row["last"] >= 60)),
-                "folder missing": not row["folder_ok"],
+                "folder missing": bool(row["path"] and not row["folder_ok"]),
                 "archived only": bool(row["archived"]),
                 "named": bool(row.get("named")), "unnamed": not row.get("named"),
                 "last 24 hours": row["last"] is not None and 0 <= now - row["last"] <= 86400,
-                "last 7 days": row["last"] is not None and 0 <= now - row["last"] <= 604800}[choice]
+                "last 7 days": row["last"] is not None and 0 <= now - row["last"] <= 604800,
+                "hidden": bool(row.get("hidden"))}[choice]
     if tab == INDEXES_TAB:
         return {"problems": bool(row.problems(now)),
                 "refreshing": row.refresh_state in ("refreshing", "waiting"),
                 "healthy": row.state == "ok" and not row.problems(now) and not row.refresh_state,
-                "protected groups": row.protection in ("ok", "refused")}[choice]
+                "protected groups": row.protection in ("ok", "refused", "plain")}[choice]
     if tab == SETTINGS_TAB:
         return choice == "changed from default" and row.changed
     raise ValueError(choice)
@@ -429,7 +429,7 @@ def held_node(row, hold, now, datew):
                 todo=(tuple(row["keys"]), row["what"]), held=kind)
 
 
-def held_group(view, holds, now):
+def held_group(view, holds, now, sort="date"):
     """The To-dos section for snoozed and done items, shown while `u` is on; None when there are none."""
     rows = [(r, holds.row_status(r["keys"], now)) for r in view["held"]]
     rows = [(r, h) for r, h in rows if h]
@@ -438,7 +438,7 @@ def held_group(view, holds, now):
     datew = _datew([r for r, _h in rows], now)
     head = _row_text([("Snoozed and done", "bold"), (" · %d" % len(rows), DIM)])
     node = Node("todo-held", head, start_open=True, section=True)
-    node.children = [held_node(r, h, now, datew) for r, h in rows]
+    node.children = [held_node(r, h, now, datew) for r, h in sorted(rows, key=lambda item: _item_key(sort)(item[0]))]
     return node
 
 
@@ -932,9 +932,11 @@ def _age_text(seconds):
 
 def owner_text(h, owners):
     """'owner: NAME (running)' or '(can resume)' from the owners map, 'no owner session' when none is recorded."""
-    if not h.owner:
+    if not h.owner and not h.owner_id:
         return "no owner session"
     where = (owners or {}).get(h.name)
+    if h.owner_id and not where:
+        return "owner: %s (unavailable)" % (h.owner or h.owner_id)
     return "owner: %s%s" % (h.owner, {"running": " (running)", "resume": " (can resume)"}.get(where, ""))
 
 
@@ -1157,7 +1159,8 @@ def build_tabs(view, stale, now, sorts=(None,) * 3, grouping=None, seen=(), read
         needs_tab.append(persona_checks)
     todos = todo_nodes(view, now, s[1], folders if todo_group == "folder" else grouping,
                        todo_group, filters[TODO_TAB])
-    hidden = held_group(view, holds, now) if (show_held or filters[TODO_TAB] == "held") and holds else None
+    hidden = (held_group(view, holds, now, s[1])
+              if (filters[TODO_TAB] == "held" or show_held and filters[TODO_TAB] == "all") and holds else None)
     if filters[TODO_TAB] == "held":
         todos = []
     if hidden is not None:

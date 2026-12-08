@@ -1879,6 +1879,7 @@ class FleetwatchApp(ReviewGate, App):
         self.paths = paths                    # None: no transcript scan, and the Resume tab stays empty
         self.resume_data = None               # resume.Loaded from the latest scan
         self.resume_rows = {}                 # sessionId -> entry shown on the Resume tab
+        self.resume_owner_rows = {}           # all scanned sessions, regardless of Resume visibility
         self.show_resume_hidden = False
         self.scanning = False
         self.scanned_at = 0.0
@@ -2159,7 +2160,9 @@ class FleetwatchApp(ReviewGate, App):
                          else views.EMPTY[tab])
             lst.set_nodes(nodes)
         index_list = self.lists[views.INDEXES_TAB]
-        index_list.empty = ("Nothing matches; f changes the filter." if self.filters[views.INDEXES_TAB] != "all"
+        index_list.empty = ((snap.indexes.note if snap.indexes.note != index_health.NO_INDEXES else None)
+                            or "Nothing matches; f changes the filter."
+                            if self.filters[views.INDEXES_TAB] != "all"
                             else snap.indexes.note or views.EMPTY[views.INDEXES_TAB])
         index_list.set_nodes(views.index_nodes(
             [h for h in snap.indexes.rows if views.filter_row(views.INDEXES_TAB,
@@ -2172,6 +2175,8 @@ class FleetwatchApp(ReviewGate, App):
             counts[0] += len(index_health.problem_rows(self.snapshot.indexes.rows, self.snapshot.now))
             counts[0] += len(self.snapshot.watches)
             counts[0] += len(self.snapshot.persona_flags)
+            if self.filters[views.TODO_TAB] in ("all", "held") and (self.show_held or self.filters[views.TODO_TAB] == "held"):
+                counts[views.TODO_TAB] += self._held_count()
         return counts + [len(self.resume_rows), len(self.snapshot.indexes.rows) if self.snapshot else 0, None]
 
     def needs_filter_summary(self):
@@ -2200,10 +2205,10 @@ class FleetwatchApp(ReviewGate, App):
             return self.needs_filter_count(choice)
         if tab == views.TODO_TAB:
             if choice == "held":
-                group = views.held_group(snap.view, self.holds, snap.now)
-                return len(group.children) if group else 0
-            return sum(views.filter_row(tab, choice, r, snap.now)
-                       for r in data.timeline_rows(snap.view["timeline"]))
+                return self._held_count()
+            count = sum(views.filter_row(tab, choice, r, snap.now)
+                        for r in data.timeline_rows(snap.view["timeline"]))
+            return count + (self._held_count() if choice == "all" and self.show_held else 0)
         if tab == views.SESSIONS_TAB:
             return (sum(views.filter_row(tab, choice, r, snap.now) for r in snap.view["rows"])
                     + (len(snap.view["orphans"]) if choice in ("all", "helpers") else 0)
@@ -2215,6 +2220,12 @@ class FleetwatchApp(ReviewGate, App):
             return sum(views.filter_row(tab, choice, r, snap.now) for r in snap.indexes.rows)
         return sum(views.filter_row(tab, choice, r, snap.now)
                    for r in self.settings_rows())
+
+    def _held_count(self):
+        if self.snapshot is None:
+            return 0
+        group = views.held_group(self.snapshot.view, self.holds, self.snapshot.now)
+        return len(group.children) if group else 0
 
     def settings_rows(self):
         path = settings.settings_path()
@@ -2233,13 +2244,15 @@ class FleetwatchApp(ReviewGate, App):
 
     def owner_of(self, owner_id, owner):
         """(kind, sessionId, name) for an owner session: kind is "running" (held by a process or the daemon)
-        or "resume" (offered on the Resume tab), else None. The session id wins over the name, and a name
-        that matches several sessions matches none."""
+        or "resume" (found in the transcript scan), else None. A recorded id must resolve by id;
+        a name that matches several sessions matches none."""
         held = self.snapshot.held if self.snapshot else {}
-        pools = (("running", held), ("resume", self.resume_rows))
+        pools = (("running", held), ("resume", self.resume_owner_rows))
         for kind, rows in pools:
             if owner_id and owner_id in rows:
                 return kind, owner_id, data.clean(rows[owner_id]["name"])
+        if owner_id:
+            return None
         for kind, rows in pools:
             named = [sid for sid, r in rows.items() if owner and data.clean(r["name"]) == owner]
             if len(named) == 1:
@@ -2261,6 +2274,8 @@ class FleetwatchApp(ReviewGate, App):
         if not warning:
             self.state["resume_hidden"] = current_state["resume_hidden"]
         snap = self.snapshot
+        self.resume_owner_rows = {e["sid"]: e for e in resume.mark_held(
+            self.resume_data.entries(include_unnamed=True), snap.held if snap else {})}
         entries = self.resume_data.entries()
         if self.show_resume_hidden:
             base_ids = {e["sid"] for e in entries}
@@ -2273,6 +2288,8 @@ class FleetwatchApp(ReviewGate, App):
         now = time.time()
         shown = [e for e in entries if views.filter_row(views.RESUME_TAB,
                                                         self.filters[views.RESUME_TAB], e, now)]
+        lst.empty = ("Nothing matches; f changes the filter." if self.filters[views.RESUME_TAB] != "all"
+                     else views.EMPTY[views.RESUME_TAB])
         lst.set_nodes(views.resume_nodes(shown, now, self.sorts[views.RESUME_TAB],
                                          snap.groups if snap and self.grouped else None))
         if first:
@@ -2535,6 +2552,7 @@ class FleetwatchApp(ReviewGate, App):
             self.say("could not change hidden sessions: %s" % (data.clean(exc)[:80] or type(exc).__name__))
             return
         self.rebuild_resume()
+        self.update_sortlines()
         self.query_one(TabBar).update_tabs(self.tab_counts(), self.active)
         self.say("hidden; U shows hidden sessions" if hidden else "unhidden")
 
@@ -2543,6 +2561,7 @@ class FleetwatchApp(ReviewGate, App):
             return
         self.show_resume_hidden = not self.show_resume_hidden
         self.rebuild_resume()
+        self.update_sortlines()
         self.query_one(TabBar).update_tabs(self.tab_counts(), self.active)
         self.say("showing hidden sessions" if self.show_resume_hidden else "hidden sessions are concealed")
 
@@ -2756,7 +2775,10 @@ class FleetwatchApp(ReviewGate, App):
     def index_find_entries(self):
         """Indexes match on the name, group and owner the row shows, never on what is inside the index."""
         out = []
+        shown = {n.index for group in self.current.nodes for n in group.children if n.index}
         for h in self.snapshot.indexes.rows:
+            if h.name not in shown:
+                continue
             out.append({"key": "idx:" + h.name, "name": h.name, "persona": "", "status": "", "updated": 0,
                         "group": "%s%s" % (h.group, "  owner: " + h.owner if h.owner else ""),
                         "fields": [h.name, h.group, h.owner]})
@@ -2785,7 +2807,15 @@ class FleetwatchApp(ReviewGate, App):
 
     def resume_find_entries(self):
         now, out = time.time(), []
+        def row_ids(nodes):
+            for node in nodes:
+                if node.resume:
+                    yield node.resume
+                yield from row_ids(node.children)
+        shown = set(row_ids(self.current.nodes))
         for e in self.resume_rows.values():
+            if e["sid"] not in shown:
+                continue
             status = " ".join((["parked"] if e["parked"] else []) + resume.tags(e))
             date = data.date_label(e["last"], now)
             # Rows end in an ellipsis when they overflow, so the folder takes only what is left.
@@ -3216,6 +3246,7 @@ class FleetwatchApp(ReviewGate, App):
             self.say(str(exc))
             return
         self.rebuild_resume()
+        self.update_sortlines()
         self.query_one(TabBar).update_tabs(self.tab_counts(), self.active)
 
     def _row_session(self):
@@ -3345,6 +3376,8 @@ class FleetwatchApp(ReviewGate, App):
         """u on a to-do: show or hide the snoozed and done items."""
         self.show_held = not self.show_held
         self.rebuild()
+        self.update_sortlines()
+        self.query_one(TabBar).update_tabs(self.tab_counts(), self.active)
         self.update_footer()
         if not self.snapshot or not self.snapshot.view["held"]:
             self.say("nothing is snoozed or done")
@@ -3355,6 +3388,7 @@ class FleetwatchApp(ReviewGate, App):
         snap = self.snapshot
         snap.derive(self.holds)
         self.rebuild()
+        self.update_sortlines()
         self.show_header()
         self.show_radar()
         self.query_one(TabBar).update_tabs(self.tab_counts(), self.active)

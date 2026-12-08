@@ -44,9 +44,11 @@ class Predicates(unittest.TestCase):
                 "question": row(qs=("Which?",)), "due": row(tasks=({"what": "Review"},)),
                 "stopped": row(live=False), "persona": row(persona="Scout"),
                 "helper": row(working=True, children=({"name": "Assistant"},))}
+        rows["blocked"] = row()
+        rows["blocked"]["stuck"] = 10
         expected = {"working": {"work", "helper"},
                     "idle": {"idle", "question", "due", "persona"}, "quiet": {"quiet"},
-                    "needs you": {"question", "due"}, "not running": {"stopped"},
+                    "needs you": {"question", "due", "blocked"}, "not running": {"stopped"},
                     "personas": {"persona"}, "helpers": {"helper"}, "all": set(rows)}
         self.check(views.SESSIONS_TAB, rows, expected, standin.NOW)
 
@@ -63,7 +65,8 @@ class Predicates(unittest.TestCase):
                     "folder missing": {"missing"}, "archived only": {"archive"},
                     "named": {"ready", "missing", "archive", "recent", "old"}, "unnamed": {"unnamed"},
                     "last 24 hours": {"ready", "missing", "recent"},
-                    "last 7 days": {"ready", "missing", "unnamed", "recent"}, "all": set(rows)}
+                    "last 7 days": {"ready", "missing", "unnamed", "recent"},
+                    "hidden": set(), "all": set(rows)}
         self.check(views.RESUME_TAB, rows, expected, now)
 
     def test_index_and_settings_options(self):
@@ -76,10 +79,12 @@ class Predicates(unittest.TestCase):
                 "waiting": health("Waiting", "team", "plain", "ok", refresh_state="waiting"),
                 "new": health("New", "team", "plain", "never"),
                 "healthy": health("Healthy", "team", "plain", "ok"),
+                "plain": health("Plain", "team", "plain", "ok", protection="plain"),
                 "protected": health("Protected", "secure", "session", "ok", protection="ok")}
         self.check(views.INDEXES_TAB, rows,
                    {"problems": {"failed", "stale"}, "refreshing": {"refreshing", "waiting"},
-                    "healthy": {"healthy", "protected"}, "protected groups": {"protected"},
+                    "healthy": {"healthy", "protected", "plain"},
+                    "protected groups": {"protected", "plain"},
                     "all": set(rows)}, now)
         settings = {"changed": views.Node("changed", Text("* changed"), changed=True),
                     "default": views.Node("default", Text("  default"))}
@@ -155,6 +160,38 @@ class BoardFilters(unittest.TestCase):
                       if views.filter_row(0, label, row, snap.now)}
             self.assertEqual(actual, expected, label)
 
+    def test_held_rows_follow_filter_sort_and_header_total(self):
+        async def go():
+            app = self.app()
+            before = self.world.snapshot()
+            keys = [row["keys"][0] for row in data.timeline_rows(before.view["timeline"])
+                    if row["what"] in ("Hold me", "Later review")]
+            for key in keys:
+                app.holds.done([key])
+            async with app.run_test(size=(80, 24)) as pilot:
+                await boot(app, pilot)
+                await pilot.press("2", "u")
+                self.assertIn("Snoozed and done", app.current.visible_text())
+                self.assertIn("showing: all (", app.sortline_plain[views.TODO_TAB])
+                await pilot.press("f", "o")
+                self.assertNotIn("Snoozed and done", app.current.visible_text())
+                await pilot.press("f", "h", "s", "s")
+                group = next(n for n in app.current.nodes if n.key == "todo-held")
+                self.assertEqual([n.session for n in group.children], ["Delta", "Grove"])
+                self.assertIn("showing: held (2 of 6)", app.sortline_plain[views.TODO_TAB])
+        asyncio.run(go())
+
+    def test_index_load_error_wins_over_empty_filter(self):
+        async def go():
+            app = self.app()
+            async with app.run_test(size=(80, 24)) as pilot:
+                await boot(app, pilot)
+                app.snapshot.indexes = index_health.Result(note="The index registry could not be read.")
+                app.rebuild()
+                await pilot.press("5", "f", "p")
+                self.assertEqual(app.current.empty, "The index registry could not be read.")
+        asyncio.run(go())
+
     def test_picker_counts_sort_group_cursor_and_restart(self):
         async def go(size):
             app = self.app()
@@ -173,7 +210,7 @@ class BoardFilters(unittest.TestCase):
                            dict(base, sid="resume-b", name="Iris", folder_ok=False),
                            dict(base, sid="resume-c", name="Juniper", archived=True, last=now - 10 * 86400),
                            dict(base, sid="resume-d", name="Unnamed", named=False, last=now - 3 * 86400)]
-                app.resume_data = SimpleNamespace(entries=lambda: entries)
+                app.resume_data = SimpleNamespace(entries=lambda include_unnamed=False: entries)
                 app.rebuild_resume()
                 app.update_sortlines()
                 for tab, key in enumerate(("o", "w", "n", "n", "p", "c")):
@@ -192,7 +229,7 @@ class BoardFilters(unittest.TestCase):
                     options = {o.id: str(o.prompt) for o in app.screen.query_one("#choices").options}
                     for label, letter, _predicate in views.FILTERS[tab]:
                         self.assertIn("(%d)" % app.filter_count(tab, label), options[letter])
-                        if tab:
+                        if tab and label != "hidden":
                             self.assertGreater(app.filter_count(tab, label), 0, (tab, label))
                     if tab:
                         await pilot.press("escape")
@@ -228,11 +265,6 @@ class BoardFilters(unittest.TestCase):
                                                              if letter == key))
                     if old_key and old_key in app.current._by_key:
                         self.assertEqual(app.current.cursor, old_key)
-                    if tab in (views.SESSIONS_TAB, views.RESUME_TAB) and os.getenv("FLEETWATCH_LANE_SHOTS"):
-                        os.makedirs(".lane-shots", exist_ok=True)
-                        name = "sessions" if tab == views.SESSIONS_TAB else "resume"
-                        with open(".lane-shots/%s-%d.svg" % (name, size[0]), "w") as fh:
-                            fh.write(app.export_screenshot(title="fleetwatch filter demo"))
                 self.assertEqual(app.tab_counts()[0], app.needs_filter_summary_total())
             newer = self.app()
             self.assertEqual(newer.filters, ["all"] * len(views.TAB_TITLES))
@@ -240,6 +272,57 @@ class BoardFilters(unittest.TestCase):
 
         asyncio.run(go((80, 24)))
         asyncio.run(go((160, 48)))
+
+    def test_filter_sort_orders_keep_cursor_and_finder_rows(self):
+        async def go(tab, letter, target, filter_first):
+            app = self.app()
+            async with app.run_test(size=(80, 24)) as pilot:
+                await boot(app, pilot)
+                now = time.time()
+                base = {"cwd": self.home.name, "folder_ok": True, "path": "/tmp/example.jsonl",
+                        "archived": False, "persona": None, "left": None, "parked": False,
+                        "note": "", "parked_at": None, "held": None, "job": None,
+                        "last": now - 1800, "named": True}
+                entries = [dict(base, sid="resume-a", name="Harbor"),
+                           dict(base, sid="resume-b", name="Iris", named=False)]
+                app.resume_data = SimpleNamespace(entries=lambda include_unnamed=False: entries)
+                app.rebuild_resume()
+                await pilot.press(str(tab + 1))
+                if not app.grouped:
+                    await pilot.press("G")
+                if tab == views.SESSIONS_TAB:
+                    idle = {r["name"] for r in app.snapshot.view["rows"]
+                            if views.filter_row(tab, "idle", r, app.snapshot.now)}
+                    target = next(n.key for group in app.current.nodes for n in group.children
+                                  if n.session in idle)
+                app.current.move_to(target)
+                self.assertEqual(app.current.cursor, target)
+                if filter_first:
+                    await pilot.press("f", letter, "s")
+                else:
+                    await pilot.press("s", "f", letter)
+                self.assertEqual(app.current.cursor, target)
+                self.assertIn(target, app.current._by_key)
+                if tab == views.RESUME_TAB:
+                    found = app.resume_find_entries()
+                elif tab == views.INDEXES_TAB:
+                    found = app.index_find_entries()
+                else:
+                    found = app.row_find_entries()
+                self.assertIn(target, {e.get("key", "res:" + e.get("sid", "")) for e in found})
+                if tab == views.RESUME_TAB:
+                    self.assertNotIn("resume-b", {e["sid"] for e in found})
+                if tab == views.INDEXES_TAB:
+                    self.assertNotIn("idx:Stable", {e["key"] for e in found})
+                if tab == views.SESSIONS_TAB:
+                    self.assertNotIn("Cedar", {e["name"] for e in found})
+
+        for tab, letter, target in ((views.SESSIONS_TAB, "i", None),
+                                    (views.RESUME_TAB, "n", "res:resume-a"),
+                                    (views.INDEXES_TAB, "p", "idx:Archive")):
+            for filter_first in (True, False):
+                with self.subTest(tab=tab, filter_first=filter_first):
+                    asyncio.run(go(tab, letter, target, filter_first))
 
 
 if __name__ == "__main__":
