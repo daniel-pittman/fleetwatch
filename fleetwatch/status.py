@@ -104,32 +104,42 @@ def _match(entries, query, field):
 
 
 def convert_item(doc, source, query, due=None, kind="checkin", now=None):
-    """Convert one status item in place after the caller has locked and assigned legacy IDs."""
+    """Convert the one item `query` matches; see convert_at."""
     field, text_key = ("questions", "q") if source == "question" else ("upcoming", "what")
-    entries = doc.setdefault(field, [])
-    index = _match(entries, query, text_key)
-    old = entries[index]
+    return convert_at(doc, source, _match(doc.setdefault(field, []), query, text_key), due, kind, now)
+
+
+def convert_at(doc, source, index, due=None, kind="checkin", now=None):
+    """Convert the item at `index` of its list in place. Call it holding the status lock, after
+    write_status.ensure_ids. A refusal raises before anything changes. The moved item carries
+    `converted_at`, which lets a later full write from the owner keep this form (write_status)."""
+    now = now or datetime.now().astimezone()
+    stamp = now.isoformat(timespec="seconds")
+    field, destination = ("questions", "upcoming") if source == "question" else ("upcoming", "questions")
+    old = doc[field][index]
+    ident = write_status.shown(old.get("id", ""))
     if source == "question":
         item = {"id": old["id"], "what": old["q"], "due": due, "kind": kind}
         if "since" in old:
             item["since"] = old["since"]
-        if "moved_from" in old:
-            item["moved_from"] = old["moved_from"]
-        item = write_status.validate({"upcoming": [item]})["upcoming"][0]
-        destination = "upcoming"
-        message = "deferred question %s to a to-do due %s" % (item["id"], due)
+        noun, message = "to-do", "deferred question %s to a to-do due %s" % (ident, due)
     else:
         if old.get("done") or old.get("done_at"):
-            raise write_status.StatusError("to-do %s is done; undo it before raising it as a question"
-                                           % write_status.shown(old.get("id", "")), 2)
-        item = {"id": old["id"], "q": old["what"],
-                "since": old.get("since") or (now or datetime.now().astimezone()).isoformat(timespec="seconds")}
-        if "moved_from" in old:
-            item["moved_from"] = old["moved_from"]
-        item = write_status.validate({"questions": [item]})["questions"][0]
-        destination = "questions"
-        message = "raised to-do %s as a question" % item["id"]
-    del entries[index]
+            raise write_status.StatusError("to-do %s is done; undo it before raising it as a question" % ident, 2)
+        hold = data.status_item_hold(old, now.timestamp())
+        if hold and hold[0] == "snoozed":
+            raise write_status.StatusError("%s is snoozed until %s; unsnooze it first"
+                                           % (ident, write_status.shown(old["snoozed_until"])), 2)
+        item = {"id": old["id"], "q": old["what"], "since": old.get("since") or stamp}
+        noun, message = "question", "raised to-do %s as a question" % ident
+    if "moved_from" in old:
+        item["moved_from"] = old["moved_from"]
+    item["converted_at"] = stamp
+    item = write_status.validate({destination: [item]})[destination][0]
+    if any(isinstance(x, dict) and x.get("id") == item["id"] for x in doc.get(destination) or []):
+        raise write_status.StatusError("this file already holds a %s with id %s; nothing converted"
+                                       % (noun, ident), 2)
+    del doc[field][index]
     doc.setdefault(destination, []).append(item)
     return message
 

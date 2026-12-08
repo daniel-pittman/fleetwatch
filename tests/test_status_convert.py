@@ -43,18 +43,22 @@ class StatusConvert(Tree):
         self.status("sample-project.json", session="Sample Project", sessionId="sample-sid",
                     questions=[{"id": "abcd1234", "q": "Choose a date?",
                                 "since": "2026-12-02T09:00:00-07:00", "moved_from": moved}])
-        code, out, err = self.command("question", "to-todo", "abcd", "--due", "2026-12-17")
+        fixed = datetime(2026, 12, 8, 12, tzinfo=timezone.utc)
+        stamp = fixed.isoformat(timespec="seconds")
+        code, out, err = self.command("question", "to-todo", "abcd", "--due", "2026-12-17", now=fixed)
         self.assertEqual(code, 0, err)
         self.assertEqual(out.strip(), "deferred question abcd1234 to a to-do due 2026-12-17")
         item = self.doc()["upcoming"][0]
         self.assertEqual(item, {"id": "abcd1234", "what": "Choose a date?", "due": "2026-12-17",
-                                "kind": "checkin", "since": "2026-12-02T09:00:00-07:00", "moved_from": moved})
+                                "kind": "checkin", "since": "2026-12-02T09:00:00-07:00", "moved_from": moved,
+                                "converted_at": stamp})
         self.assertEqual(self.doc()["questions"], [])
-        code, out, err = self.command("todo", "to-question", "Choose a date")
+        code, out, err = self.command("todo", "to-question", "Choose a date", now=fixed)
         self.assertEqual(code, 0, err)
         self.assertEqual(out.strip(), "raised to-do abcd1234 as a question")
         self.assertEqual(self.doc()["questions"][0], {"id": "abcd1234", "q": "Choose a date?",
-                                                      "since": "2026-12-02T09:00:00-07:00", "moved_from": moved})
+                                                      "since": "2026-12-02T09:00:00-07:00", "moved_from": moved,
+                                                      "converted_at": stamp})
         self.assertEqual(self.doc()["upcoming"], [])
 
     def test_custom_kind_and_missing_since_gets_current_time(self):
@@ -102,6 +106,112 @@ class StatusConvert(Tree):
         with self.assertRaisesRegex(write_status.StatusError, "since"):
             write_status.validate({"upcoming": [{"what": "Review plan", "due": "2026-12-19",
                                                  "since": "tomorrow"}]})
+
+
+    def write(self, payload, *args):
+        out, err = io.StringIO(), io.StringIO()
+        code = write_status.run(list(args), io.StringIO(json.dumps(payload)), out, err,
+                                paths=self.paths, ppids=self.ppids, start_pid=500)
+        return code, err.getvalue()
+
+    def test_full_write_keeps_a_raised_question(self):
+        todo = {"id": "abcd1234", "what": "Send form", "due": "2026-12-20", "kind": "todo"}
+        for label, resent in (("with id", todo), ("without id", {k: v for k, v in todo.items() if k != "id"})):
+            with self.subTest(label):
+                self.path.unlink(missing_ok=True)
+                self.assertEqual(self.write({"upcoming": [todo]})[0], 0)
+                fixed = datetime(2026, 12, 8, 12, tzinfo=timezone.utc)
+                self.assertEqual(self.command("todo", "to-question", "abcd1234", now=fixed)[0], 0)
+                question = self.doc()["questions"][0]
+                self.assertEqual(question["converted_at"], fixed.isoformat(timespec="seconds"))
+                code, err = self.write({"upcoming": [resent]})
+                self.assertEqual(code, 0, err)
+                self.assertIn("kept abcd1234 as a question (converted 2026-12-08); answer it or convert it back "
+                              "with fleetwatch status", err)
+                self.assertNotIn("removed question", err)
+                self.assertEqual(self.doc()["questions"], [question])
+                self.assertEqual(self.doc().get("upcoming", []), [])
+
+    def test_full_write_keeps_a_deferred_todo(self):
+        question = {"id": "cccc3333", "q": "Pick a venue?"}
+        for label, resent in (("with id", question), ("without id", {"q": "Pick a venue?"}),
+                              ("legacy string", "Pick a venue?")):
+            with self.subTest(label):
+                self.path.unlink(missing_ok=True)
+                self.assertEqual(self.write({"questions": [question]})[0], 0)
+                self.assertEqual(self.command("question", "to-todo", "cccc3333", "--due", "2026-12-21")[0], 0)
+                todo = self.doc()["upcoming"][0]
+                self.assertIn("converted_at", todo)
+                code, err = self.write({"questions": [resent]})
+                self.assertEqual(code, 0, err)
+                self.assertIn("kept cccc3333 as a to-do (converted ", err)
+                self.assertEqual(self.doc()["upcoming"], [todo])
+                self.assertEqual(self.doc()["questions"], [])
+
+    def test_drop_still_drops_a_converted_item(self):
+        self.assertEqual(self.write({"questions": [{"id": "cccc3333", "q": "Pick a venue?"}]})[0], 0)
+        self.assertEqual(self.command("question", "to-todo", "cccc3333", "--due", "2026-12-21")[0], 0)
+        code, err = self.write({"questions": []}, "--drop", "cccc3333")
+        self.assertEqual(code, 0, err)
+        self.assertIn("removed cccc3333", err)
+        self.assertEqual(self.doc().get("upcoming", []), [])
+        todo = {"id": "abcd1234", "what": "Send form", "due": "2026-12-20", "kind": "todo"}
+        self.assertEqual(self.write({"upcoming": [todo]})[0], 0)
+        self.assertEqual(self.command("todo", "to-question", "abcd1234")[0], 0)
+        code, err = self.write({"upcoming": [todo]}, "--drop", "abcd1234")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("kept", err)
+        self.assertEqual(self.doc()["upcoming"], [todo])
+        self.assertEqual(self.doc().get("questions", []), [])
+
+    def test_converted_at_is_validated_and_optional(self):
+        stamp = "2026-12-08T09:00:00-07:00"
+        cleaned = write_status.validate({"questions": [{"q": "Pick?", "converted_at": stamp}],
+                                         "upcoming": [{"what": "Send", "due": "2026-12-20", "converted_at": stamp}]})
+        self.assertEqual(cleaned["questions"][0]["converted_at"], stamp)
+        self.assertEqual(cleaned["upcoming"][0]["converted_at"], stamp)
+        for payload in ({"questions": [{"q": "Pick?", "converted_at": "soon"}]},
+                        {"upcoming": [{"what": "Send", "due": "2026-12-20", "converted_at": 5}]}):
+            with self.assertRaisesRegex(write_status.StatusError, "converted_at"):
+                write_status.validate(payload)
+        self.assertNotIn("converted_at", write_status.validate({"questions": [{"q": "Pick?"}]})["questions"][0])
+
+    def test_full_write_carries_a_stored_since(self):
+        since = "2026-12-01T09:00:00-07:00"
+        item = {"id": "dddd4444", "what": "Book room", "due": "2026-12-20", "kind": "todo"}
+        self.assertEqual(self.write({"upcoming": [dict(item, since=since)]})[0], 0)
+        self.assertEqual(self.write({"upcoming": [item]})[0], 0)
+        self.assertEqual(self.doc()["upcoming"][0]["since"], since)
+        later = "2026-12-02T09:00:00-07:00"
+        self.assertEqual(self.write({"upcoming": [dict(item, since=later)]})[0], 0)
+        self.assertEqual(self.doc()["upcoming"][0]["since"], later)
+
+    def test_snoozed_todo_is_not_raised(self):
+        self.status("sample-project.json", session="Sample Project", sessionId="sample-sid",
+                    upcoming=[{"id": "eeee5555", "what": "Call vendor", "due": "2026-12-20",
+                               "snoozed_until": "2099-01-05"},
+                              {"id": "ffff6666", "what": "Call printer", "due": "2026-12-20",
+                               "snoozed_until": "2020-01-05"}])
+        before = self.path.read_bytes()
+        code, _, err = self.command("todo", "to-question", "eeee5555")
+        self.assertEqual(code, 2)
+        self.assertIn("eeee5555 is snoozed until 2099-01-05; unsnooze it first", err)
+        self.assertEqual(self.path.read_bytes(), before)
+        code, _, err = self.command("todo", "to-question", "ffff6666")
+        self.assertEqual(code, 0, err)
+
+    def test_destination_id_conflict_is_refused(self):
+        self.status("sample-project.json", session="Sample Project", sessionId="sample-sid",
+                    questions=[{"id": "abcd1111", "q": "Pick a size?"}],
+                    upcoming=[{"id": "abcd1111", "what": "Order shirts", "due": "2026-12-20"}])
+        before = self.path.read_bytes()
+        for args in (("question", "to-todo", "abcd1111", "--due", "2026-12-17"), ("todo", "to-question", "abcd1111")):
+            with self.subTest(args=args):
+                code, _, err = self.command(*args)
+                self.assertEqual(code, 2)
+                self.assertIn("already holds a", err)
+                self.assertIn("nothing converted", err)
+                self.assertEqual(self.path.read_bytes(), before)
 
 
 class BoardConvert(unittest.TestCase):
