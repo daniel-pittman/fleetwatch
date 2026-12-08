@@ -32,13 +32,41 @@ class PickerPilotTests(unittest.TestCase):
     def now(self, year=2026, month=12, day=7):
         return datetime(year, month, day, 12, tzinfo=data.LOCAL_TZ).timestamp()
 
-    def drive(self, now, steps, due=None):
+    def drive(self, now, steps, due=None, size=(80, 24)):
         async def go():
             host = PickerHost(now, due)
-            async with host.run_test(size=(80, 24)) as pilot:
+            async with host.run_test(size=size) as pilot:
                 await settle(pilot, lambda: isinstance(host.screen, fapp.SnoozeScreen), "picker")
                 return await steps(host, pilot)
         return asyncio.run(go())
+
+    def test_typed_view_shows_input_and_problem_in_small_pane(self):
+        async def steps(host, pilot):
+            await pilot.press("down", "down", "down", "down", "down", "down", "enter")
+            screen = host.screen
+            box = screen.query_one("#when")
+            box.value = "today"
+            await pilot.pause()
+            self.assertFalse(screen.query_one("#choices").display)
+            self.assertTrue(screen.query_one("#typed").display)
+            self.assertLessEqual(box.region.bottom, 12)
+            self.assertLessEqual(screen.query_one("#problem").region.bottom, 12)
+            await pilot.press("escape")
+            self.assertEqual(screen.mode, "list")
+        self.drive(self.now(), steps, size=(80, 12))
+
+    def test_six_week_calendar_keeps_selected_day_visible(self):
+        async def steps(host, pilot):
+            await pilot.press("c")
+            screen = host.screen
+            days = screen.query_one("#days")
+            self.assertEqual(len(days.days), 6)
+            await pilot.press("pagedown")
+            await pilot.pause()
+            self.assertEqual(screen.selected.month, 9)
+            self.assertLessEqual(days.region.bottom, 12)
+            return screen.selected
+        self.drive(self.now(2026, 8, 1), steps, size=(80, 12))
 
     def test_each_preset_shortcut_picks_local_day_start(self):
         for key, expected in (("1", "2026-12-08"), ("2", "2026-12-09"),

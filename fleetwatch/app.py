@@ -842,11 +842,10 @@ class SnoozeScreen(ModalScreen):
 
     DEFAULT_CSS = """
     SnoozeScreen { align: center middle; }
-    SnoozeScreen #picker { width: 60; max-width: 95%; height: auto; max-height: 90%;
+    SnoozeScreen #picker { width: 60; max-width: 95%; height: auto; max-height: 100%;
                            border: round $primary; padding: 0 1; background: $surface; }
     SnoozeScreen OptionList { height: auto; max-height: 9; border: none; padding: 0; }
-    SnoozeScreen Input { margin-top: 1; }
-    SnoozeScreen #calendar { height: auto; }
+    SnoozeScreen #calendar, SnoozeScreen #typed { height: auto; }
     SnoozeScreen #month, SnoozeScreen #weekdays, SnoozeScreen #days { width: 28; }
     SnoozeScreen #days { height: 6; }
     """
@@ -859,29 +858,36 @@ class SnoozeScreen(ModalScreen):
         self.selected = self.today + timedelta(days=1)
         self.month = self.selected.replace(day=1)
         self.mode = "list"
+        self.options = self._options()
+
+    def _options(self):
         self.options = tuple((key, label, self.today + timedelta(days=days))
                              for key, label, days in (("1", "1 day", 1), ("2", "2 days", 2),
                                                       ("3", "3 days", 3), ("w", "1 week", 7))) + (
-            ("m", "next Monday", holds.next_monday(now)),)
+            ("m", "next Monday", holds.next_monday(self.now)),)
+        return self.options
+
+    def _choice_options(self):
+        return [Option(Text("%s  %s · %s" % (key, label, d.strftime("%a %b %-d"))), id=key)
+                for key, label, d in self.options] + [Option("c  pick on a calendar…", id="calendar"),
+                                                      Option("a date…", id="typed")]
 
     def compose(self):
-        with Vertical(id="picker"):
+        with VerticalScroll(id="picker"):
             yield Static(Text("Snooze: %s" % self.what, style="bold", no_wrap=True, overflow="ellipsis"))
-            yield OptionList(*[Option(Text("%s  %s · %s" % (key, label, d.strftime("%a %b %-d"))), id=key)
-                               for key, label, d in self.options],
-                             Option("c  pick on a calendar…", id="calendar"),
-                             Option("a date…", id="typed"), id="choices")
+            yield OptionList(*self._choice_options(), id="choices")
             with Vertical(id="calendar"):
                 yield Static("", id="month")
                 yield Static("".join(" %s  " % day for day in "MTWTFSS"), id="weekdays")
                 yield CalendarDays(id="days")
                 yield Static("←/→ day  ↑/↓ week  PgUp/PgDn month", id="calendar_help")
                 yield Static("t tomorrow  Enter pick  Esc list", id="calendar_close")
-            yield Input(placeholder="YYYY-MM-DD, 3d, fri, dec 15, 12/15 (US), 15", id="when")
-            yield Static("", id="problem")
+            with Vertical(id="typed"):
+                yield Input(placeholder="YYYY-MM-DD, 3d, fri, dec 15, 12/15 (US), 15", id="when")
+                yield Static("", id="problem")
 
     def on_mount(self):
-        self.query_one("#when", Input).display = False
+        self.query_one("#typed").display = False
         self.query_one("#calendar").display = False
         self.query_one("#choices", OptionList).focus()
 
@@ -889,8 +895,9 @@ class SnoozeScreen(ModalScreen):
         event.stop()
         if event.option.id == "typed":
             self.mode = "typed"
+            self.query_one("#choices").display = False
+            self.query_one("#typed").display = True
             box = self.query_one("#when", Input)
-            box.display = True
             box.focus()
             self._preview(box.value)
         elif event.option.id == "calendar":
@@ -927,15 +934,17 @@ class SnoozeScreen(ModalScreen):
     def open_calendar(self):
         self.mode = "calendar"
         self.query_one("#choices").display = False
-        self.query_one("#when").display = False
-        self.query_one("#problem").display = False
+        self.query_one("#typed").display = False
         self.query_one("#calendar").display = True
         self.draw_calendar()
-        self.query_one("#days").focus()
+        days = self.query_one("#days")
+        days.focus()
+        days.scroll_visible()
 
     def draw_calendar(self):
         self.query_one("#month", Static).update(self.month.strftime("%B %Y"))
         self.query_one("#days", CalendarDays).show_month(self.month, self.today, self.selected, self.due)
+        self.query_one("#days").scroll_visible()
 
     def calendar_pick(self, day):
         if day is not None and day > self.today:
@@ -965,11 +974,12 @@ class SnoozeScreen(ModalScreen):
         self.pick(day)
 
     def action_cancel(self):
-        if self.mode == "calendar":
+        if self.mode in ("calendar", "typed"):
             self.mode = "list"
             self.query_one("#calendar").display = False
+            self.query_one("#typed").display = False
             self.query_one("#choices").display = True
-            self.query_one("#problem").display = True
+            self.query_one("#problem", Static).update("")
             self.query_one("#choices").focus()
         else:
             self.dismiss(None)
