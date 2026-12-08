@@ -732,10 +732,13 @@ def build_view(sections, now, horizon_days=DEFAULT_HORIZON_DAYS, stale=(), holds
                 i["key"] = hold_key(owner_name, i) if i.get("id") else i["legacy_key"]
                 holds.aliases[i["key"]] = i["legacy_key"]
                 owner_sid = reporter(src)[0]
+                if src.get("file_only"):
+                    file_sid = (src.get("status") or {}).get("sessionId")
+                    owner_sid = file_sid if isinstance(file_sid, str) and file_sid else None
                 if i.get("id") and owner_sid:
                     holds.owners[i["key"]] = (owner_sid, owner_name, i["id"])
                 status_hold = status_item_hold(i, now)
-                if status_hold or i.get("snoozed_until") or i.get("done_at"):
+                if status_hold:
                     holds.reported[i["key"]] = status_hold
                 # Which row the item is shown under (the top-level session's) and who reported it
                 # (that session or one of its helpers) are two facts, kept apart.

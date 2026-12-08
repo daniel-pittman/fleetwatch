@@ -421,9 +421,10 @@ def _show_scope(doc, out):
 
 
 def _hold_note(item):
-    if isinstance(item.get("done_at"), str) and item["done_at"]:
+    status_hold = data.status_item_hold(item, time.time())
+    if status_hold and status_hold[0] == "done":
         return "marked done by you %s" % item["done_at"][:10]
-    if isinstance(item.get("snoozed_until"), str) and item["snoozed_until"]:
+    if status_hold and status_hold[0] == "snoozed":
         return "snoozed by you until %s" % item["snoozed_until"]
     return ""
 
@@ -431,10 +432,13 @@ def _hold_note(item):
 def _show(doc, out, as_json):
     if as_json:
         shown_doc = copy.deepcopy(doc)
-        for item in shown_doc.get("upcoming", []):
+        notes = []
+        for item in shown_doc.get("upcoming") or []:
             if isinstance(item, dict):
                 if note := _hold_note(item):
-                    item["hold_note"] = note
+                    notes.append({"id": item.get("id"), "note": note})
+        if notes:
+            shown_doc["hold_notes"] = notes
         print(json.dumps(shown_doc, indent=1, ensure_ascii=False), file=out)
         return
     show = write_status.shown
@@ -443,7 +447,7 @@ def _show(doc, out, as_json):
         _show_scope(doc, out)
     for field, label in (("upcoming", "To-dos"), ("questions", "Questions")):
         print("%s:" % label, file=out)
-        for item in doc.get(field, []):
+        for item in doc.get(field) or []:
             if isinstance(item, dict):
                 text = item.get("what" if field == "upcoming" else "q", "")
                 due = " (due %s)" % item["due"] if field == "upcoming" and item.get("due") else ""
@@ -475,7 +479,12 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
             doc, taken, aside = _my_doc(paths, name, unnamed, sid, now,
                                         write_status.Caller(rec, ppids, paths.get("projects")))
             if args.command == "show":
-                _show(doc if args.json else write_status.ensure_ids(copy.deepcopy(doc)), out, args.json)
+                shown = copy.deepcopy(doc)
+                if not args.json:
+                    if shown.get("upcoming") is None:
+                        shown["upcoming"] = []
+                    write_status.ensure_ids(shown)
+                _show(shown, out, args.json)
                 return 0
             if args.command == "scope" and args.area is None:
                 _show_scope(doc, out)

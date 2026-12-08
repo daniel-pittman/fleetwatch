@@ -73,6 +73,57 @@ class HoldFields(unittest.TestCase):
         self.assertEqual(new["upcoming"][0]["snoozed_until"], "2026-12-20")
         self.assertEqual(new["upcoming"][1]["done_at"], "2026-12-07T10:00:00-07:00")
 
+    def test_full_rewrite_drops_expired_snooze(self):
+        old = {"upcoming": [{"id": "aaaa1111", "what": "Review draft", "due": "2099-01-01",
+                             "snoozed_until": "2000-01-01"}]}
+        new = write_status.validate({"upcoming": [{"id": "aaaa1111", "what": "Review draft",
+                                                    "due": "2099-01-01"}]})
+        write_status.carry_ids(old, new)
+        self.assertNotIn("snoozed_until", new["upcoming"][0])
+
+    def test_status_show_json_keeps_items_writable_and_handles_null_upcoming(self):
+        doc = {"session": "Sample Project", "sessionId": "sample-sid", "upcoming": [
+            {"id": "aaaa1111", "what": "Review draft", "due": "2099-01-01",
+             "snoozed_until": "2099-01-02"}]}
+        out = io.StringIO()
+        status._show(doc, out, True)
+        shown = json.loads(out.getvalue())
+        self.assertNotIn("hold_note", shown["upcoming"][0])
+        self.assertTrue(shown["hold_notes"])
+        write_status.validate(shown)
+        write_status.validate({"upcoming": shown["upcoming"]})
+        out = io.StringIO()
+        status._show({**doc, "upcoming": None}, out, True)
+        self.assertIsNone(json.loads(out.getvalue())["upcoming"])
+
+    def test_status_show_does_not_label_expired_snooze_active(self):
+        doc = {"session": "Sample Project", "upcoming": [
+            {"id": "aaaa1111", "what": "Review draft", "due": "2099-01-01",
+             "snoozed_until": "2000-01-01"}]}
+        out = io.StringIO()
+        status._show(doc, out, False)
+        self.assertNotIn("snoozed by you", out.getvalue())
+
+    def test_status_show_text_handles_null_upcoming(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        sessions, folder = root / "sessions", root / "status"
+        sessions.mkdir()
+        folder.mkdir()
+        pid = os.getpid()
+        (sessions / f"{pid}.json").write_text(json.dumps(
+            {"name": "Sample Project", "sessionId": "sample-sid", "pid": pid}))
+        (folder / "sample-project.json").write_text(json.dumps(
+            {"session": "Sample Project", "sessionId": "sample-sid", "upcoming": None}))
+        out, err = io.StringIO(), io.StringIO()
+        result = status.run(["show"], out, err, paths={"sessions": str(sessions), "status": str(folder)},
+                            ppids={}, start_pid=pid)
+        self.assertEqual(result, 0, err.getvalue())
+        self.assertIn("To-dos:", out.getvalue())
+
+    def test_help_describes_status_file_writes(self):
+        self.assertFalse(any("never edits a session's status file" in note for note in app.HELP_NOTES))
+        self.assertTrue(any("status file" in note for note in app.HELP_NOTES))
+
     def test_status_show_names_held_items_and_unsnooze_clears_field(self):
         doc = {"session": "Sample Project", "sessionId": "sample-sid", "upcoming": [
             {"id": "aaaa1111", "what": "Review draft", "due": "2026-12-10",
@@ -202,7 +253,7 @@ class BoardHoldFields(unittest.TestCase):
                 return board.status_text, board.state["holds"]
 
         message, saved = asyncio.run(exercise())
-        self.assertIn("local only", message)
+        self.assertTrue(message.startswith("local only: marked done:"), message)
         self.assertEqual(len(saved), 1)
         self.assertNotIn("done_at", json.loads(path.read_text())["upcoming"][0])
         changed = json.loads(path.read_text())
@@ -218,3 +269,103 @@ class BoardHoldFields(unittest.TestCase):
                 return {row["what"] for row in board.snapshot.view["held"]}
 
         self.assertIn("Docs freeze revised", asyncio.run(restart()))
+
+    def test_expired_or_malformed_file_snooze_does_not_override_local_or_legacy_hold(self):
+        path = Path(self.paths["status"]) / "docs.json"
+        doc = json.loads(path.read_text())
+        doc["upcoming"][0]["id"] = "aaaa1111"
+        doc["sessionId"] = next(json.loads(record.read_text())["sessionId"]
+                                for record in Path(self.paths["sessions"]).glob("*.json")
+                                if json.loads(record.read_text()).get("name") == "Docs Site")
+        for expired in ("2000-01-01", "tomorrow"):
+            with self.subTest(snoozed_until=expired):
+                doc["upcoming"][0]["snoozed_until"] = expired
+                path.write_text(json.dumps(doc))
+                parsed = data.parse_upcoming_item(doc["upcoming"][0])
+                stable = data.hold_key("Docs Site", parsed)
+                legacy = data.item_key(doc["sessionId"], parsed)
+                for held_key in (stable, legacy):
+                    with self.subTest(held_key=held_key):
+                        now = time.time()
+                        with mock.patch.object(data, "read_agents", return_value=[]):
+                            records = data.build_records(self.paths, now, [], ppids={})
+                        sections, stale = data.classify(records, now, 86400, True)
+                        local = holds.Holds({held_key: {"done": True}})
+                        view = data.build_view(sections, now, stale=stale, holds=local)
+                        self.assertIn("Docs freeze", {row["what"] for row in view["held"]})
+
+    def test_refused_snooze_message_starts_with_local_only(self):
+        path = Path(self.paths["status"]) / "docs.json"
+        doc = json.loads(path.read_text())
+        doc["upcoming"][0]["id"] = "aaaa1111"
+        doc["sessionId"] = next(json.loads(record.read_text())["sessionId"]
+                                for record in Path(self.paths["sessions"]).glob("*.json")
+                                if json.loads(record.read_text()).get("name") == "Docs Site")
+        path.write_text(json.dumps(doc))
+
+        def load():
+            now = time.time()
+            with mock.patch.object(data, "read_agents", return_value=[]):
+                records = data.build_records(self.paths, now, [], ppids={})
+            sections, stale = data.classify(records, now, 86400, True)
+            return app.Snapshot(sections, stale, now, [], 21,
+                                jump={"ttys": {}, "iterm": None, "err": "unavailable"})
+
+        async def exercise():
+            board = app.FleetwatchApp(load, 3600, paths=self.paths)
+            async with board.run_test(size=(80, 30)) as pilot:
+                await first_scan(board, pilot)
+                await pilot.press("2")
+                node = next(n for n in walk(board.lists[1].nodes) if n.todo and n.todo[1] == "Docs freeze")
+                board.lists[1].move_to(node.key)
+                await pilot.press("S")
+                await settle(pilot, lambda: isinstance(board.screen, app.SnoozeScreen)
+                             and board.screen.query("#choices"), "snooze dialog")
+                with mock.patch.object(write_status, "write_document_at",
+                                       side_effect=write_status.StatusError("refused")):
+                    await pilot.press("enter")
+                    await settle(pilot, lambda: "snoozed until" in (board.status_text or ""), "snooze")
+                return board.status_text
+
+        self.assertTrue(asyncio.run(exercise()).startswith("local only: snoozed until"))
+
+    def test_stopped_session_without_registry_writes_its_status_file(self):
+        path = Path(self.paths["status"]) / "docs.json"
+        doc = json.loads(path.read_text())
+        doc["upcoming"][0]["id"] = "aaaa1111"
+        doc["sessionId"] = "sample-sid"
+        path.write_text(json.dumps(doc))
+        for record in Path(self.paths["sessions"]).glob("*.json"):
+            if json.loads(record.read_text()).get("name") == "Docs Site":
+                record.unlink()
+
+        def load():
+            now = time.time()
+            with mock.patch.object(data, "read_agents", return_value=[]):
+                records = data.build_records(self.paths, now, [], ppids={})
+            sections, stale = data.classify(records, now, 86400, True)
+            return app.Snapshot(sections, stale, now, [], 21,
+                                jump={"ttys": {}, "iterm": None, "err": "unavailable"})
+
+        async def exercise(key):
+            board = app.FleetwatchApp(load, 3600, paths=self.paths)
+            async with board.run_test(size=(120, 40)) as pilot:
+                await first_scan(board, pilot)
+                await pilot.press("2")
+                node = next(n for n in walk(board.lists[1].nodes) if n.todo and n.todo[1] == "Docs freeze")
+                board.lists[1].move_to(node.key)
+                await pilot.press(key)
+                if key == "S":
+                    await settle(pilot, lambda: isinstance(board.screen, app.SnoozeScreen)
+                                 and board.screen.query("#choices"), "snooze dialog")
+                    await pilot.press("enter")
+                message = "snoozed until" if key == "S" else "marked done"
+                await settle(pilot, lambda: message in (board.status_text or ""), "hold")
+                return board.status_text
+
+        for key, field in (("x", "done_at"), ("S", "snoozed_until")):
+            with self.subTest(key=key):
+                path.write_text(json.dumps(doc))
+                (Path(os.environ["FLEETWATCH_CONFIG_DIR"]) / "state.json").unlink(missing_ok=True)
+                self.assertNotIn("local only", asyncio.run(exercise(key)))
+                self.assertIn(field, json.loads(path.read_text())["upcoming"][0])

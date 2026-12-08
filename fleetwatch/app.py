@@ -71,8 +71,9 @@ HELP_KEYS = [
           "no groups"),
     ("m", "move the highlighted session to another group"),
     ("S", "snooze the highlighted to-do (Your to-dos, or a task on Needs you): tomorrow, next week or a "
-          "date; it comes back by itself"),
-    ("x", "mark the highlighted to-do done; it stays hidden until the session reports it changed or gone"),
+          "date; it comes back by itself; writes to its status file when the item has an owner"),
+    ("x", "mark the highlighted to-do done; it stays hidden until cleared; writes to its status file "
+          "when the item has an owner"),
     ("u", "on To-dos or a to-do row: show or hide the snoozed and done items (S or x on one puts it back); "
           "elsewhere, unpark the highlighted session"),
     ("P", "prune unnamed finished sessions' status files (y moves them, n adds the named ones, Esc cancels)"),
@@ -89,7 +90,8 @@ HELP_NOTES = [
     "running; with no owner it says which command to run. Space folds the row.",
     "A Watches section on Needs you lists what a stopped session's watches found on GitHub: counts and issue "
     "or PR numbers only. Enter goes to the owner session, which reads them with `fleetwatch watch report`.",
-    "Snoozed and done to-dos are the board's own memory; it never edits a session's status file.",
+    "Snoozed and done to-dos are written to the owner's status file when it can be identified; "
+    "otherwise they are held locally.",
     "Group headers show nonzero counts of what needs you: prompts, questions, overdue, due today and other "
     "to-dos. In a narrow terminal those shorten to ! prompt, ? question, ⏰ overdue, ◷ due today and ✎ to-do.",
     "Sessions shows the last persona check. The Personas section on Needs you flags live sessions whose "
@@ -3119,7 +3121,7 @@ class FleetwatchApp(ReviewGate, App):
             if local_only:
                 self.holds.snooze(local_only, until)
             when = datetime.fromtimestamp(until, data.LOCAL_TZ).strftime("%a %b %-d")
-            self._holds_changed("snoozed until %s: %s%s" % (when, what, "; local only" if local_only else ""))
+            self._holds_changed("%ssnoozed until %s: %s" % ("local only: " if local_only else "", when, what))
         self.push_screen(SnoozeScreen(what, time.time()), chosen)
 
     def action_done(self):
@@ -3138,7 +3140,7 @@ class FleetwatchApp(ReviewGate, App):
         local_only = self._write_hold(keys, "done_at", datetime.now().astimezone().isoformat(timespec="seconds"))
         if local_only:
             self.holds.done(local_only)
-        self._holds_changed("marked done: %s%s" % (what, "; local only" if local_only else ""))
+        self._holds_changed("%smarked done: %s" % ("local only: " if local_only else "", what))
 
     def action_details(self):
         if self.active != views.RESUME_TAB:

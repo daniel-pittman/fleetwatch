@@ -20,6 +20,7 @@ from .config import atomic_write
 
 FIELDS = ("persona", "cadence_min", "working_on", "questions", "upcoming", "remind", "watches", "scope")
 STAMPED = ("session", "sessionId", "updated", "unnamed")
+DISPLAY_ONLY = ("hold_notes",)
 MAX_INPUT = 256 * 1024
 HELPER_ENTRYPOINT = "sdk-"   # Claude Code records this for -p and SDK runs (resume.HELPER_ENTRYPOINT)
 
@@ -180,12 +181,12 @@ def validate(payload):
     """The cleaned fields of a status payload. Malformed input raises StatusError."""
     if not isinstance(payload, dict):
         raise StatusError("the payload must be a JSON object")
-    extra = sorted(set(payload) - set(FIELDS) - set(STAMPED))
+    extra = sorted(set(payload) - set(FIELDS) - set(STAMPED) - set(DISPLAY_ONLY))
     if extra:
         raise StatusError("unknown field(s): %s" % ", ".join(data.clean(k) for k in extra))
     out = {}
     for key, val in payload.items():
-        if key in STAMPED:
+        if key in STAMPED or key in DISPLAY_ONLY:
             continue
         if key in ("persona", "working_on"):
             out[key] = _text(val, key)
@@ -856,8 +857,11 @@ def carry_ids(old, doc):
     for entry in upcoming:
         if isinstance(entry, dict) and entry.get("id") in held_up:
             for hold_field in ("snoozed_until", "done_at"):
-                if hold_field in held_up[entry["id"]]:
-                    entry[hold_field] = held_up[entry["id"]][hold_field]
+                stored = held_up[entry["id"]]
+                if hold_field in stored and (hold_field != "snoozed_until" or
+                                              data.status_item_hold({"snoozed_until": stored[hold_field]},
+                                                                    time.time())):
+                    entry[hold_field] = stored[hold_field]
     # A moved question keeps its stamp when resent without it, so it stays protected (guard_changes).
     stamps = {x["id"]: x["moved_from"] for x in prior if isinstance(x, dict) and x.get("id") and x.get("moved_from")}
     for entry in questions:
