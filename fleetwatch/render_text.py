@@ -18,6 +18,8 @@ def to_json(sections, stale, now, window_s, warnings, horizon_days=DEFAULT_HORIZ
                "persona": sf.get("persona"), "working_on": sf.get("working_on"),
                "parent": parent["name"] if parent else None,
                "questions": sf.get("questions") or [], "remind": sf.get("remind") or []}
+        if r.get("terminal_pid") is not None:
+            out["terminal_pid"] = r["terminal_pid"]
         if groups is not None:
             out["group"] = groups.of(clean(r["name"]), r.get("cwd"), r.get("sessionId"))
         return out

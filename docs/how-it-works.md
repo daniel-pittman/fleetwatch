@@ -14,8 +14,10 @@ fleetwatch has three layers. Each one reads less than the one above it needs to 
 
 1. **The board** reads Claude Code's own records (the session registry, `claude agents --json`,
    and the transcripts) and the status file each session writes. It decides which sessions are
-   alive, which are stuck on a prompt, and what each one needs from you. It never changes Claude
-   Code's records. What it writes is the status folder (through `write-status` and `prune`) and
+   alive, which are stuck on a prompt, and what each one needs from you. A live background job
+   linked to an interactive session appears as one row: the job supplies its activity and status,
+   while the interactive process supplies the jump terminal. The board never changes Claude Code's
+   records. What it writes is the status folder (through `write-status` and `prune`) and
    its own two files in the config folder: `state.json`, where it remembers folds, sorts and holds,
    and `groups.toml`, when you move a session to another group.
 2. **Session memory** reads transcripts and reference folders, scrubs them, and writes a corpus

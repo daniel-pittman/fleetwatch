@@ -279,16 +279,7 @@ class Snapshot:
 
     def _tty(self, rec, name):
         """(tty, None) when the record has an iTerm2 tab, else (None, reason)."""
-        if rec is None:
-            return None, "%s is not a live session" % name
-        if not rec["pid_alive"]:
-            return None, "%s is not running" % name
-        if self.jump["iterm"] is None:
-            return None, "could not reach iTerm2: %s" % (self.jump.get("err") or "no answer")
-        tty = self.jump["ttys"].get(rec["pid"])
-        if tty not in self.jump["iterm"]:
-            return None, "%s is not in an iTerm2 tab" % name
-        return tty, None
+        return data.terminal_target(rec, self.jump, name)
 
     def held_target(self, sid, name):
         """(tty, None) for a running session on the Resume tab, by ID since names can repeat."""
@@ -398,6 +389,8 @@ def review_send(snap, paths, sid, name, tty, expected_state=None):
         sent, why = False, reason
     else:
         options = {"expected_state": expected_state} if expected_state is not None else {}
+        if rec.get("terminal_pid") is not None:
+            options.update(terminal_pid=rec["terminal_pid"], job_id=rec["job_id"])
         sent, why = send.deliver(data.clean(rec["name"]) or name, rec["pid"], sid, tty, text, paths, **options)
     note = "review request sent" if sent else "review request not sent: %s" % why
     return sent, note + ("; %s" % warning if warning else ""), warning
@@ -2562,7 +2555,8 @@ class FleetwatchApp(ReviewGate, App):
                 pid, state = picked["pid"], picked.get("registry_state") or ""
                 current_tty, _, current = snap.send_target(sid, name)
                 if (current_tty != tty or current["pid"] != pid or current["state"] != picked["state"]
-                        or iterm.read_ttys().get(pid) != tty or send.fresh_state(paths, pid, sid) != state):
+                        or iterm.read_ttys().get(current.get("terminal_pid", pid)) != tty
+                        or send.fresh_state(paths, pid, sid) != state):
                     self.call_from_thread(self.say, changed)
                     return
             if refusal is None:
@@ -2574,7 +2568,8 @@ class FleetwatchApp(ReviewGate, App):
                     self.call_from_thread(self.say, note)
                     return
                 current_state = send.fresh_state(paths, pid, sid)
-                if (iterm.read_ttys().get(pid) != tty or current_state is None or current_state is send.AMBIGUOUS
+                if (iterm.read_ttys().get(picked.get("terminal_pid", pid)) != tty
+                        or current_state is None or current_state is send.AMBIGUOUS
                         or not sent and current_state != state):
                     self.call_from_thread(self.say, "%s; %s" % (changed, note))
                     return
@@ -2746,7 +2741,9 @@ class FleetwatchApp(ReviewGate, App):
         about = " ".join(node.head.plain[node.hang:].split()) if question is not None else None
         self.push_screen(
             SendScreen(name, send_where(tty, sid), resume.short_folder(rec.get("cwd"), 70),
-                       lambda text: send.deliver(name, pid, sid, tty, text, paths), about, check),
+                       lambda text: send.deliver(name, pid, sid, tty, text, paths,
+                                                 **({"terminal_pid": rec["terminal_pid"], "job_id": rec["job_id"]}
+                                                    if rec.get("terminal_pid") is not None else {})), about, check),
             lambda sent: self.say("sent to %s" % name) if sent else None)
 
     def offer_reopen(self, name, sid):

@@ -104,7 +104,7 @@ def read_registry(folder):
         if isinstance(d, dict):
             rows.append({k: d.get(k) for k in (
                 "name", "pid", "kind", "cwd", "status", "statusUpdatedAt",
-                "updatedAt", "startedAt", "sessionId", "nameSince")})
+                "updatedAt", "startedAt", "sessionId", "nameSince", "parkedJobId", "jobId")})
     return rows
 
 
@@ -339,6 +339,23 @@ def address(r):
     return (sid if isinstance(sid, str) and sid else None, clean(r["name"]), bool(r.get("pid_alive")))
 
 
+def terminal_target(rec, ctx, name):
+    """Resolve one record's jump and send terminal from a single tab map."""
+    if rec is None:
+        return None, "%s is not a live session" % name
+    if not rec["pid_alive"]:
+        return None, "%s is not running" % name
+    if rec.get("kind") in ("background", "bg") and not rec.get("terminal_pid") and rec.get("job_id"):
+        return None, "%s is a background session; open it with `claude attach %s`" % (
+            name, clean(rec["job_id"]))
+    if ctx["iterm"] is None:
+        return None, "could not reach iTerm2: %s" % (ctx.get("err") or "no answer")
+    tty = ctx["ttys"].get(rec.get("terminal_pid") or rec["pid"])
+    if tty not in ctx["iterm"]:
+        return None, "%s is not in an iTerm2 tab" % name
+    return tty, None
+
+
 def reporter(r):
     """address(r) for what a record's status file reports (a question, an item), with the ID only when
     the file is that session's own: it names the same session ID as the record.
@@ -392,6 +409,11 @@ def build_records(paths, now, warnings, ppids=None, failed=None):
         if isinstance(g.get("pid"), int):
             r["pid"] = g["pid"]
         r["registry_state"] = g.get("status")
+        if isinstance(g.get("parkedJobId"), str) and g["parkedJobId"]:
+            r["parked_job_id"] = g["parkedJobId"]
+        if isinstance(g.get("jobId"), str) and g["jobId"]:
+            r["job_id"] = g["jobId"]
+            r["registry_job_id"] = g["jobId"]
         r["name_since"] = to_epoch(g.get("nameSince"))
         r["state_since"] = to_epoch(g.get("statusUpdatedAt"))
         r["activity"] += [to_epoch(g.get("statusUpdatedAt")), to_epoch(g.get("updatedAt"))]
@@ -399,7 +421,7 @@ def build_records(paths, now, warnings, ppids=None, failed=None):
     for r in by_key.values():
         r["pid_alive"] = pid_alive(r["pid"])
         job = None
-        if r["kind"] == "background" and not r["pid_alive"]:
+        if r["kind"] in ("background", "bg") and not r["pid_alive"]:
             job = read_job(paths["jobs"], r["job_id"])
         if job:
             r["job_state"] = job["state"]
@@ -423,8 +445,35 @@ def build_records(paths, now, warnings, ppids=None, failed=None):
             if sf.get("unnamed") is not True and r["name"] != name and r.get("name_since"):
                 r["renamed_from"] = (name, r["name_since"])
 
+    # A parked terminal and its job have different session IDs. The job owns the work and its status;
+    # only a unique live interactive holder can supply the terminal for that job.
+    holders = {}
+    for r in by_key.values():
+        job_id = r.get("parked_job_id")
+        if r["pid_alive"] and r["kind"] == "interactive" and job_id:
+            holders.setdefault(job_id, []).append(r)
+    jobs = {}
+    for r in by_key.values():
+        job_id = r.get("registry_job_id")
+        if r["pid_alive"] and r["kind"] in ("background", "bg") and job_id:
+            jobs.setdefault(job_id, []).append(r)
+    linked = set()
+    for r in by_key.values():
+        job_id = r.get("registry_job_id")
+        if (r["pid_alive"] and r["kind"] in ("background", "bg") and job_id
+                and len(holders.get(job_id, [])) == 1 and len(jobs.get(job_id, [])) == 1):
+            holder = holders[job_id][0]
+            if (holder is not r and isinstance(holder.get("sessionId"), str) and holder["sessionId"]
+                    and isinstance(r.get("sessionId"), str) and r["sessionId"]
+                    and holder["sessionId"] != r["sessionId"] and id(holder) not in linked):
+                r["terminal_pid"] = holder["pid"]
+                r["terminal_session_id"] = holder["sessionId"]
+                linked.add(id(holder))
+
     records = []
     for r in by_key.values():
+        if id(r) in linked:
+            continue
         if not isinstance(r["name"], str) or not r["name"]:
             continue
         state = (r.get("registry_state") if r["pid_alive"] else None) \
