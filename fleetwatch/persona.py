@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from . import settings
+from . import runner, settings
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
 ITEM = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/#@+=-]{0,119}\Z")
@@ -548,7 +548,7 @@ def _interrupt(signum, frame):
 def run_module(cfg, mod, action, folder, since="", mark=None, read_ids=()):
     env = build_env(cfg, mod, action, folder, since, mark, read_ids)
     try:
-        proc = subprocess.Popen([mod["path"], *mod["args"]], stdin=subprocess.DEVNULL,
+        proc = runner.popen([mod["path"], *mod["args"]], stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=folder,
                                 env=env, start_new_session=True, close_fds=True)
     except (OSError, ValueError, UnicodeError) as exc:

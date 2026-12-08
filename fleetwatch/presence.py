@@ -19,7 +19,7 @@ import subprocess
 import sys
 import tempfile
 
-from . import p256, procbind
+from . import p256, procbind, runner
 
 DEFAULT_DIR = Path("/Library/Application Support/fleetwatch")
 EXIT_REASONS = {
@@ -100,7 +100,7 @@ def available():
     """Return whether a local prompt can run, plus a user-facing reason."""
     try:
         helper, _, _ = _configuration()
-        result = subprocess.run([helper, "can-evaluate"], capture_output=True,
+        result = runner.run([helper, "can-evaluate"], capture_output=True,
                                 text=True, timeout=10, check=False)
         if result.returncode:
             return False, EXIT_REASONS.get(result.returncode, "presence helper failed")
@@ -141,7 +141,7 @@ def require(action, target, caller):
                             pid, started, dt.datetime.now(dt.timezone.utc).isoformat()],
                            separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     try:
-        result = subprocess.run([helper, "sign", "--reason", reason,
+        result = runner.run([helper, "sign", "--reason", reason,
                                  "--challenge", challenge.hex(), "--key", blob],
                                 capture_output=True, text=True, timeout=60, check=False)
     except subprocess.TimeoutExpired as error:
@@ -174,8 +174,8 @@ def setup(directory=DEFAULT_DIR):
     with tempfile.TemporaryDirectory(prefix="fleetwatch-presence-") as folder:
         built = Path(folder) / "fleetwatch-presence"
         blob = Path(folder) / "presence.key"
-        subprocess.run(["swiftc", "-O", str(source), "-o", str(built)], check=True)
-        result = subprocess.run([str(built), "keygen", "--out", str(blob)],
+        runner.run(["swiftc", "-O", str(source), "-o", str(built)], check=True)
+        result = runner.run([str(built), "keygen", "--out", str(blob)],
                                 capture_output=True, text=True, check=True)
         public = result.stdout.strip()
         key = bytes.fromhex(public)

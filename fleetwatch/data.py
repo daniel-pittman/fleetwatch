@@ -13,6 +13,7 @@ import time
 from datetime import date as date_cls, datetime, time as time_cls
 
 from .settings import DEFAULT_BOARD_INTERVAL_S, LOCAL_TZ, archive_root
+from . import runner
 
 WIDTH = 100
 DEFAULT_INTERVAL_S = float(DEFAULT_BOARD_INTERVAL_S)
@@ -81,7 +82,7 @@ def load_json(path):
 def read_agents(command, warnings):
     """Input 1. Returns a list of dicts, or None (with one warning) on any failure."""
     try:
-        out = subprocess.run(shlex.split(command), capture_output=True, text=True, timeout=30)
+        out = runner.run(shlex.split(command), capture_output=True, text=True, timeout=30)
         if out.returncode != 0:
             raise ValueError("exit %d" % out.returncode)
         data = json.loads(out.stdout)
@@ -161,7 +162,7 @@ def parse_ps(text):
 
 def read_ps(command, warnings, timeout=10):
     try:
-        out = subprocess.run(shlex.split(command), capture_output=True, text=True, timeout=timeout)
+        out = runner.run(shlex.split(command), capture_output=True, text=True, timeout=timeout)
         if out.returncode != 0:
             raise ValueError("exit %d" % out.returncode)
         return parse_ps(out.stdout)
@@ -233,9 +234,9 @@ class Ancestry:
         if self._processes is None:
             self._processes = {}
             try:
-                names = subprocess.run(["ps", "-axo", "pid=,ppid=,comm="],
+                names = runner.run(["ps", "-axo", "pid=,ppid=,comm="],
                                        capture_output=True, text=True, timeout=5)
-                args = subprocess.run(["ps", "-axww", "-o", "pid=,args="],
+                args = runner.run(["ps", "-axww", "-o", "pid=,args="],
                                       capture_output=True, text=True, timeout=5)
                 if names.returncode != 0 or args.returncode != 0:
                     raise OSError("ps failed")
