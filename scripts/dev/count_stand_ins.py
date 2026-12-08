@@ -5,11 +5,13 @@ development; with no filenames this uses the normal ``discover -s tests`` suite.
 """
 
 import argparse
+import atexit
 from collections import Counter
 import fcntl
 import os
 from pathlib import Path
 import shutil
+import stat
 import sys
 import tempfile
 import unittest
@@ -27,10 +29,14 @@ def main():
     by_module = Counter()
     written = set()
     executables = set()
+    owners = {}
     active = ["discovery"]
-    temp_root = Path(tempfile.gettempdir()).resolve()
+    temp_roots = {Path(folder).resolve() for folder in (tempfile.gettempdir(), "/tmp", "/var/tmp")}
 
-    def path_of(value, dir_fd=None):
+    def temporary(path):
+        return path is not None and any(path.is_relative_to(root) for root in temp_roots)
+
+    def path_of(value, dir_fd=None, follow_symlink=True):
         try:
             if isinstance(value, int):
                 return None
@@ -41,13 +47,15 @@ def main():
                 except OSError:
                     parent = fcntl.fcntl(dir_fd, fcntl.F_GETPATH, b"\0" * 1024).split(b"\0", 1)[0]
                 path = Path(os.fsdecode(parent)) / path
-            return Path(os.path.realpath(path))
+            if follow_symlink:
+                return Path(os.path.realpath(path))
+            return Path(os.path.realpath(path.parent)) / path.name
         except (TypeError, ValueError, OSError):
             return None
 
-    def record(kind):
+    def record(kind, module=None):
         counts[kind] += 1
-        by_module[(active[0], kind)] += 1
+        by_module[(module or active[0], kind)] += 1
 
     def hook(event, payload):
         if event == "open":
@@ -61,34 +69,43 @@ def main():
             # with an executable creation mode is counted by the os.open wrapper.
         elif event == "os.chmod":
             path = path_of(payload[0])
-            if path is not None and payload[1] & 0o111 and path.is_file():
+            if (path is not None and payload[1] & 0o111 and path.is_file()
+                    and not stat.S_IMODE(path.stat().st_mode) & 0o111):
                 executables.add(path)
+                owners[path] = active[0]
                 record("executable")
         elif event == "subprocess.Popen":
             program = os.fsdecode(payload[0])
             env = payload[3] or os.environ
-            resolved = shutil.which(program, path=env.get("PATH")) if not os.path.isabs(program) else program
+            if payload[2] and os.sep in program and not os.path.isabs(program):
+                resolved = os.path.join(payload[2], program)
+            elif not os.path.isabs(program):
+                resolved = shutil.which(program, path=env.get("PATH"))
+            else:
+                resolved = program
             path = path_of(resolved)
-            if path is not None and (path in written or path.is_relative_to(temp_root)):
+            if path is not None and (path in written or temporary(path)):
                 record("launch")
         elif event in ("os.exec", "os.posix_spawn"):
             path = path_of(payload[0])
-            if path is not None and (path in written or path.is_relative_to(temp_root)):
+            if path is not None and (path in written or temporary(path)):
                 record("launch")
         elif event in ("os.remove", "os.unlink"):
-            path = path_of(payload[0], payload[1] if len(payload) > 1 else None)
+            path = path_of(payload[0], payload[1] if len(payload) > 1 else None, follow_symlink=False)
             if path is not None and path in executables:
-                record("delete")
+                record("delete", owners.get(path))
                 executables.discard(path)
 
     real_open = os.open
 
     def tracked_open(path, flags, mode=0o777, *, dir_fd=None):
+        resolved = path_of(path, dir_fd)
+        existed = resolved is not None and resolved.exists()
         result = real_open(path, flags, mode, dir_fd=dir_fd)
-        if flags & os.O_CREAT and mode & 0o111:
-            resolved = path_of(path)
+        if flags & os.O_CREAT and mode & 0o111 and not existed:
             if resolved is not None:
                 executables.add(resolved)
+                owners[resolved] = active[0]
                 record("executable")
         return result
 
@@ -104,6 +121,20 @@ def main():
     sys.addaudithook(hook)
     os.open = tracked_open
     unittest.TestCase.run = tracked_run
+
+    def report():
+        print("stand-ins: executable=%d launch=%d delete=%d" %
+              (counts["executable"], counts["launch"], counts["delete"]))
+        print("top modules (executable, launch, delete):")
+        modules = Counter()
+        for (name, _kind), count in by_module.items():
+            modules[name] += count
+        for name, _ in modules.most_common(10):
+            print("  %s: %d, %d, %d" %
+                  (name, by_module[name, "executable"], by_module[name, "launch"], by_module[name, "delete"]))
+
+    # Registered before test imports so their shared-fixture cleanup runs first.
+    atexit.register(report)
     try:
         loader = unittest.TestLoader()
         if args.modules:
@@ -114,15 +145,6 @@ def main():
     finally:
         unittest.TestCase.run = original_run
         os.open = real_open
-    print("stand-ins: executable=%d launch=%d delete=%d" %
-          (counts["executable"], counts["launch"], counts["delete"]))
-    print("top modules (executable, launch, delete):")
-    modules = Counter()
-    for (name, _kind), count in by_module.items():
-        modules[name] += count
-    for name, _ in modules.most_common(10):
-        print("  %s: %d, %d, %d" %
-              (name, by_module[name, "executable"], by_module[name, "launch"], by_module[name, "delete"]))
     return 0 if result.wasSuccessful() else 1
 
 

@@ -14,7 +14,6 @@ terminal alone. A check that cannot tell refuses. fleetwatch never stores or log
 import os
 import re
 import shlex
-import subprocess
 import time
 import unicodedata
 
