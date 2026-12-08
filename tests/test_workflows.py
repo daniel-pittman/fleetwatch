@@ -16,6 +16,7 @@ import subprocess
 import tempfile
 import textwrap
 import unittest
+from tests import shared_executables
 
 import yaml
 
@@ -989,15 +990,9 @@ class ReviewContextStepTests(unittest.TestCase):
         workspace, runner_temp = os.path.join(tmp, "work", "r", "r"), os.path.join(tmp, "work", "_temp")
         for d in (bindir, fixtures, workspace, runner_temp):
             os.makedirs(d)
-        gh = os.path.join(bindir, "gh")
-        with open(gh, "w") as fh:
-            fh.write(FAKE_GH)
-        os.chmod(gh, 0o755)
-        git = os.path.join(bindir, "git")
+        shared_executables.link(bindir, "gh", "workflows/review-gh", FAKE_GH)
         if real_repo is None:
-            with open(git, "w") as fh:
-                fh.write(FAKE_GIT)
-            os.chmod(git, 0o755)
+            shared_executables.link(bindir, "git", "workflows/review-git", FAKE_GIT)
         write_fixtures(fixtures)
         self.fixtures = fixtures
         ctx = os.path.join(tmp, "work", "r", "pr-context")
@@ -1425,10 +1420,7 @@ class BotTrustedAuthorsStepTests(unittest.TestCase):
         runner_temp = os.path.join(tmp, "temp")
         for d in (bindir, fixtures, runner_temp):
             os.makedirs(d)
-        gh = os.path.join(bindir, "gh")
-        with open(gh, "w") as fh:
-            fh.write(BOT_GH)
-        os.chmod(gh, 0o755)
+        shared_executables.link(bindir, "gh", "workflows/bot-gh", BOT_GH)
         write_fixtures(fixtures)
         event_path = os.path.join(tmp, "event.json")
         with open(event_path, "w") as fh:
@@ -1588,10 +1580,7 @@ class GateStepTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp)
         bindir = os.path.join(tmp, "bin")
         os.makedirs(bindir)
-        gh = os.path.join(bindir, "gh")
-        with open(gh, "w") as fh:
-            fh.write(GATE_GH)
-        os.chmod(gh, 0o755)
+        shared_executables.link(bindir, "gh", "workflows/gate-gh", GATE_GH)
         if shutil.which("gdate"):
             os.symlink(shutil.which("gdate"), os.path.join(bindir, "date"))
         paths = {}
@@ -1813,9 +1802,7 @@ class DependabotCheckStepTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp)
         bindir = os.path.join(tmp, "bin")
         os.makedirs(bindir)
-        with open(os.path.join(bindir, "gh"), "w") as fh:
-            fh.write(COMPARE_GH)
-        os.chmod(os.path.join(bindir, "gh"), 0o755)
+        shared_executables.link(bindir, "gh", "workflows/compare-gh", COMPARE_GH)
         commits = [dependabot_commit()] if commits is None else commits
         compare = os.path.join(tmp, "compare.json")
         with open(compare, "w") as fh:

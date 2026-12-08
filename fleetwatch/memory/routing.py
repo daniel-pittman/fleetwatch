@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from fleetwatch import data, indexes, launch, resume, settings as fleetwatch_settings
+from fleetwatch import data, indexes, launch, resume, runner, settings as fleetwatch_settings
 
 LAUNCH_WINDOW_S = 600
 REASON_LAUNCH = "launch"
@@ -168,7 +168,7 @@ def git_main_checkout(folder, git_cmd=None):
         return None
     argv = _git_argv(git_cmd) + ["-C", expanded, "rev-parse", "--git-common-dir"]
     try:
-        proc = subprocess.run(argv, capture_output=True, text=True, timeout=GIT_TIMEOUT_S)
+        proc = runner.run(argv, capture_output=True, text=True, timeout=GIT_TIMEOUT_S)
     except (OSError, subprocess.SubprocessError):
         return None
     if proc.returncode != 0:

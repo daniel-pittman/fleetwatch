@@ -4,7 +4,6 @@ import json
 import os
 import re
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
@@ -13,6 +12,7 @@ import unittest
 from pathlib import Path
 
 import yaml
+from tests import shared_executables
 
 CI_WORKFLOW = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "ci.yml"
 MACOS_CONVERTERS_STEP = "Install the document converters (macOS)"
@@ -31,6 +31,40 @@ FORBIDDEN_FLAGS = (
     "HOMEBREW_NO_VERIFY",
     "HOMEBREW_CASK_OPTS",
 )
+
+BREW_STANDIN = textwrap.dedent(f"""\
+    #!{sys.executable}
+    import json, os, sys
+    from pathlib import Path
+
+    args = sys.argv[1:]
+    calls_file = Path(os.environ["FAKE_BREW_CALLS_FILE"])
+    state_file = Path(os.environ["FAKE_BREW_STATE_FILE"])
+    cached_dmg = os.environ["FAKE_BREW_CACHED_DMG"]
+    cache_root = os.environ["FAKE_BREW_CACHE_ROOT"]
+    with calls_file.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(args) + "\\n")
+    if args == ["--cache"]:
+        print(cache_root)
+        sys.exit(0)
+    if args == ["--cache", "--cask", "libreoffice"]:
+        print(cached_dmg)
+        sys.exit(0)
+    if args[:2] == ["install", "pandoc"]:
+        sys.exit(0)
+    if len(args) >= 3 and args[0] == "install" and "--cask" in args and "libreoffice" in args:
+        outcomes = json.loads(state_file.read_text(encoding="utf-8"))
+        if not outcomes:
+            sys.stderr.write("unexpected extra retry\\n")
+            sys.exit(99)
+        code, msg = outcomes.pop(0)
+        state_file.write_text(json.dumps(outcomes), encoding="utf-8")
+        if msg:
+            sys.stderr.write(msg + "\\n")
+        sys.exit(code)
+    sys.stderr.write(f"unexpected brew args: {{args!r}}\\n")
+    sys.exit(2)
+""")
 
 
 def load_step(name):
@@ -82,47 +116,14 @@ class MacosCaskRetryTests(unittest.TestCase):
         state_file = root / "outcomes.json"
         state_file.write_text(json.dumps(list(cask_outcomes)), encoding="utf-8")
 
-        fake_brew = bin_dir / "brew"
-        fake_brew.write_text(textwrap.dedent(f"""\
-            #!{sys.executable}
-            import json, sys
-            from pathlib import Path
-
-            args = sys.argv[1:]
-            calls_file = Path({str(calls_file)!r})
-            state_file = Path({str(state_file)!r})
-            cached_dmg = {str(cached_dmg)!r}
-            cache_root = {str(cache_root)!r}
-            with calls_file.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(args) + "\\n")
-
-            if args == ["--cache"]:
-                print(cache_root)
-                sys.exit(0)
-            if args == ["--cache", "--cask", "libreoffice"]:
-                print(cached_dmg)
-                sys.exit(0)
-            if args[:2] == ["install", "pandoc"]:
-                sys.exit(0)
-            if len(args) >= 3 and args[0] == "install" and "--cask" in args and "libreoffice" in args:
-                outcomes = json.loads(state_file.read_text(encoding="utf-8"))
-                if not outcomes:
-                    sys.stderr.write("unexpected extra retry\\n")
-                    sys.exit(99)
-                code, msg = outcomes.pop(0)
-                state_file.write_text(json.dumps(outcomes), encoding="utf-8")
-                if msg:
-                    sys.stderr.write(msg + "\\n")
-                sys.exit(code)
-            sys.stderr.write(f"unexpected brew args: {{args!r}}\\n")
-            sys.exit(2)
-        """), encoding="utf-8")
-        fake_brew.chmod(fake_brew.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        shared_executables.link(bin_dir, "brew", "ci/brew", BREW_STANDIN)
 
         env = dict(os.environ)
         env.update({k: str(v) for k, v in (step.get("env") or {}).items()})
         env["GITHUB_ENV"] = str(github_env)
         env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+        env.update(FAKE_BREW_CALLS_FILE=str(calls_file), FAKE_BREW_STATE_FILE=str(state_file),
+                   FAKE_BREW_CACHED_DMG=str(cached_dmg), FAKE_BREW_CACHE_ROOT=str(cache_root))
         proc = subprocess.run(
             ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
             env=env,
@@ -298,9 +299,7 @@ class PathCheckTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         bin_dir = Path(tmp.name)
         for tool in present:
-            exe = bin_dir / tool
-            exe.write_text("#!/bin/sh\n", encoding="utf-8")
-            exe.chmod(0o755)
+            shared_executables.link(bin_dir, tool, "ci/present-tool", "#!/bin/sh\n")
         env = {"PATH": str(bin_dir)}
         if absent_var is not None:
             env["FLEETWATCH_DOC_TOOLS_ABSENT"] = absent_var
@@ -400,7 +399,7 @@ class LeakJobTests(unittest.TestCase):
         repo = Path(tmp.name) / "repo"
         (repo / "scripts").mkdir(parents=True)
         for name in ("leak_check.py", "pre-push"):
-            shutil.copy(LEAK_SCRIPT.parent / name, repo / "scripts" / name)
+            shutil.copyfile(LEAK_SCRIPT.parent / name, repo / "scripts" / name)
         env = dict(os.environ, HOME=tmp.name, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
                    GIT_AUTHOR_NAME="Dev", GIT_COMMITTER_NAME="Dev",
                    GIT_AUTHOR_EMAIL="dev" + "@" + "example.com", GIT_COMMITTER_EMAIL="dev" + "@" + "example.com")

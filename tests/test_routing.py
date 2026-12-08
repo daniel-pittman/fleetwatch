@@ -7,7 +7,6 @@ import io
 import json
 import os
 import shutil
-import stat
 import subprocess
 import tempfile
 import textwrap
@@ -80,24 +79,19 @@ def write_codex_rollout(root, sid, cwd, ts="2026-04-01T10:05:00.000Z", prompt="R
     return p
 
 
-def make_fake_git(folder, mapping, log_path=None):
-    """Executable stand-in for `git -C <dir> rev-parse --git-common-dir`."""
-    script = folder / "fake-git"
-    body = [
-        "#!/bin/sh",
-        'dir=""',
-        'if [ "$1" = "-C" ]; then dir="$2"; shift 2; fi',
-    ]
-    if log_path is not None:
-        body.append('echo "$dir" >> %s' % json.dumps(str(log_path)))
-    body.append('case "$dir" in')
-    for src, target in mapping.items():
-        body.append('  %s) echo %s; exit 0 ;;' % (json.dumps(str(src)), json.dumps(str(target))))
-    body.append('  *) exit 128 ;;')
-    body.append('esac')
-    script.write_text("\n".join(body) + "\n")
-    script.chmod(script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    return [str(script)]
+def make_fake_git(test, mapping, log_path=None):
+    """Return canned git results through the command runner."""
+    def fake(argv, **_kwargs):
+        folder = argv[argv.index("-C") + 1]
+        if log_path is not None:
+            with log_path.open("a") as log:
+                log.write(folder + "\n")
+        target = mapping.get(Path(folder))
+        return subprocess.CompletedProcess(argv, 0 if target is not None else 128,
+                                           str(target) + "\n" if target is not None else "", "")
+
+    test.enterContext(mock.patch.object(routing.runner, "run", side_effect=fake))
+    return ["git"]
 
 
 class RoutingSettings(unittest.TestCase):
@@ -265,7 +259,7 @@ class ResolverBranches(unittest.TestCase):
         wt_live.mkdir(parents=True)
         wt_gone = self.base / "worktrees" / "wt-deleted"   # does not exist on disk
         git_log = self.base / "git.log"
-        fake_git = make_fake_git(self.base, {
+        fake_git = make_fake_git(self, {
             wt_live: self.repo_a / ".git",
             wt_gone: self.repo_a / ".git",
         }, log_path=git_log)
@@ -450,7 +444,7 @@ class WiringAndTrust(unittest.TestCase):
             os.utime(p, (1_700_000_000, 1_700_000_000))
 
         (self.cfg / "school.yaml").write_text(PRIVATE_PACK)
-        self.fake_git = make_fake_git(self.base, {self.wt_a: self.repo_a / ".git"})
+        self.fake_git = make_fake_git(self, {self.wt_a: self.repo_a / ".git"})
         self.ledger = self.state / "fleetwatch" / "launches.jsonl"
 
         self.old_settings = refresh.SETTINGS

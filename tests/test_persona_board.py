@@ -13,7 +13,7 @@ import standin
 from test_app import World, boot, refresh
 from waiting import settle
 
-from fleetwatch import app as fapp, data, index_health, iterm, views
+from fleetwatch import app as fapp, data, index_health, iterm, persona, views
 
 
 class PersonaBoardTests(unittest.TestCase):
@@ -33,8 +33,14 @@ class PersonaBoardTests(unittest.TestCase):
         }))
         os.environ.pop("FLEETWATCH_DEMO", None)
         self.script = root / "reader.sh"
-        self.script.write_text('#!/bin/sh\nprintf "%s\\n" ran >> "$1"\n')
-        self.script.chmod(0o700)
+        check_path = persona._path_trust_problem
+
+        def trust(path, is_module=False):
+            if is_module and path == str(self.script):
+                return None
+            return check_path(path, is_module)
+
+        self.enterContext(mock.patch.object(persona, "_path_trust_problem", side_effect=trust))
         self.marker = root / "marker"
         for name, ids in {"support": ("prs", "issues"), "reviews": ("prs", "issues", "notes"),
                           "release": ("notes",)}.items():

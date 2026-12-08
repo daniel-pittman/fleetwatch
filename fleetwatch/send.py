@@ -14,11 +14,10 @@ terminal alone. A check that cannot tell refuses. fleetwatch never stores or log
 import os
 import re
 import shlex
-import subprocess
 import time
 import unicodedata
 
-from . import data, iterm, settings
+from . import data, iterm, runner, settings
 
 MAX_LEN = 2000
 CLAUDE_COMM = "claude"
@@ -125,7 +124,7 @@ def read_terminal(tty):
     """parse_terminal for a tty, or None when it cannot be read."""
     cmd = shlex.split(os.environ.get("FLEETWATCH_FG_CMD", "ps -o pid=,pgid=,tpgid=,stat=,ucomm=,args= -t"))
     try:
-        out = subprocess.run(cmd + [tty[len("/dev/"):]], capture_output=True, text=True, timeout=10)
+        out = runner.run(cmd + [tty[len("/dev/"):]], capture_output=True, text=True, timeout=10)
     except Exception:
         return None
     return parse_terminal(out.stdout) if out.returncode == 0 else None

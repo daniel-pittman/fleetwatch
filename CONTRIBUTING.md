@@ -20,6 +20,13 @@ The document-format check uses `pandoc`, `tesseract` and a stand-in for `soffice
 and Ubuntu. The check reports any missing required program and skips when one is absent.
 CI sets `FLEETWATCH_REQUIRE_DOC_TOOLS=1` so missing required programs fail the check.
 
+Tests must use an in-process fake through `fleetwatch.runner` for command results,
+or reuse `tests/shared_executables.py` when they must cross a real process boundary.
+Never write, chmod, launch, and delete a new executable per test. Keep case
+behavior in environment variables or argument files, and let the shared fixture
+remove its executable folder only at process exit. `test_stand_in_guard.py`
+checks executable creation sites in test source.
+
 To exercise real LibreOffice conversions, install LibreOffice and make sure `soffice` is on
 `PATH`. Then run `FLEETWATCH_TEST_REAL_SOFFICE=1 python -m unittest tests.test_indexer_checks.IndexerChecks.test_doc_formats`.
 

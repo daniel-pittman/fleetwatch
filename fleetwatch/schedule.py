@@ -22,7 +22,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import settings
+from . import runner, settings
 
 
 @dataclass(frozen=True)
@@ -84,7 +84,7 @@ def launchctl(*args):
                                            "not run (a trial folder is set: FLEETWATCH_LAUNCH_AGENTS_DIR)")
     argv = shlex.split(stand_in or "launchctl") + list(args)
     try:
-        return subprocess.run(argv, capture_output=True, text=True, timeout=LAUNCHCTL_TIMEOUT_S)
+        return runner.run(argv, capture_output=True, text=True, timeout=LAUNCHCTL_TIMEOUT_S)
     except (OSError, subprocess.TimeoutExpired) as e:
         return subprocess.CompletedProcess(argv, 127, "", str(e))
 

@@ -2,6 +2,7 @@
 import datetime
 import json
 import os
+from pathlib import Path
 import re
 import shutil
 import stat
@@ -10,6 +11,8 @@ import sys
 import tempfile
 import unittest
 import urllib.parse
+
+from tests import shared_executables
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXAMPLES = os.path.join(ROOT, "examples", "persona-modules")
@@ -34,10 +37,8 @@ class Base(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.bin = os.path.join(self.tmp, "bin")
         os.mkdir(self.bin)
-        gh = os.path.join(self.bin, "gh")
-        with open(gh, "w") as fh:
-            fh.write("#!/bin/sh\nexec %s %s \"$@\"\n" % (sys.executable, FAKE))
-        os.chmod(gh, 0o755)
+        shared_executables.link(self.bin, "gh", "persona-examples/gh",
+                                "#!/bin/sh\nexec %s %s \"$@\"\n" % (sys.executable, FAKE))
         self.log = os.path.join(self.tmp, "calls.log")
         self.fixture = os.path.join(self.tmp, "routes.json")
 
@@ -750,16 +751,14 @@ class EngineWithExample(Base):
     def configure_modules(self, specs, routes):
         # The engine refuses group- or world-writable configs, modules and folders, so every mode is set
         # explicitly rather than left to the umask.
-        mods = os.path.join(self.tmp, "modules")
         cfg = os.path.join(self.tmp, "config")
-        for folder in (mods, cfg, os.path.join(cfg, "persona")):
+        for folder in (cfg, os.path.join(cfg, "persona")):
             os.mkdir(folder)
             os.chmod(folder, 0o700)
         blocks = ['path = ["%s", "%s", "/usr/bin", "/bin"]' % (self.bin, os.path.dirname(sys.executable))]
         for name, ident, report_gone in specs:
-            module = os.path.join(mods, name)
-            shutil.copy(os.path.join(EXAMPLES, name), module)
-            os.chmod(module, 0o700)
+            module = shared_executables.script("persona-examples/" + name,
+                                               Path(EXAMPLES, name).read_text(encoding="utf-8"))
             blocks.append(
                 '[[module]]\nid = "%s"\npath = "%s"\nargs = ["%s"]\nreport_gone = %s\n'
                 'env_pass = ["FAKE_GH_FIXTURE", "FAKE_GH_LOG"]' % (

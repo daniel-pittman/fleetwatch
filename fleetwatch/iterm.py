@@ -5,6 +5,7 @@ import shlex
 import subprocess
 
 from .data import clean, trunc
+from . import runner
 
 TTY_RE = re.compile(r"/dev/ttys[0-9]+")
 TIMED_OUT = "timed out talking to iTerm2"
@@ -115,7 +116,7 @@ def parse_tty_table(text):
 
 def read_ttys():
     try:
-        out = subprocess.run(shlex.split(os.environ.get("FLEETWATCH_TTY_CMD", "ps -axo pid=,tty=")),
+        out = runner.run(shlex.split(os.environ.get("FLEETWATCH_TTY_CMD", "ps -axo pid=,tty=")),
                              capture_output=True, text=True, timeout=10)
         return parse_tty_table(out.stdout) if out.returncode == 0 else {}
     except Exception:
@@ -126,7 +127,7 @@ def osascript(script, args=()):
     """(ok, output or short reason). The script goes in on stdin and arguments as argv."""
     argv = shlex.split(os.environ.get("FLEETWATCH_OSASCRIPT", "osascript")) + ["-"] + list(args)
     try:
-        out = subprocess.run(argv, input=script, capture_output=True, text=True, timeout=10)
+        out = runner.run(argv, input=script, capture_output=True, text=True, timeout=10)
     except subprocess.TimeoutExpired:
         # Not str(exc): it quotes the command line, and a send's command line holds the message.
         return False, TIMED_OUT

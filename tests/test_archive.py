@@ -287,20 +287,19 @@ class RunEdges(Home):
         # Two files planned; the stand-in reports one transfer (the other skipped or vanished) and exits 24.
         a, _ = self.live()
         self.live()
-        stand_in = self.write(os.path.join(self.root, "rsync-one"),
-                              "#!/bin/sh\necho 'cd+++++++ -proj/'\necho '>f+++++++ -proj/%s.jsonl'\nexit 24\n" % a)
-        os.chmod(stand_in, 0o755)
-        os.environ["FLEETWATCH_RSYNC"] = stand_in
-        record = archive.run(self.paths, None, io.StringIO())
+        os.environ["FLEETWATCH_RSYNC"] = "rsync"
+        result = subprocess.CompletedProcess(["rsync"], 24, ">f+++++++ -proj/%s.jsonl\n" % a, "")
+        with mock.patch.object(archive.runner, "run", return_value=result):
+            record = archive.run(self.paths, None, io.StringIO())
         self.assertTrue(record["ok"], record)
         self.assertEqual(record["copied"], 1)
 
     def test_rsync_exit_24_is_vanished_files_not_a_failure(self):
         self.live()
-        stand_in = self.write(os.path.join(self.root, "rsync24"), "#!/bin/sh\nexit 24\n")
-        os.chmod(stand_in, 0o755)
-        os.environ["FLEETWATCH_RSYNC"] = stand_in
-        self.assertTrue(archive.run(self.paths, None, io.StringIO())["ok"])
+        os.environ["FLEETWATCH_RSYNC"] = "rsync"
+        result = subprocess.CompletedProcess(["rsync"], 24, "", "")
+        with mock.patch.object(archive.runner, "run", return_value=result):
+            self.assertTrue(archive.run(self.paths, None, io.StringIO())["ok"])
 
     def test_a_missing_projects_folder_is_a_failed_run(self):
         shutil.rmtree(self.projects)
