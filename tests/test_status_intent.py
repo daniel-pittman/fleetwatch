@@ -89,6 +89,18 @@ class StatusIntent(Tree):
                 self.assertIn("warning:", self.write_status({"working_on": "waiting on you",
                                                               "upcoming": [item]})[2])
 
+    def test_wait_phrases_use_word_boundaries(self):
+        config = Path(self.tmp.name) / "config"
+        config.mkdir()
+        (config / "settings.toml").write_text('[status]\nwaiting_phrases = ["awaiting signoff"]\n')
+        with mock.patch.dict(os.environ, {"FLEETWATCH_CONFIG_DIR": str(config)}):
+            for text in ("Waiting on your CI runner", "your callback handler", "awaiting signoffhandler"):
+                with self.subTest(text=text):
+                    self.assertNotIn("warning:", self.command("working-on", text)[2])
+            for text in ("waiting on you", "needs your review", "Your OK?", "awaiting signoff"):
+                with self.subTest(text=text):
+                    self.assertIn("warning:", self.command("working-on", text)[2])
+
     def test_scope_commands_round_trip(self):
         self.command("working-on", "Keep this")
         self.assertEqual(self.command("scope"), (0, "Scope: all areas on\n", ""))

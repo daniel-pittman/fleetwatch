@@ -365,7 +365,8 @@ def untracked_wait(doc, raw=None):
                      and isinstance(question.get("q"), str) else "")
                     for question in doc.get("questions", ()))
     return (isinstance(working, str) and not open_items and not questions
-            and any(phrase.casefold() in working.casefold() for phrase in waiting_phrases(raw)))
+            and any(re.search(r"(?<!\w)" + re.escape(phrase) + r"(?!\w)", working, re.IGNORECASE)
+                    for phrase in waiting_phrases(raw)))
 
 
 def is_protected(group, protected):
