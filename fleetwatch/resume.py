@@ -280,6 +280,7 @@ def build_entries(sessions, parked, personas):
         p = parked.get(sid) or {}
         when = p.get("parked_at")
         return {"sid": sid, "name": name, "cwd": s.get("cwd"), "last": s.get("mtime"),
+                "named": bool(s.get("title")),
                 "path": s.get("path"), "archived": bool(s.get("archived")),
                 "folder_ok": bool(s.get("folder_ok")),
                 "persona": by_id.get(sid) or by_name.get(name),

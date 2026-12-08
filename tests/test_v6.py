@@ -671,7 +671,7 @@ class FooterTests(Env):
                 await boot(app, pilot)
                 text = app.footer_plain
                 self.assertLessEqual(len(text), 78)
-                for hint in ("⏎ jump", "⌃K find session", "⌃T review", "t tell", "/ find", "␣ fold", "? help", "q quit"):
+                for hint in ("⏎ jump", "⌃K find", "⌃T review", "t tell", "/ find", "f filter", "? help", "q quit"):
                     self.assertIn(hint, text)
         run(go())
 
