@@ -366,7 +366,7 @@ def main(argv=None, out=None, err=None, install=None):
         if args.action == "revoke" and item in entries:
             entries.remove(item)
     result = _write_proposal(doc, current, out=out, err=err, install=install, dry_run=args.dry_run)
-    if not result and args.action == "enforce" and not args.index:
+    if not result and not args.dry_run and args.action == "enforce" and not args.index:
         print("Indexes added to this group later need fleetwatch presence enforce %s again."
-              % args.group, file=out)
+              % args.group, file=err)
     return result

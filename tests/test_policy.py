@@ -102,14 +102,15 @@ class PolicyTests(unittest.TestCase):
         def install(content, destination, mode):
             destination.write_bytes(content)
 
-        output = io.StringIO()
+        output, error = io.StringIO(), io.StringIO()
         with mock.patch.object(indexes, "load_registry", return_value=registry), \
                 mock.patch.object(policy.os, "geteuid", return_value=501), \
                 mock.patch.object(policy, "_owned_by_root", return_value=True), \
                 mock.patch.object(policy, "_parent_problems", return_value=[]):
-            self.assertEqual(policy.main(["enforce", "sealed"], output, io.StringIO(), install), 0)
+            self.assertEqual(policy.main(["enforce", "sealed"], output, error, install), 0)
             self.assertIn("Indexes added to this group later need fleetwatch presence enforce sealed again.",
-                          output.getvalue())
+                          error.getvalue())
+            self.assertNotIn("Indexes added", output.getvalue())
             self.assertEqual(policy.load().enforced_indexes["sealed"], ["private"])
             self.assertEqual(policy.main(["release", "sealed"], io.StringIO(), io.StringIO(), install), 0)
             self.assertNotIn("sealed", policy.load().enforced_indexes)
@@ -238,12 +239,13 @@ class PolicyTests(unittest.TestCase):
             self.assertEqual(policy.load().grants["private"]["readers"], [])
 
     def test_dry_run_does_not_install(self):
-        out = io.StringIO()
+        out, err = io.StringIO(), io.StringIO()
         with mock.patch.object(policy.os, "geteuid", return_value=501):
-            code = policy.main(["enforce", "private", "--dry-run"], out, io.StringIO(),
+            code = policy.main(["enforce", "private", "--dry-run"], out, err,
                                lambda *_: self.fail("installed during dry run"))
         self.assertEqual(code, 0)
         self.assertFalse(self.file.exists())
+        self.assertNotIn("Indexes added", out.getvalue() + err.getvalue())
 
     def test_root_is_refused(self):
         err = io.StringIO()
