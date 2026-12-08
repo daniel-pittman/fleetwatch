@@ -8,7 +8,7 @@ import sys
 import time
 from datetime import datetime
 
-from . import data, prune, write_status
+from . import data, holds, prune, settings, write_status
 
 
 class _RemovedTheirs(argparse.Action):
@@ -35,6 +35,7 @@ def parser():
     edit.add_argument("--due")
     edit.add_argument("--text")
     edit.add_argument("--kind", choices=sorted(data.KINDS))
+    edit.add_argument("--snooze", help="snooze until a local date and clear done_at: YYYY-MM-DD, 3d, 2w, fri, dec 15, 12/15 (US), or 15")
     edit.add_argument("--unsnooze", action="store_true", help="remove this item's snoozed_until decision")
     edit.add_argument("--undone", action="store_true", help="remove this item's done_at decision")
     for action in ("done", "remove"):
@@ -363,14 +364,17 @@ def _edit_message(item, changes):
     return "changed %s: %s" % (write_status.shown(item.get("id", "")), "; ".join(changes))
 
 
-def _edit_todo(entries, args):
+def _edit_todo(entries, args, now=None):
     """Apply the given fields to one to-do in place; returns the message to print."""
-    if args.due is None and args.text is None and args.kind is None and not args.unsnooze and not args.undone:
-        raise write_status.StatusError("give at least one of --due, --text, --kind, --unsnooze or --undone", 2)
+    if args.snooze is not None and args.unsnooze:
+        raise write_status.StatusError("use either --snooze or --unsnooze", 2)
+    if (args.due is None and args.text is None and args.kind is None and args.snooze is None
+            and not args.unsnooze and not args.undone):
+        raise write_status.StatusError("give --due, --text, --kind, --snooze, --unsnooze or --undone", 2)
     index = _match(entries, args.match, "what")
     # The `yours` key was removed in 1.5; an item stored before that still carries it.
     old = {k: v for k, v in entries[index].items() if k != "yours"}
-    if old.get("due") is None and args.due is None and not (args.unsnooze or args.undone):
+    if old.get("due") is None and args.due is None and not (args.snooze is not None or args.unsnooze or args.undone):
         raise write_status.StatusError(
             "to-do %s has no due date; give --due (YYYY-MM-DD or an ISO date-time with an offset)"
             % write_status.shown(old.get("id", "")), 2)
@@ -380,6 +384,13 @@ def _edit_todo(entries, args):
             candidate[key] = value
     if args.unsnooze:
         candidate.pop("snoozed_until", None)
+    if args.snooze is not None:
+        candidate.pop("done_at", None)
+        try:
+            candidate["snoozed_until"] = holds.parse_date(
+                args.snooze, now.timestamp() if now is not None else time.time()).isoformat()
+        except ValueError as exc:
+            raise write_status.StatusError(str(exc), 2) from None
     if args.undone:
         candidate.pop("done_at", None)
     new = write_status.validate({"upcoming": [candidate]})["upcoming"][0]
@@ -394,7 +405,9 @@ def _edit_todo(entries, args):
         changes.append("text %s -> %s" % (show(old["what"], None), show(new["what"], None)))
     if args.unsnooze and "snoozed_until" in old:
         changes.append("unsnoozed")
-    if args.undone and "done_at" in old:
+    if new.get("snoozed_until") != old.get("snoozed_until") and args.snooze is not None:
+        changes.append("snoozed until %s" % new["snoozed_until"])
+    if (args.undone or args.snooze is not None) and "done_at" in old:
         changes.append("undone")
     if not changes:
         return _NOTHING
@@ -504,7 +517,7 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
                     entries.append(item)
                     message = "added todo %s: %s" % (item["id"], item["what"])
                 elif args.action == "edit":
-                    message = _edit_todo(entries, args)
+                    message = _edit_todo(entries, args, now)
                 else:
                     index = _match(entries, args.match, "what")
                     item = entries.pop(index)
@@ -552,11 +565,15 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
                 # No write, and no stopped session's file moved aside for a write that never happens.
                 print(message, file=out)
                 return 0
+            waiting_warning = args.command == "working-on" and settings.untracked_wait(doc)
             parked = _write(paths, writes, doc, aside, stamp, None) or []
             if not any(place is None for _, place in writes):
                 taken = []
             unmoved = write_status.carry_watch_state(taken + [old_sid for old_sid, _p, _c in parked], sid)
         print(message, file=out)
+        if waiting_warning:
+            print("fleetwatch status: warning: waiting on you, no to-do; add one with "
+                  'fleetwatch status todo add "..." --kind checkin --due <date>', file=err)
         for old_sid, path, items in parked:
             print(write_status.aside_line(old_sid, path), file=out)
             note = write_status.carried_note(old_sid, items)

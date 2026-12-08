@@ -1,12 +1,13 @@
 """fleetwatch live view: a Textual app with tabs along the bottom and folding sections."""
 import asyncio
+import calendar
 import glob
 import os
 import sys
 import textwrap
 import threading
 import time
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
 from rich.cells import cell_len
 from rich.text import Text
@@ -70,7 +71,7 @@ HELP_KEYS = [
     ("G", "group every tab by project folder, or ungroup; on To-dos, cycle by day, by project folder and "
           "no groups"),
     ("m", "move the highlighted session to another group"),
-    ("S", "snooze the highlighted to-do (Your to-dos, or a task on Needs you): tomorrow, next week or a "
+    ("S", "snooze the highlighted to-do: 1/2/3 days, w one week, m next Monday, c calendar, or a typed "
           "date; it comes back by itself; writes to its status file when the item has an owner"),
     ("x", "mark the highlighted to-do done; it stays hidden until cleared; writes to its status file "
           "when the item has an owner"),
@@ -92,6 +93,10 @@ HELP_NOTES = [
     "or PR numbers only. Enter goes to the owner session, which reads them with `fleetwatch watch report`.",
     "Snoozed and done to-dos are written to the owner's status file when it can be identified; "
     "otherwise they are held locally.",
+    "Snooze calendar: Monday first; arrow keys move one day or week, PgUp/PgDn move a month, t returns "
+    "to tomorrow, Enter picks, Esc returns to the list, and a click picks a day. Today and earlier are "
+    "dimmed and cannot be picked. * marks the item's due date. Typed dates: YYYY-MM-DD, 3d, 2w, fri or friday, dec 15 "
+    "or 15 dec, 12/15 (US month/day), or 15 (this or next month; clamps in short months).",
     "Group headers show nonzero counts of what needs you: prompts, questions, overdue, due today and other "
     "to-dos. In a narrow terminal those shorten to ! prompt, ? question, ⏰ overdue, ◷ due today and ✎ to-do.",
     "Sessions shows the last persona check. The Personas section on Needs you flags live sessions whose "
@@ -805,45 +810,180 @@ class DetailScreen(ModalScreen):
         self.dismiss()
 
 
+class CalendarDays(Static):
+    """Six Monday-first weeks, with four cells per day for click targeting."""
+
+    can_focus = True
+
+    def show_month(self, month, today, selected, due):
+        weeks = calendar.Calendar(firstweekday=0).monthdatescalendar(month.year, month.month)
+        self.days = []
+        lines = Text()
+        for week in weeks:
+            cells = []
+            for day in week:
+                in_month = day.month == month.month
+                cells.append(day if in_month else None)
+                label = ("%2d%s " % (day.day, "*" if day == due else " ")) if in_month else "    "
+                style = "reverse" if day == selected else "dim" if day <= today else ""
+                lines.append(label, style=style)
+            self.days.append(cells)
+            lines.append("\n")
+        self.update(lines)
+
+    def on_click(self, event):
+        row, col = event.y, event.x // 4
+        if 0 <= row < len(self.days) and 0 <= col < 7:
+            self.screen.calendar_pick(self.days[row][col])
+
+
 class SnoozeScreen(ModalScreen):
-    """Pick when a to-do comes back: tomorrow, next Monday, or a typed date. Dismisses with the epoch of
-    that day's start, or None."""
+    """Pick a future local day; dismiss with its start epoch, or None."""
 
     DEFAULT_CSS = """
     SnoozeScreen { align: center middle; }
-    SnoozeScreen #picker { width: 60; max-width: 95%; height: auto; max-height: 90%;
+    SnoozeScreen #picker { width: 60; max-width: 95%; height: auto; max-height: 100%;
                            border: round $primary; padding: 0 1; background: $surface; }
-    SnoozeScreen OptionList { height: auto; max-height: 8; border: none; padding: 0; }
-    SnoozeScreen Input { margin-top: 1; }
+    SnoozeScreen OptionList { height: auto; max-height: 9; border: none; padding: 0; }
+    SnoozeScreen #calendar, SnoozeScreen #typed { height: auto; }
+    SnoozeScreen #month, SnoozeScreen #weekdays, SnoozeScreen #days { width: 28; }
+    SnoozeScreen #days { height: 6; }
     """
     BINDINGS = [Binding("escape", "cancel", show=False)]
 
-    def __init__(self, what, now):
+    def __init__(self, what, now, due=None, clock=None):
         super().__init__()
-        self.what, self.now = what, now
-        self.options = (("tomorrow", holds.tomorrow(now)), ("next week", holds.next_monday(now)))
+        self.what, self.now, self.due = what, now, due
+        self.clock = clock or time.time
+        self.today = datetime.fromtimestamp(now, holds.LOCAL_TZ).date()
+        self.selected = self.today + timedelta(days=1)
+        self.month = self.selected.replace(day=1)
+        self.mode = "list"
+        self.options = self._options()
+
+    def _options(self):
+        self.options = tuple((key, label, self.today + timedelta(days=days))
+                             for key, label, days in (("1", "1 day", 1), ("2", "2 days", 2),
+                                                      ("3", "3 days", 3), ("w", "1 week", 7))) + (
+            ("m", "next Monday", holds.next_monday(self.now)),)
+        return self.options
+
+    def _choice_options(self):
+        return [Option(Text("%s  %s · %s" % (key, label, d.strftime("%a %b %-d"))), id=key)
+                for key, label, d in self.options] + [Option("c  pick on a calendar…", id="calendar"),
+                                                      Option("a date…", id="typed")]
 
     def compose(self):
-        with Vertical(id="picker"):
+        with VerticalScroll(id="picker"):
             yield Static(Text("Snooze: %s" % self.what, style="bold", no_wrap=True, overflow="ellipsis"))
-            yield OptionList(*[Option(Text("%s (%s)" % (label, d.strftime("%a %b %-d"))), id="d:%d" % i)
-                               for i, (label, d) in enumerate(self.options)],
-                             Option(Text("a date…", style="italic"), id="typed"), id="choices")
-            yield Input(placeholder="YYYY-MM-DD, then Enter", id="when")
-            yield Static("", id="problem")
+            yield OptionList(*self._choice_options(), id="choices")
+            with Vertical(id="calendar"):
+                yield Static("", id="month")
+                yield Static("".join(" %s  " % day for day in "MTWTFSS"), id="weekdays")
+                yield CalendarDays(id="days")
+                yield Static("←/→ day  ↑/↓ week  PgUp/PgDn month", id="calendar_help")
+                yield Static("t tomorrow  Enter pick  Esc list", id="calendar_close")
+            with Vertical(id="typed"):
+                yield Input(placeholder="YYYY-MM-DD, 3d, fri, dec 15, 12/15 (US), 15", id="when")
+                yield Static("", id="problem")
+            yield Static("", id="notice")
 
     def on_mount(self):
-        self.query_one("#when", Input).display = False
+        self.query_one("#typed").display = False
+        self.query_one("#calendar").display = False
+        self.query_one("#notice").display = False
         self.query_one("#choices", OptionList).focus()
 
     def on_option_list_option_selected(self, event):
         event.stop()
         if event.option.id == "typed":
+            self.mode = "typed"
+            self.query_one("#choices").display = False
+            self.query_one("#typed").display = True
             box = self.query_one("#when", Input)
-            box.display = True
             box.focus()
+            self._preview(box.value)
+        elif event.option.id == "calendar":
+            self.open_calendar()
         else:
-            self.dismiss(holds.day_start(self.options[int(event.option.id.split(":")[1])][1]))
+            self.pick(next(day for key, _label, day in self.options if key == event.option.id))
+
+    def on_key(self, event):
+        if self.mode == "list" and event.key in {key for key, _label, _day in self.options}:
+            self.pick(next(day for key, _label, day in self.options if key == event.key))
+            event.stop()
+        elif self.mode == "list" and event.key == "c":
+            self.open_calendar()
+            event.stop()
+        elif self.mode == "calendar":
+            moves = {"left": -1, "right": 1, "up": -7, "down": 7}
+            if event.key in moves:
+                self.selected = max(self.today + timedelta(days=1), self.selected + timedelta(days=moves[event.key]))
+            elif event.key in ("pageup", "pagedown"):
+                delta = -1 if event.key == "pageup" else 1
+                year, month = divmod(self.selected.year * 12 + self.selected.month - 1 + delta, 12)
+                self.selected = max(self.today + timedelta(days=1), date(
+                    year, month + 1, min(self.selected.day, calendar.monthrange(year, month + 1)[1])))
+            elif event.key == "t":
+                self.selected = self.today + timedelta(days=1)
+            elif event.key == "enter":
+                self.pick(self.selected)
+            else:
+                return
+            self.month = self.selected.replace(day=1)
+            self.draw_calendar()
+            event.stop()
+
+    def open_calendar(self):
+        self.mode = "calendar"
+        self.query_one("#choices").display = False
+        self.query_one("#typed").display = False
+        self.query_one("#calendar").display = True
+        self.draw_calendar()
+        days = self.query_one("#days")
+        days.focus()
+        days.scroll_visible()
+
+    def draw_calendar(self):
+        self.query_one("#month", Static).update(self.month.strftime("%B %Y"))
+        self.query_one("#days", CalendarDays).show_month(self.month, self.today, self.selected, self.due)
+        self.query_one("#days").scroll_visible()
+
+    def calendar_pick(self, day):
+        if day is not None:
+            self.pick(day)
+
+    def pick(self, day):
+        now = self.clock()
+        today = datetime.fromtimestamp(now, holds.LOCAL_TZ).date()
+        if today != self.today:
+            self.now, self.today = now, today
+            self._options()
+            choices = self.query_one("#choices", OptionList)
+            choices.clear_options()
+            choices.add_options(self._choice_options())
+            self.selected = max(self.selected, today + timedelta(days=1))
+            self.month = self.selected.replace(day=1)
+            self.draw_calendar()
+            self.query_one("#notice", Static).update("The day changed. Choose a date after today.")
+            self.query_one("#notice").display = True
+            return
+        if day <= today:
+            self.query_one("#notice", Static).update("Choose a date after today.")
+            self.query_one("#notice").display = True
+            return
+        self.dismiss(holds.day_start(day))
+
+    def on_input_changed(self, event):
+        self._preview(event.value)
+
+    def _preview(self, value):
+        try:
+            day = holds.parse_date(value, self.now)
+            message = Text("→ " + day.strftime("%a %b %-d" + (" %Y" if day.year != self.today.year else "")))
+        except ValueError as exc:
+            message = Text(str(exc), style="bold")
+        self.query_one("#problem", Static).update(message)
 
     def on_input_submitted(self, event):
         event.stop()
@@ -852,10 +992,19 @@ class SnoozeScreen(ModalScreen):
         except ValueError as exc:
             self.query_one("#problem", Static).update(Text(str(exc), style="bold"))
             return
-        self.dismiss(holds.day_start(day))
+        self.pick(day)
 
     def action_cancel(self):
-        self.dismiss(None)
+        if self.mode in ("calendar", "typed"):
+            self.mode = "list"
+            self.query_one("#calendar").display = False
+            self.query_one("#typed").display = False
+            self.query_one("#choices").display = True
+            self.query_one("#problem", Static).update("")
+            self.query_one("#notice").display = False
+            self.query_one("#choices").focus()
+        else:
+            self.dismiss(None)
 
 
 class PruneScreen(ModalScreen):
@@ -3126,7 +3275,8 @@ class FleetwatchApp(ReviewGate, App):
                 self.holds.snooze(local_only, until)
             when = datetime.fromtimestamp(until, data.LOCAL_TZ).strftime("%a %b %-d")
             self._holds_changed("%ssnoozed until %s: %s" % ("local only: " if local_only else "", when, what))
-        self.push_screen(SnoozeScreen(what, time.time()), chosen)
+        due = node.due.astimezone(data.LOCAL_TZ).date() if node.due else None
+        self.push_screen(SnoozeScreen(what, time.time(), due), chosen)
 
     def action_done(self):
         node = self._todo_row("x")

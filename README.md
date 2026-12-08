@@ -97,6 +97,9 @@ fleetwatch runs five background jobs, as launchd agents on macOS (in `~/Library/
 uses sudo to stream the final bytes into a root-owned temporary file beside the policy, then
 atomically replace it. `--dry-run` prints the diff without changing the file. Enforcing a group
 also pins its current index names in the policy; `release GROUP` removes those pins.
+Indexes added to the group later, including indexes moved into it by editing the registry, need
+`fleetwatch presence enforce GROUP` again. `fleetwatch index add` warns about an unpinned index,
+and `fleetwatch doctor` lists unpinned indexes in enforced groups.
 `fleetwatch presence enforce --index NAME` pins one index by name.
 `fleetwatch presence grant GROUP --reader OTHER_GROUP` or `--extra-reader INDEX=SESSION`
 adds read grants for that group; `revoke` removes a grant, and `release` removes enforcement.
@@ -208,13 +211,16 @@ Keys: up/down or `j`/`k` move, PgUp/PgDn and the wheel scroll, Enter (or `g`) ju
 
 When Claude Code moves an interactive session into a background job, the live pair appears as one row. Its state, status and questions come from the background job; Enter and the finder jump to the original interactive terminal. `t` and Ctrl-T use that terminal too. A background job without a live interactive terminal keeps its own row. Enter, `t` and Ctrl-T then show `claude attach <job id>` on the status line.
 
+This terminal and background job linking is available on macOS only: it needs the process start time,
+which fleetwatch cannot obtain on other platforms.
+
 `?` opens the key list reflowed to the terminal: it wraps each description under its key and scrolls (arrows, `j`/`k`, PgUp/PgDn, Home/End), so every line is reachable at 80 by 24. Esc, `q` or `?` closes it.
 
 A footer line above the tab bar always shows the key hints for the tab you are on. On a narrow terminal it drops the least important hints (hide, refresh, groups, move, sort, fold all) rather than wrapping, and always keeps Enter, `?` and `q`. The `m` hint appears only when a session row is selected.
 
 ### Snooze and done
 
-On a to-do row, on Your to-dos or as a task under a session on Needs you, `S` snoozes the item and `x` marks it done. `S` offers tomorrow, next week (the coming Monday) and a typed date (`YYYY-MM-DD`, after today). A snoozed item hides until the start of that day, then returns by itself. A done item stays hidden while the session reports the same item ID, even if it changes the text or due date. Removing the item drops its hold.
+On a to-do row, on Your to-dos or as a task under a session on Needs you, `S` snoozes the item and `x` marks it done. The snooze picker offers `1`, `2`, `3` days, `w` (one week), and `m` (next Monday, a week ahead when today is Monday). Each preset shows its local date. Arrow keys and Enter work on the list. Press `c` or choose **pick on a calendar…** for a Monday-first month grid, initially on this month with tomorrow highlighted. Left/Right move a day, Up/Down a week, PgUp/PgDn a month (clamping the day in a short month), `t` returns to tomorrow, Enter or a click picks a day, and Esc returns to the list; another Esc cancels. Today and earlier are dimmed and cannot be picked. `*` marks the item's current due date. **a date…** accepts `YYYY-MM-DD`, `3d`, `2w`, `fri` or `friday` (the next one after today), `dec 15`, `15 dec`, `december 15`, `12/15` (US month/day), or `15` (this month if still ahead, otherwise next month, clamped in a short month). Dates without a year roll to next year once passed; all dates use the local time zone and must be after today. A snoozed item hides until the start of that day, then returns by itself. A done item stays hidden while the session reports the same item ID, even if it changes the text or due date. Removing the item drops its hold.
 
 The board records a snooze as `snoozed_until` and done as `done_at` on the item in its owning session's status file, when that file has an attributable session ID and item ID. It uses a guarded write to the same file. If the write is refused, it keeps a local hold in `state.json` and says `local only` on the status line. Local holds use the session name and item ID; items without an ID use the older session ID and content hash key. Existing holds under that older key still match. A status-file hold takes priority over a local hold. Held items leave the rows and every count: the tab counts, the header and the Needs you list. While anything is hidden, the footer on Needs you and Your to-dos adds a `u held` hint, which drops after the less important hints (`␣`, `S`, `x`) and before `⌃T`, `⌃K`, `t` and `?`, so `u` stays visible at 80 columns. Where the line has room it also shows `2 snoozed · 1 done (u shows them)`, shortened to `2z·1✓ u` when the long form does not fit. `u` on Your to-dos, or on a to-do row, shows them in a dimmed Snoozed and done section at the end of Your to-dos with the date a snooze ends; `S` or `x` on one of those rows puts it back. (`u` on any other row still unparks a session.)
 
@@ -583,6 +589,7 @@ fleetwatch status working-on "adding retry to the invoice job"
 fleetwatch status todo add "Send form" --due 2026-12-10
 fleetwatch status todo edit abcd1234 --due 2026-12-17
 fleetwatch status todo edit abcd1234 --text "Send the signed form" --kind meeting
+fleetwatch status todo edit abcd1234 --snooze 2w
 fleetwatch status todo edit abcd1234 --unsnooze
 fleetwatch status todo edit abcd1234 --undone
 fleetwatch status todo done abcd1234
@@ -599,9 +606,15 @@ fleetwatch status clear --upcoming
 fleetwatch status clear --questions
 ```
 
+If a new `working_on` says it is waiting on you but has no `upcoming` item or question,
+`status working-on` and `write-status` save it and print one warning with a `status todo add`
+check-in command. The match ignores letter case. Add phrases with `[status] waiting_phrases`
+in `settings.toml`; the defaults are `waiting on you`, `waiting for you`, `needs your`,
+`your call`, `your ok` and `your approval`. Set `waiting_phrases = []` to disable the warning.
+
 `done`, `remove` and `answer` accept an item ID prefix of at least four characters or a unique part of its text. An empty or ambiguous match is refused, with candidates listed. `todo remove` and `clear` are intentional removals. `fleetwatch status clear --upcoming` explicitly clears every `upcoming` item without `--drop`. Use `show` first to review the current file.
 
-`done`, `remove`, `answer` and both `edit` commands take an ID or a unique part of the text. `todo edit` changes only the fields given (`--due`, `--text`, `--kind`, `--unsnooze`, `--undone`), keeps the item's ID and any remaining hold, and prints what changed, for example `changed abcd1234: due 2026-12-04 -> 2026-12-11`. `--unsnooze` removes `snoozed_until`; `--undone` removes `done_at`. It cannot clear a due date, and it accepts a later one without `--change`. A stored to-do with no due date needs `--due` with a text, kind or date edit. `question add` and `question edit --text` refuse empty text. `question edit --text` rewords a question and keeps its ID and `since`. An edit that changes nothing says so, exits 0 and writes nothing; an unknown ID exits nonzero and changes nothing.
+`done`, `remove`, `answer` and both `edit` commands take an ID or a unique part of the text. `todo edit` changes only the fields given (`--due`, `--text`, `--kind`, `--snooze`, `--unsnooze`, `--undone`), keeps the item's ID and any remaining hold, and prints what changed, for example `changed abcd1234: due 2026-12-04 -> 2026-12-11`. `--snooze` accepts the same typed forms as the board picker, sets `snoozed_until`, and clears `done_at` because a snoozed item is open; `--unsnooze` removes the snooze, and `--undone` removes `done_at`. It cannot clear a due date, and it accepts a later one without `--change`. A stored to-do with no due date needs `--due` with a text, kind or date edit. `question add` and `question edit --text` refuse empty text. `question edit --text` rewords a question and keeps its ID and `since`. An edit that changes nothing says so, exits 0 and writes nothing; an unknown ID exits nonzero and changes nothing.
 
 `todo move` and `question move` hand an item to another session in one step. `MATCH` works as it does for `done` (an ID, an ID prefix of at least four characters, or unique text), or `--all` moves every to-do or question. `--to` takes a session name or session ID. The item lands in the receiver's status file with the same ID, text, due date, kind and every other field, plus a `moved_from` stamp (`session`, `sessionId`, `at`) naming the session that held it; a later move overwrites the stamp. The command prints one line per item, for example `moved todo abcd1234 to Billing API: send the signed form`. A receiver that has a session record but has never reported status gets a status file made from its record. The other session's file is written back to the exact file it was read from, and only while that file still holds the same session ID, so a name two sessions share never overwrites a third session's file.
 

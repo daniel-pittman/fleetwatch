@@ -22,7 +22,7 @@ import yaml
 
 os.environ.setdefault("FLEETWATCH_NO_MIGRATE", "1")
 
-from fleetwatch import index_cli, index_migrate, indexes, schedule, search_cmd, settings
+from fleetwatch import index_cli, index_migrate, indexes, policy, schedule, search_cmd, settings
 from fleetwatch.memory import refresh, render
 from fleetwatch.search import engine
 
@@ -925,6 +925,28 @@ class Add(unittest.TestCase):
     def add(self, *argv):
         reg = indexes.load_registry()
         return capture(index_cli.cmd_add, reg, list(argv))
+
+    def test_enforced_group_add_warns_until_the_index_is_pinned(self):
+        rules = policy.Policy(trusted=True, enforced=frozenset({"oss"}), enforced_indexes={"oss": []})
+        with mock.patch.object(policy, "load", return_value=rules):
+            code, _, err = self.add("--session", "Fleet Dev", "--group", "oss")
+        self.assertEqual(code, 0, err)
+        self.assertIn("index fleet-dev-session is not yet protected", err)
+        self.assertIn("fleetwatch presence enforce oss", err)
+
+    def test_non_enforced_and_already_pinned_add_are_quiet(self):
+        for rules in (policy.Policy(trusted=True, enforced=frozenset({"research"})),
+                      policy.Policy(trusted=True, enforced=frozenset({"oss"}),
+                                    enforced_indexes={"oss": ["fleet-dev-session"]})):
+            with self.subTest(rules=rules):
+                with mock.patch.object(policy, "load", return_value=rules):
+                    code, _, err = self.add("--session", "Fleet Dev", "--group", "oss")
+                self.assertEqual(code, 0, err)
+                self.assertNotIn("not yet protected", err)
+                (self.cfg / "indexes" / "registry.d" / "fleet-dev-session.yaml").unlink()
+                for path in (self.cfg / "indexes" / "fleet-dev-session").iterdir():
+                    path.unlink()
+                (self.cfg / "indexes" / "fleet-dev-session").rmdir()
 
     def test_by_session_name_collects_every_folder_holding_its_transcripts(self):
         docs = self.cfg.parent / "docs"

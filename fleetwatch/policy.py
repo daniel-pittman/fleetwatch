@@ -160,6 +160,18 @@ def is_enforced(index_name: str, registry_group: str | None) -> bool:
                 any(index_name in names for names in rules.enforced_indexes.values()))
 
 
+def unpinned_group_index(index_name: str, registry_group: str | None, rules: Policy | None = None) -> bool:
+    """Whether a trusted enforced group has an index absent from every pinned-name list."""
+    rules = load() if rules is None else rules
+    return bool(rules.trusted and registry_group in rules.enforced and
+                not any(index_name in names for names in rules.enforced_indexes.values()))
+
+
+def unpinned_group_warning(index_name: str, group: str) -> str:
+    return ("index %s is not yet protected; run fleetwatch presence enforce %s to pin it"
+            % (index_name, group))
+
+
 def load_trusted() -> Policy | None:
     """Return the usable policy, or None when its ownership or contents are untrusted."""
     result = load()
@@ -353,4 +365,8 @@ def main(argv=None, out=None, err=None, install=None):
             entries.append(item)
         if args.action == "revoke" and item in entries:
             entries.remove(item)
-    return _write_proposal(doc, current, out=out, err=err, install=install, dry_run=args.dry_run)
+    result = _write_proposal(doc, current, out=out, err=err, install=install, dry_run=args.dry_run)
+    if not result and not args.dry_run and args.action == "enforce" and not args.index:
+        print("Indexes added to this group later need fleetwatch presence enforce %s again."
+              % args.group, file=err)
+    return result

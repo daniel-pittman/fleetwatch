@@ -16,7 +16,8 @@ fleetwatch has three layers. Each one reads less than the one above it needs to 
    and the transcripts) and the status file each session writes. It decides which sessions are
    alive, which are stuck on a prompt, and what each one needs from you. A live background job
    linked to an interactive session appears as one row: the job supplies its activity and status,
-   while the interactive process supplies the jump terminal. The board never changes Claude Code's
+   while the interactive process supplies the jump terminal. This link works on macOS only because
+   the process start time needed to verify it is unavailable on other platforms. The board never changes Claude Code's
    records. What it writes is the status folder (through `write-status`, `status`, board holds and `prune`) and
    its own two files in the config folder: `state.json`, where it remembers folds, sorts and local fallback holds,
    and `groups.toml`, when you move a session to another group.
@@ -41,7 +42,8 @@ fleetwatch has three layers. Each one reads less than the one above it needs to 
   `local only`. Local keys use the session name and item ID, with the older session ID and content
   hash key for items without an ID. Existing older keys still match. The status file takes priority.
   The view removes held items from every row and count and keeps them for the `u` view. A snooze
-  ends on its date; a done hold ends when the item is removed or explicitly undone.
+  ends on its date; a done hold ends when the item is removed or explicitly undone. The board's
+  presets, Monday-first calendar and `status todo edit --snooze` use the same local date rules.
 - **Needs you filter** (`f`) keeps its choice in board memory for this run. It selects matching
   session rows and their matching tasks, questions or prompts before building project groups,
   so group counts and the tab count follow the visible rows. Urgent includes overdue to-dos,

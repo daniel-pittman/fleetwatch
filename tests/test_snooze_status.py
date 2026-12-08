@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
@@ -18,6 +19,46 @@ from waiting import first_scan, settle  # noqa: E402
 
 
 class HoldFields(unittest.TestCase):
+    def test_cli_snooze_writes_status_file(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        sessions, folder = root / "sessions", root / "status"
+        sessions.mkdir()
+        folder.mkdir()
+        pid = os.getpid()
+        (sessions / f"{pid}.json").write_text(json.dumps({"name": "Sample Project", "sessionId": "sample-sid",
+                                                          "pid": pid}))
+        path = folder / "sample-project.json"
+        path.write_text(json.dumps({"session": "Sample Project", "sessionId": "sample-sid",
+                                    "upcoming": [{"id": "aaaa1111", "what": "Review draft", "due": "2026-12-10",
+                                                  "kind": "todo"}]}))
+        out, err = io.StringIO(), io.StringIO()
+        result = status.run(["todo", "edit", "aaaa1111", "--snooze", "fri"], out, err,
+                            paths={"sessions": str(sessions), "status": str(folder)}, ppids={}, start_pid=pid,
+                            now=datetime(2026, 12, 7, 12, tzinfo=data.LOCAL_TZ))
+        self.assertEqual(result, 0, err.getvalue())
+        self.assertEqual(json.loads(path.read_text())["upcoming"][0]["snoozed_until"], "2026-12-11")
+
+    def test_cli_snooze_uses_picker_parser(self):
+        fixed = datetime(2026, 12, 7, 12, tzinfo=data.LOCAL_TZ)
+        for typed, expected in (("3d", "2026-12-10"), ("fri", "2026-12-11"),
+                                ("dec 15", "2026-12-15"), ("12/15", "2026-12-15")):
+            with self.subTest(typed=typed):
+                args = status.parser().parse_args(["todo", "edit", "aaaa1111", "--snooze", typed])
+                items = [{"id": "aaaa1111", "what": "Review draft", "due": "2026-12-10", "kind": "todo"}]
+                message = status._edit_todo(items, args, fixed)
+                self.assertEqual(items[0]["snoozed_until"], expected)
+                self.assertIn("snoozed until " + expected, message)
+
+    def test_snoozing_done_item_clears_done_at(self):
+        fixed = datetime(2026, 12, 7, 12, tzinfo=data.LOCAL_TZ)
+        args = status.parser().parse_args(["todo", "edit", "aaaa1111", "--snooze", "2d"])
+        items = [{"id": "aaaa1111", "what": "Review draft", "due": "2026-12-10", "kind": "todo",
+                  "done_at": fixed.isoformat()}]
+        message = status._edit_todo(items, args, fixed)
+        self.assertNotIn("done_at", items[0])
+        self.assertEqual(items[0]["snoozed_until"], "2026-12-09")
+        self.assertIn("undone", message)
+
     def test_write_status_rewrite_and_takeover_keep_decisions(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         sessions, folder = root / "sessions", root / "status"
