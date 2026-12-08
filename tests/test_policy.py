@@ -2,12 +2,14 @@
 import io
 import hashlib
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fleetwatch import __main__ as cli, data, dependencies, install_cli, policy, presence
 
 
