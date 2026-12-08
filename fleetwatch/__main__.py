@@ -73,7 +73,11 @@ def _dry_run(argv):
     """A dry run must not trigger startup migration."""
     if "--dry-run" not in argv:
         return False
-    return argv[:1] in (["handover"], ["presence"]) or argv[:2] == ["resume", "hide"]
+    if argv[:1] == ["resume"]:
+        from . import resume
+        args = resume.build_parser().parse_args(argv[1:])
+        return args.dry_run and args.older_than is not None and args.name[:1] == ["hide"]
+    return argv[:1] in (["handover"], ["presence"])
 
 
 def main(argv=None):

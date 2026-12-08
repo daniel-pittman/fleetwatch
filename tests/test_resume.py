@@ -282,6 +282,29 @@ class HideSelectionTests(Tree):
         from fleetwatch import __main__ as cli
         self.assertTrue(cli._dry_run(["resume", "hide", "--older-than", "30d", "--dry-run"]))
 
+    def test_bulk_preview_does_not_create_config_or_move_legacy_config(self):
+        from fleetwatch import __main__ as cli
+        self.transcript("Old Atlas", mtime=time.time() - 40 * 86400)
+        for i, args in enumerate((("hide", "--older-than", "30d", "--dry-run"),
+                                  ("--dry-run", "hide", "--older-than", "30d"))):
+            home = self.mkdir("preview-home-%d" % i)
+            legacy = os.path.join(home, ".config", "fleet")
+            os.makedirs(legacy)
+            with open(os.path.join(legacy, "settings.toml"), "w") as fh:
+                fh.write("# existing settings\n")
+            new = os.path.join(home, ".config", "fleetwatch")
+            env = dict(os.environ, HOME=home, FLEETWATCH_NO_MIGRATE="")
+            env.pop("FLEETWATCH_CONFIG_DIR", None)
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(data, "default_paths", return_value=self.paths), \
+                    mock.patch.object(data, "build_records", return_value=[]), \
+                    mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
+                code = cli.main(["resume", *args])
+            self.assertEqual(code, 0, err.getvalue())
+            self.assertTrue(os.path.isdir(legacy))
+            self.assertFalse(os.path.lexists(new), args)
+
     def call(self, *args, held=None):
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.object(resume, "load", return_value=resume.load(self.paths)), \

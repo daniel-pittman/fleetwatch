@@ -166,7 +166,7 @@ def _cache_entry_ok(v):
             and all(isinstance(v.get(k), (str, type(None))) for k in ("cwd", "title")))
 
 
-def scan(paths, cache_path=None):
+def scan(paths, cache_path=None, write_cache=True):
     """{sessionId: {path, archived, mtime, cwd, title}} for every main session, helpers left out.
 
     The archive mirrors the projects folder, so a transcript counts from it only when the projects
@@ -191,7 +191,7 @@ def scan(paths, cache_path=None):
             sessions[sid] = dict(info, path=path, archived=archived)
     for s in sessions.values():
         s["folder_ok"] = bool(s.get("cwd")) and os.path.isdir(s["cwd"])
-    if new != old:
+    if write_cache and new != old:
         try:
             config.atomic_write(cache_path, json.dumps({"version": CACHE_VERSION, "files": new}))
         except OSError:
@@ -264,9 +264,9 @@ class Loaded:
         return build_entries(self.sessions, self.parked, self.personas, include_unnamed, include_all)
 
 
-def load(paths, cache_path=None, parked_path=None):
+def load(paths, cache_path=None, parked_path=None, write_cache=True):
     """A fresh Loaded. A corrupt parked file raises park.ParkedError."""
-    return Loaded(scan(paths, cache_path), read_personas(paths), park.load(parked_path))
+    return Loaded(scan(paths, cache_path, write_cache), read_personas(paths), park.load(parked_path))
 
 
 def build_entries(sessions, parked, personas, include_unnamed=False, include_all=False):
@@ -1034,10 +1034,10 @@ def main(argv):
     except Exception:  # pragma: no cover
         pass
     try:
-        loaded = load(paths)
+        loaded = load(paths, write_cache=not args.dry_run)
     except park.ParkedError as exc:
         print("warning: %s" % exc, file=sys.stderr)
-        loaded = Loaded(scan(paths), read_personas(paths), {})
+        loaded = Loaded(scan(paths, write_cache=not args.dry_run), read_personas(paths), {})
     warnings = []
     now = time.time()
     held = held_map(data.build_records(paths, now, warnings))
