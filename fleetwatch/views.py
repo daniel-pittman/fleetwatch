@@ -115,6 +115,7 @@ class Node:
     head_shut: Text = None                         # shown instead of head while the row is closed
     head_forms: tuple = ()                         # candidate head Texts, widest first, picked to fit width
     todo: tuple = None                             # an item row: (hold keys, what), for snooze and done
+    due: object = None                             # local due date shown by the snooze calendar
     held: str = None                               # a hidden item shown on request: "snoozed" or "done"
     setting: tuple = None                          # a Settings row: (section, key) of its option
 
@@ -255,7 +256,8 @@ def needs_nodes(view, now, sort="oldest"):
             kid = _row_text([(label + ": ", RED if red else DIM if t["kind"] == "undated" else ""),
                              (t["what"], RED if red else DIM if t["kind"] == "undated" else "")])
             kids.append(Node(node_key("needs", own, "t", t["id"]), kid, session=x["name"], sid=sid,
-                             ended=gone, tell=tuple(t["owners"]), hang=2, todo=(tuple(t["keys"]), t["what"])))
+                             ended=gone, tell=tuple(t["owners"]), hang=2, todo=(tuple(t["keys"]), t["what"]),
+                             due=t["due"]))
         width = len(str(n_q))
         for i, (text, since, tag) in enumerate(x["qs"], 1):
             lead = "%*d. " % (width, i)
@@ -333,7 +335,7 @@ def _item_node(prefix, row, now, datew):
     parts += [(row["what"], red), ("  " + names, DIM)]
     return Node("%s:%s:%s" % (prefix, row["bucket"], "|".join(map(str, _dedup(row)))), _row_text(parts),
                 session=row["sessions"][0], sessions=list(row["sessions"]), tell=_reporters(row), hang=len(lead),
-                todo=(tuple(row.get("keys", ())), row["what"]))
+                todo=(tuple(row.get("keys", ())), row["what"]), due=row["due"])
 
 
 def _reporters(row):
