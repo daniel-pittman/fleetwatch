@@ -413,14 +413,16 @@ class HideSelectionTests(Tree):
         self.assertEqual(config.load_state()[0]["resume_hidden"], [])
         self.assertNotEqual(twin, wanted)
 
-    def test_id_query_reaches_worktree_and_helper_entries(self):
+    def test_id_query_reaches_worktree_entries_but_never_helpers(self):
+        # Helper runs (-p, SDK, sidechains) are left out of scan() for every caller, restore included.
         worktree = "abcdef12-0000-4000-8000-000000000001"
         helper = "fedcba98-0000-4000-8000-000000000002"
         self.transcript("Lane", session=worktree, cwd="/repo/.claude/worktrees/lane")
         self.transcript("Helper", session=helper, entry="sdk-cli", slug="-b")
         self.assertEqual(self.call("hide", "abcdef12-")[0], 0)
-        self.assertEqual(self.call("hide", "FEDCBA98-")[0], 0)
-        self.assertEqual(set(config.load_state()[0]["resume_hidden"]), {worktree, helper})
+        self.assertNotEqual(self.call("hide", "FEDCBA98-")[0], 0)
+        self.assertEqual(config.load_state()[0]["resume_hidden"], [worktree])
+        self.assertNotIn(helper, resume.scan(self.paths))
 
     def test_park_and_unpark_use_the_id_before_a_similar_title(self):
         wanted = "abcdef12-0000-4000-8000-000000000001"
