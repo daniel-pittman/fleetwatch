@@ -33,10 +33,10 @@ are not executable creation. `tests/standin.py` writes data files only;
 
 ## Measurement
 
-Run the tool with a temporary HOME and the project interpreter:
+Run the tool with a temporary HOME, from the project's virtual environment (see CONTRIBUTING.md):
 
 ```bash
-HOME="$(mktemp -d)" ~/.venvs/fleetwatch/bin/python -P scripts/dev/count_stand_ins.py
+HOME="$(mktemp -d)" python -P scripts/dev/count_stand_ins.py
 ```
 
 It uses the same `unittest` discovery pattern as `python -m unittest discover
