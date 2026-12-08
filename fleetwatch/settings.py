@@ -359,11 +359,11 @@ def untracked_wait(doc, raw=None):
     """True when working_on asks the person to act without an upcoming item or question."""
     working = doc.get("working_on")
     open_items = any(isinstance(item, dict) and not item.get("done") and not item.get("done_at")
-                     for item in doc.get("upcoming", ()))
+                     for item in (doc.get("upcoming") or ()))
     questions = any((question.strip() if isinstance(question, str) else
                      question.get("q", "").strip() if isinstance(question, dict)
                      and isinstance(question.get("q"), str) else "")
-                    for question in doc.get("questions", ()))
+                    for question in (doc.get("questions") or ()))
     return (isinstance(working, str) and not open_items and not questions
             and any(re.search(r"(?<!\w)" + re.escape(phrase) + r"(?!\w)", working, re.IGNORECASE)
                     for phrase in waiting_phrases(raw)))

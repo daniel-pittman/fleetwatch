@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from test_v7 import Tree
-from fleetwatch import data, prune, resume, status, write_status
+from fleetwatch import data, prune, resume, settings, status, write_status
 
 
 class StatusIntent(Tree):
@@ -88,6 +88,8 @@ class StatusIntent(Tree):
                 self.assertIn("warning:", self.command("working-on", "waiting on you")[2])
                 self.assertIn("warning:", self.write_status({"working_on": "waiting on you",
                                                               "upcoming": [item]})[2])
+        self.assertTrue(settings.untracked_wait({"working_on": "waiting on you",
+                                                 "upcoming": None, "questions": None}, raw={}))
 
     def test_wait_phrases_use_word_boundaries(self):
         config = Path(self.tmp.name) / "config"
