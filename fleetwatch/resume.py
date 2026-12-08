@@ -167,7 +167,7 @@ def _cache_entry_ok(v):
 
 
 def scan(paths, cache_path=None, write_cache=True):
-    """{sessionId: {path, archived, mtime, cwd, title}} for every main session, helpers left out.
+    """{sessionId: {path, archived, mtime, cwd, title}} for every transcript, including helper IDs.
 
     The archive mirrors the projects folder, so a transcript counts from it only when the projects
     folder no longer has that session. The cache is keyed by file; an unchanged file costs one stat.

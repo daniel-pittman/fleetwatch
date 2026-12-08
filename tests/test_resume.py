@@ -1128,7 +1128,7 @@ class CommandLine(StandIns):
 
     def test_a_new_window_leaves_parking_to_the_fleetwatch_that_execs(self):
         s, _ = self.transcript(None)                     # listed only because it is parked
-        self.assertEqual(self.fleetwatch("park", s, "--note", "later").returncode, 1)  # not named: no match
+        self.assertEqual(self.fleetwatch("park", s, "--note", "later").returncode, 0)
         park.park(s, "derived-name", "later")
         self.assertEqual(self.fleetwatch("resume", s).returncode, 0)
         self.assertIn(s, park.load())

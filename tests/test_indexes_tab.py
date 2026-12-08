@@ -439,7 +439,10 @@ class OwnerBoardTests(BoardCase):
             await pilot.press("enter")
             await pilot.pause()
             return app.status_text, app.resuming
-        status = self.board((140, 60), script)
+        with mock.patch.object(data, "read_agents", return_value=[]), \
+                mock.patch.object(data, "read_ps", return_value={}), \
+                mock.patch.object(fapp.iterm, "jump_context", return_value={"ttys": {}, "iterm": set(), "err": None}):
+            status = self.board((140, 60), script)
         self.assertEqual(calls, [owner], status)
         self.assertIn(owner, config.load_state()[0]["resume_hidden"])
 
@@ -448,7 +451,11 @@ class OwnerBoardTests(BoardCase):
             os.environ.pop("FLEETWATCH_DEMO", None)
             app.go_to_owner(("resume", "ffffffff-ffff-ffff-ffff-ffffffffffff", "Missing Owner"))
             return app.status_text
-        self.assertIn("no session entry to resume", self.board((140, 60), script))
+        with mock.patch.object(data, "read_agents", return_value=[]), \
+                mock.patch.object(data, "read_ps", return_value={}), \
+                mock.patch.object(fapp.iterm, "jump_context", return_value={"ttys": {}, "iterm": set(), "err": None}):
+            status = self.board((140, 60), script)
+        self.assertIn("no session entry to resume", status)
 
     def test_enter_with_no_owner_names_the_command(self):
         calls, status = self.run_enter("idx:advising-notes")

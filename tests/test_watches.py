@@ -950,7 +950,10 @@ class BoardTests(BoardCase):
             app.lists[0].move_to("watch:%s:example-shop/storefront" % owner)
             await pilot.press("enter")
             await pilot.pause()
-        self.board((140, 60), script)
+        with mock.patch.object(data, "read_agents", return_value=[]), \
+                mock.patch.object(data, "read_ps", return_value={}), \
+                mock.patch.object(fapp.iterm, "jump_context", return_value={"ttys": {}, "iterm": set(), "err": None}):
+            self.board((140, 60), script)
         self.assertEqual(calls, [owner])
         self.assertIn(owner, config.load_state()[0]["resume_hidden"])
 
