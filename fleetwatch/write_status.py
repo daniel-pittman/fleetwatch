@@ -121,7 +121,7 @@ def validate_scope(value):
     return scope
 
 
-UPCOMING_KEYS = ("what", "due", "kind", "id", "done", "moved_from", "snoozed_until", "done_at")
+UPCOMING_KEYS = ("what", "due", "kind", "id", "since", "done", "moved_from", "snoozed_until", "done_at")
 DUE_REQUIRED = "every to-do needs a due date (YYYY-MM-DD or an ISO date-time with an offset)"
 # Keys sessions reach for when they mean `due`; naming the fix teaches the session at once
 DUE_SYNONYMS = ("when", "date", "by", "deadline", "due_date", "on")
@@ -233,6 +233,8 @@ def validate(payload):
                     clean_item["due"] = x["due"]
                 if "id" in x:
                     clean_item["id"] = x["id"]
+                if x.get("since") is not None:
+                    clean_item["since"] = _when(x["since"], "since")
                 if x.get("done"):
                     clean_item["done"] = True
                 if "moved_from" in x:

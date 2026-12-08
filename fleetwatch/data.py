@@ -950,7 +950,8 @@ def parse_upcoming_item(raw):
         due, has_time = parse_due(raw["due"])
     # Old status files can contain `yours` with any value. It has no effect on reading.
     return {"what": what, "due": due, "has_time": has_time, "kind": upcoming_kind(raw),
-            "id": raw.get("id"), "snoozed_until": raw.get("snoozed_until"), "done_at": raw.get("done_at")}
+            "id": raw.get("id"), "since": raw.get("since"),
+            "snoozed_until": raw.get("snoozed_until"), "done_at": raw.get("done_at")}
 
 
 def session_upcoming(sf, label, warnings):

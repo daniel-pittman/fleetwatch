@@ -25,7 +25,7 @@ from textual.widgets.option_list import Option
 
 from . import __version__
 from . import (config, data, find, hangup, holds, index_health, iterm, park, persona, prune, radar, resume,
-               send, settings, settings_edit, views, watches, write_status)
+               send, settings, settings_edit, status, views, watches, write_status)
 
 STATUS_SECONDS = 10.0
 RESCAN_SECONDS = 60.0
@@ -76,6 +76,8 @@ HELP_KEYS = [
           "date; it comes back by itself; writes to its status file when the item has an owner"),
     ("x", "mark the highlighted to-do done; it stays hidden until cleared; writes to its status file "
           "when the item has an owner"),
+    ("v", "convert the highlighted question to a dated to-do with the date picker, or raise a to-do "
+          "as a question; writes to its owning status file"),
     ("u", "on To-dos or a to-do row: show or hide the snoozed and done items (S or x on one puts it back); "
           "elsewhere, unpark the highlighted session"),
     ("P", "prune unnamed finished sessions' status files (y moves them, n adds the named ones, Esc cancels)"),
@@ -180,15 +182,15 @@ HINTS = [("⏎", "jump"), ("⌃K", "find"), ("⌃T", "review"), ("t", "tell"), (
          ("r", "refresh"), ("?", "help"), ("q", "quit"), ("⌃⇧F", "hide")]
 CORE_HINTS = ("⏎", "␣", "?", "q")
 DROP_ORDER = ("⌃⇧F", "r", "G", "z", "s", "m", "⌃T", "⌃K", "f", "t")
-# Needs you and Your to-dos carry to-do rows, which S snoozes and x marks done.
-TODO_HINTS = HINTS[:4] + [("S", "snooze"), ("x", "done")] + HINTS[4:]
-TODO_DROP = ("⌃⇧F", "r", "G", "m", "z", "s", "␣", "S", "x", "⌃T", "⌃K", "t")
+# Needs you and Your to-dos carry items that can be converted with v.
+TODO_HINTS = HINTS[:4] + [("S", "snooze"), ("x", "done"), ("v", "convert")] + HINTS[4:]
+TODO_DROP = ("⌃⇧F", "r", "G", "m", "z", "s", "␣", "v", "S", "x", "⌃T", "⌃K", "t")
 NEEDS_HINTS = [(key, "filter Needs" if key == "f" else label) for key, label in TODO_HINTS]
 NEEDS_DROP = TODO_DROP + ("f",)
 # While something is held, `u` (show held items) joins the hints so the key stays visible when the held
 # note does not fit. It drops after the secondary hints (Space, S, x) and before ⌃T, ⌃K, t and `?`.
-TODO_HINTS_HELD = TODO_HINTS[:6] + [("u", "held")] + TODO_HINTS[6:]
-TODO_DROP_HELD = ("⌃⇧F", "r", "G", "m", "z", "s", "␣", "S", "x", "u", "⌃T", "⌃K", "t")
+TODO_HINTS_HELD = TODO_HINTS[:7] + [("u", "held")] + TODO_HINTS[7:]
+TODO_DROP_HELD = ("⌃⇧F", "r", "G", "m", "z", "s", "␣", "v", "S", "x", "u", "⌃T", "⌃K", "t")
 NEEDS_HINTS_HELD = TODO_HINTS_HELD
 NEEDS_DROP_HELD = TODO_DROP_HELD + ("f",)
 RESUME_HINTS = [("⏎", "resume here"), ("o", "new window"), ("/", "find"), ("⌃K", "find"), ("f", "filter"),
@@ -1860,6 +1862,7 @@ class FleetwatchApp(ReviewGate, App):
         Binding("U", "toggle_resume_hidden", show=False),
         Binding("S", "snooze", show=False),
         Binding("x", "done", show=False),
+        Binding("v", "convert", show=False),
         Binding("i", "details", show=False),
         Binding("o", "new_window", show=False),
         Binding("r", "refresh_now", show=False),
@@ -1999,7 +2002,7 @@ class FleetwatchApp(ReviewGate, App):
             if held:
                 # The count may displace secondary hints, but keep the action keys and `u` that fit without it.
                 visible = {hint.split()[0] for hint in text.plain.split("  ")}
-                protected = visible & {"S", "x", "u", "⌃T", "⌃K", "t"}
+                protected = visible & {"S", "x", "v", "u", "⌃T", "⌃K", "t"}
                 limit = next((i for i, key in enumerate(drop) if key in protected), len(drop))
                 for candidate in (held, self.held_note(short=True)):
                     room = width - cell_len(candidate)
@@ -3318,24 +3321,37 @@ class FleetwatchApp(ReviewGate, App):
 
     # ---- snooze and done
 
+    def _owned_status_item(self, owner, source):
+        """Find one item by its recorded owner while the status lock is held."""
+        sid, name, identity = owner
+        matches = []
+        for path in glob.glob(os.path.join(self.paths["status"], "*.json")):
+            try:
+                doc = data.load_json(path)
+            except (OSError, ValueError):
+                continue
+            if not isinstance(doc, dict) or doc.get("sessionId") != sid or doc.get("session") != name:
+                continue
+            entries = doc.get("questions" if source == "question" else "upcoming")
+            if not isinstance(entries, list):
+                continue
+            if source == "question":
+                indices = [i for i, (_text, _since, key) in enumerate(data.questions_of(entries))
+                           if key == identity]
+            else:
+                indices = [i for i, item in enumerate(entries)
+                           if isinstance(item, dict) and item.get("id") == identity]
+            matches.extend((path, doc, i) for i in indices)
+        return matches[0] if len(matches) == 1 else None
+
     def _write_hold_file(self, owner, field, value):
-        sid, name, item_id = owner
+        sid = owner[0]
         with write_status.locked(self.paths["status"]):
-            matches = []
-            for path in glob.glob(os.path.join(self.paths["status"], "*.json")):
-                try:
-                    doc = data.load_json(path)
-                except (OSError, ValueError):
-                    continue
-                if not isinstance(doc, dict) or doc.get("sessionId") != sid or doc.get("session") != name:
-                    continue
-                items = doc.get("upcoming")
-                if isinstance(items, list):
-                    matches += [(path, doc, item) for item in items
-                                if isinstance(item, dict) and item.get("id") == item_id]
-            if len(matches) != 1:
+            found = self._owned_status_item(owner, "todo")
+            if found is None:
                 return False
-            path, doc, item = matches[0]
+            path, doc, index = found
+            item = doc["upcoming"][index]
             item.pop("snoozed_until", None)
             item.pop("done_at", None)
             if field:
@@ -3408,6 +3424,83 @@ class FleetwatchApp(ReviewGate, App):
             self.say("%s works on a to-do: highlight one on Your to-dos or a task on Needs you" % verb)
             return None
         return node
+
+    def _question_owner(self, node):
+        if not node.question or not node.tell or not node.tell[0][0]:
+            return None
+        sid = node.tell[0][0]
+        pending = [rec for group in self.snapshot.sections.values() for rec in group] + list(self.snapshot.stale)
+        seen = set()
+        while pending:
+            rec = pending.pop()
+            if id(rec) in seen:
+                continue
+            seen.add(id(rec))
+            pending.extend(rec.get("children", ()))
+            if rec.get("terminal_record"):
+                pending.append(rec["terminal_record"])
+            sf = rec.get("status") or {}
+            if data.ident(rec) == node.question[0] and sf.get("sessionId") == sid and sf.get("session"):
+                matching = [text for text, _since, key in data.questions_of(sf.get("questions"))
+                            if key == node.question[1]]
+                if len(matching) == 1:
+                    return (sid, sf["session"], node.question[1]), matching[0]
+        return None
+
+    def _write_conversion_file(self, owner, source, due=None):
+        sid = owner[0]
+        with write_status.locked(self.paths["status"]):
+            found = self._owned_status_item(owner, source)
+            if found is None:
+                raise write_status.StatusError("item no longer has one owning status file", 2)
+            path, doc, index = found
+            write_status.ensure_ids(doc)
+            field = "questions" if source == "question" else "upcoming"
+            item_id = doc[field][index]["id"]
+            message = status.convert_item(doc, source, item_id, due)
+            doc["updated"] = datetime.now().astimezone().isoformat(timespec="seconds")
+            write_status.write_document_at(path, doc, sid)
+            return message
+
+    def action_convert(self):
+        node = self.current.current()
+        if self.active not in (0, views.TODO_TAB) or node is None or (not node.question and not node.todo):
+            self.say("v works on a question or to-do on Needs you or Your to-dos")
+            return
+        if node.question:
+            question = self._question_owner(node)
+            if question is None:
+                self.say("could not identify the question's owning status file")
+                return
+            owner, what = question
+
+            def chosen(until):
+                if until is None:
+                    return
+                due = datetime.fromtimestamp(until, data.LOCAL_TZ).date().isoformat()
+                try:
+                    message = self._write_conversion_file(owner, "question", due)
+                except (write_status.StatusError, OSError, ValueError) as exc:
+                    self.say("could not convert: %s" % data.clean(str(exc))[:80])
+                    return
+                self.refresh_now()
+                self.say(message)
+
+            self.push_screen(SnoozeScreen(what, time.time()), chosen)
+            return
+        owners = [self.holds.owners.get(key) for key in node.todo[0]]
+        owners = list(dict.fromkeys(owner for owner in owners if owner))
+        if len(owners) != len(node.todo[0]) or not owners:
+            self.say("could not identify every to-do's owning status file")
+            return
+        try:
+            messages = [self._write_conversion_file(owner, "todo") for owner in owners]
+        except (write_status.StatusError, OSError, ValueError) as exc:
+            self.refresh_now()
+            self.say("could not convert: %s" % data.clean(str(exc))[:80])
+            return
+        self.refresh_now()
+        self.say("; ".join(messages))
 
     def action_snooze(self):
         node = self._todo_row("S")
