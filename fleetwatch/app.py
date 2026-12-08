@@ -1,5 +1,6 @@
 """fleetwatch live view: a Textual app with tabs along the bottom and folding sections."""
 import asyncio
+import glob
 import os
 import sys
 import textwrap
@@ -23,7 +24,7 @@ from textual.widgets.option_list import Option
 
 from . import __version__
 from . import (config, data, find, hangup, holds, index_health, iterm, park, persona, prune, radar, resume,
-               send, settings, settings_edit, views, watches)
+               send, settings, settings_edit, views, watches, write_status)
 
 STATUS_SECONDS = 10.0
 RESCAN_SECONDS = 60.0
@@ -70,8 +71,9 @@ HELP_KEYS = [
           "no groups"),
     ("m", "move the highlighted session to another group"),
     ("S", "snooze the highlighted to-do (Your to-dos, or a task on Needs you): tomorrow, next week or a "
-          "date; it comes back by itself"),
-    ("x", "mark the highlighted to-do done; it stays hidden until the session reports it changed or gone"),
+          "date; it comes back by itself; writes to its status file when the item has an owner"),
+    ("x", "mark the highlighted to-do done; it stays hidden until cleared; writes to its status file "
+          "when the item has an owner"),
     ("u", "on To-dos or a to-do row: show or hide the snoozed and done items (S or x on one puts it back); "
           "elsewhere, unpark the highlighted session"),
     ("P", "prune unnamed finished sessions' status files (y moves them, n adds the named ones, Esc cancels)"),
@@ -88,7 +90,8 @@ HELP_NOTES = [
     "running; with no owner it says which command to run. Space folds the row.",
     "A Watches section on Needs you lists what a stopped session's watches found on GitHub: counts and issue "
     "or PR numbers only. Enter goes to the owner session, which reads them with `fleetwatch watch report`.",
-    "Snoozed and done to-dos are the board's own memory; it never edits a session's status file.",
+    "Snoozed and done to-dos are written to the owner's status file when it can be identified; "
+    "otherwise they are held locally.",
     "Group headers show nonzero counts of what needs you: prompts, questions, overdue, due today and other "
     "to-dos. In a narrow terminal those shorten to ! prompt, ? question, ⏰ overdue, ◷ due today and ✎ to-do.",
     "Sessions shows the last persona check. The Personas section on Needs you flags live sessions whose "
@@ -3006,7 +3009,68 @@ class FleetwatchApp(ReviewGate, App):
         self.say(("unparked %s" if gone is not None else "%s is not parked") % name)
         self._reload_parked()
 
-    # ---- snooze and done (the board's own memory; a status file is never edited)
+    # ---- snooze and done
+
+    def _write_hold_file(self, owner, field, value):
+        sid, name, item_id = owner
+        with write_status.locked(self.paths["status"]):
+            matches = []
+            for path in glob.glob(os.path.join(self.paths["status"], "*.json")):
+                try:
+                    doc = data.load_json(path)
+                except (OSError, ValueError):
+                    continue
+                if not isinstance(doc, dict) or doc.get("sessionId") != sid or doc.get("session") != name:
+                    continue
+                items = doc.get("upcoming")
+                if isinstance(items, list):
+                    matches += [(path, doc, item) for item in items
+                                if isinstance(item, dict) and item.get("id") == item_id]
+            if len(matches) != 1:
+                return False
+            path, doc, item = matches[0]
+            item.pop("snoozed_until", None)
+            item.pop("done_at", None)
+            if field:
+                item[field] = value
+            write_status.write_document_at(path, doc, sid)
+            return True
+
+    def _write_hold(self, keys, field, value):
+        """Write only uniquely attributed items; keep a local hold when any owner refuses."""
+        failed = []
+        for key in keys:
+            owner = self.holds.owners.get(key)
+            written = False
+            if owner and self.paths and self.paths.get("status"):
+                try:
+                    written = self._write_hold_file(owner, field, value)
+                except (write_status.StatusError, OSError, ValueError):
+                    pass
+            if not written:
+                failed.append(key)
+                continue
+            self.holds.clear((key, self.holds.aliases.get(key)))
+            sid, name, item_id = owner
+            pending = [rec for group in self.snapshot.sections.values() for rec in group] + list(self.snapshot.stale)
+            seen = set()
+            while pending:
+                rec = pending.pop()
+                if id(rec) in seen:
+                    continue
+                seen.add(id(rec))
+                pending.extend(rec.get("children", ()))
+                if rec.get("terminal_record"):
+                    pending.append(rec["terminal_record"])
+                sf = rec.get("status") or {}
+                if sf.get("sessionId") == sid and sf.get("session") == name:
+                    for item in sf.get("upcoming", []):
+                        if isinstance(item, dict) and item.get("id") == item_id:
+                            item.pop("snoozed_until", None)
+                            item.pop("done_at", None)
+                            if field:
+                                item[field] = value
+        return failed
 
     def action_toggle_held(self):
         """u on a to-do: show or hide the snoozed and done items."""
@@ -3041,16 +3105,23 @@ class FleetwatchApp(ReviewGate, App):
             return
         keys, what = node.todo
         if node.held:
-            self.holds.clear(keys)
-            self._holds_changed("back on your list: %s" % what)
+            refused = self._write_hold(keys, None, None)
+            self.holds.clear(tuple(keys) + tuple(self.holds.aliases.get(k) for k in keys))
+            if refused and any(self.holds.reported.get(k) for k in keys):
+                self._holds_changed("could not clear status hold: %s" % what)
+            else:
+                self._holds_changed("back on your list: %s" % what)
             return
 
         def chosen(until):
             if until is None:
                 return
-            self.holds.snooze(keys, until)
+            day = datetime.fromtimestamp(until, data.LOCAL_TZ).date().isoformat()
+            local_only = self._write_hold(keys, "snoozed_until", day)
+            if local_only:
+                self.holds.snooze(local_only, until)
             when = datetime.fromtimestamp(until, data.LOCAL_TZ).strftime("%a %b %-d")
-            self._holds_changed("snoozed until %s: %s" % (when, what))
+            self._holds_changed("%ssnoozed until %s: %s" % ("local only: " if local_only else "", when, what))
         self.push_screen(SnoozeScreen(what, time.time()), chosen)
 
     def action_done(self):
@@ -3059,11 +3130,17 @@ class FleetwatchApp(ReviewGate, App):
             return
         keys, what = node.todo
         if node.held:
-            self.holds.clear(keys)
-            self._holds_changed("back on your list: %s" % what)
+            refused = self._write_hold(keys, None, None)
+            self.holds.clear(tuple(keys) + tuple(self.holds.aliases.get(k) for k in keys))
+            if refused and any(self.holds.reported.get(k) for k in keys):
+                self._holds_changed("could not clear status hold: %s" % what)
+            else:
+                self._holds_changed("back on your list: %s" % what)
             return
-        self.holds.done(keys)
-        self._holds_changed("marked done: %s (u shows it; it returns if the session changes it)" % what)
+        local_only = self._write_hold(keys, "done_at", datetime.now().astimezone().isoformat(timespec="seconds"))
+        if local_only:
+            self.holds.done(local_only)
+        self._holds_changed("%smarked done: %s" % ("local only: " if local_only else "", what))
 
     def action_details(self):
         if self.active != views.RESUME_TAB:

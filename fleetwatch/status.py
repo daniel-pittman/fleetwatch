@@ -35,6 +35,8 @@ def parser():
     edit.add_argument("--due")
     edit.add_argument("--text")
     edit.add_argument("--kind", choices=sorted(data.KINDS))
+    edit.add_argument("--unsnooze", action="store_true", help="remove this item's snoozed_until decision")
+    edit.add_argument("--undone", action="store_true", help="remove this item's done_at decision")
     for action in ("done", "remove"):
         cmd = todo_sub.add_parser(action)
         cmd.add_argument("match", help="an item ID or unique part of its text")
@@ -363,12 +365,12 @@ def _edit_message(item, changes):
 
 def _edit_todo(entries, args):
     """Apply the given fields to one to-do in place; returns the message to print."""
-    if args.due is None and args.text is None and args.kind is None:
-        raise write_status.StatusError("give at least one of --due, --text or --kind", 2)
+    if args.due is None and args.text is None and args.kind is None and not args.unsnooze and not args.undone:
+        raise write_status.StatusError("give at least one of --due, --text, --kind, --unsnooze or --undone", 2)
     index = _match(entries, args.match, "what")
     # The `yours` key was removed in 1.5; an item stored before that still carries it.
     old = {k: v for k, v in entries[index].items() if k != "yours"}
-    if old.get("due") is None and args.due is None:
+    if old.get("due") is None and args.due is None and not (args.unsnooze or args.undone):
         raise write_status.StatusError(
             "to-do %s has no due date; give --due (YYYY-MM-DD or an ISO date-time with an offset)"
             % write_status.shown(old.get("id", "")), 2)
@@ -376,6 +378,10 @@ def _edit_todo(entries, args):
     for key, value in (("due", args.due), ("what", args.text), ("kind", args.kind)):
         if value is not None:
             candidate[key] = value
+    if args.unsnooze:
+        candidate.pop("snoozed_until", None)
+    if args.undone:
+        candidate.pop("done_at", None)
     new = write_status.validate({"upcoming": [candidate]})["upcoming"][0]
     show = write_status.shown
     was = data.upcoming_kind(old)
@@ -386,9 +392,13 @@ def _edit_todo(entries, args):
         changes.append("kind %s -> %s" % (show(was, None), show(new["kind"], None)))
     if new["what"] != old["what"]:
         changes.append("text %s -> %s" % (show(old["what"], None), show(new["what"], None)))
+    if args.unsnooze and "snoozed_until" in old:
+        changes.append("unsnoozed")
+    if args.undone and "done_at" in old:
+        changes.append("undone")
     if not changes:
         return _NOTHING
-    entries[index] = dict(old, **{k: v for k, v in new.items() if k != "id"})
+    entries[index] = new
     return _edit_message(old, changes)
 
 
@@ -410,9 +420,26 @@ def _show_scope(doc, out):
     print("Scope off: %s" % ", ".join(keys) if keys else "Scope: all areas on", file=out)
 
 
+def _hold_note(item):
+    status_hold = data.status_item_hold(item, time.time())
+    if status_hold and status_hold[0] == "done":
+        return "marked done by you %s" % item["done_at"][:10]
+    if status_hold and status_hold[0] == "snoozed":
+        return "snoozed by you until %s" % item["snoozed_until"]
+    return ""
+
+
 def _show(doc, out, as_json):
     if as_json:
-        print(json.dumps(doc, indent=1, ensure_ascii=False), file=out)
+        shown_doc = copy.deepcopy(doc)
+        notes = []
+        for item in shown_doc.get("upcoming") or []:
+            if isinstance(item, dict):
+                if note := _hold_note(item):
+                    notes.append({"id": item.get("id"), "note": note})
+        if notes:
+            shown_doc["hold_notes"] = notes
+        print(json.dumps(shown_doc, indent=1, ensure_ascii=False), file=out)
         return
     show = write_status.shown
     print("%s: %s" % (show(doc["session"], None), show(doc.get("working_on") or "(no working-on)", None)), file=out)
@@ -420,14 +447,16 @@ def _show(doc, out, as_json):
         _show_scope(doc, out)
     for field, label in (("upcoming", "To-dos"), ("questions", "Questions")):
         print("%s:" % label, file=out)
-        for item in doc.get(field, []):
+        for item in doc.get(field) or []:
             if isinstance(item, dict):
                 text = item.get("what" if field == "upcoming" else "q", "")
                 due = " (due %s)" % item["due"] if field == "upcoming" and item.get("due") else ""
                 ident = item.get("id", "")
+                note = _hold_note(item) if field == "upcoming" else ""
+                hold_note = "; " + note if note else ""
             else:
-                text, due, ident = str(item), "", ""
-            print("  %s %s%s" % (show(ident), show(text, None), show(due, None)), file=out)
+                text, due, ident, hold_note = str(item), "", "", ""
+            print("  %s %s%s%s" % (show(ident), show(text, None), show(due, None), show(hold_note, None)), file=out)
 
 
 def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
@@ -450,7 +479,12 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
             doc, taken, aside = _my_doc(paths, name, unnamed, sid, now,
                                         write_status.Caller(rec, ppids, paths.get("projects")))
             if args.command == "show":
-                _show(doc if args.json else write_status.ensure_ids(copy.deepcopy(doc)), out, args.json)
+                shown = copy.deepcopy(doc)
+                if not args.json:
+                    if shown.get("upcoming") is None:
+                        shown["upcoming"] = []
+                    write_status.ensure_ids(shown)
+                _show(shown, out, args.json)
                 return 0
             if args.command == "scope" and args.area is None:
                 _show_scope(doc, out)

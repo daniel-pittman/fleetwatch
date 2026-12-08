@@ -1,10 +1,4 @@
-"""Snooze and done for to-dos: the board's own memory, never a write to a session's status file.
-
-An item is held by a key of the session's ID plus a hash of what it says (see data.item_key). A snoozed item
-hides until its date, then comes back. A done item stays hidden for as long as the session keeps reporting
-the same item; once a status leaves the item out or changes it, the key no longer matches and the hold is
-dropped, so the item shows again if it returns.
-"""
+"""Local fallback holds and status-file decisions for to-dos."""
 from datetime import date, datetime, time as time_cls, timedelta
 
 from .data import LOCAL_TZ
@@ -43,6 +37,9 @@ class Holds:
 
     def __init__(self, raw=None):
         self.items = {}
+        self.reported = {}
+        self.aliases = {}
+        self.owners = {}
         for key, val in (raw or {}).items():
             if not isinstance(key, str) or not isinstance(val, dict):
                 continue
@@ -57,7 +54,9 @@ class Holds:
 
     def status(self, key, now):
         """None (visible), (SNOOZED, until) or (DONE, None)."""
-        h = self.items.get(key)
+        if key in self.reported:
+            return self.reported[key]
+        h = self.items.get(key) or self.items.get(self.aliases.get(key))
         if h is None:
             return None
         if "done" in h:
