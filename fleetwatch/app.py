@@ -64,7 +64,8 @@ HELP_KEYS = [
     ("y", "on the Indexes tab (5): copy the highlighted index's next command, or a search command for a "
           "healthy one"),
     ("s", "change the sort order of this tab (remembered)"),
-    ("f", "on Needs you: filter urgent, overdue, due today, blocked, prompts, questions or to-dos; a shows all"),
+    ("f", "on Needs you: u urgent, o overdue, d due today, b blocked (stuck on a prompt), h health, "
+          "q questions, t to-dos, a all; on other tabs, points to Needs you"),
     ("G", "group every tab by project folder, or ungroup; on To-dos, cycle by day, by project folder and "
           "no groups"),
     ("m", "move the highlighted session to another group"),
@@ -167,13 +168,13 @@ DROP_ORDER = ("⌃⇧F", "r", "G", "z", "s", "m", "⌃T", "⌃K", "t")     # lea
 # Needs you and Your to-dos carry to-do rows, which S snoozes and x marks done.
 TODO_HINTS = HINTS[:4] + [("S", "snooze"), ("x", "done")] + HINTS[4:]
 TODO_DROP = ("⌃⇧F", "r", "G", "m", "z", "s", "S", "x", "⌃T", "⌃K", "t")
-NEEDS_HINTS = TODO_HINTS[:6] + [("f", "filter")] + TODO_HINTS[6:]
+NEEDS_HINTS = TODO_HINTS[:6] + [("f", "filter Needs")] + TODO_HINTS[6:]
 NEEDS_DROP = TODO_DROP[:6] + ("f",) + TODO_DROP[6:]
 # While something is held, `u` (show held items) joins the hints so the key stays visible when the held
 # note does not fit. It drops after the secondary hints (Space, S, x) and before ⌃T, ⌃K, t and `?`.
 TODO_HINTS_HELD = TODO_HINTS[:6] + [("u", "held")] + TODO_HINTS[6:]
 TODO_DROP_HELD = ("⌃⇧F", "r", "G", "m", "z", "s", "␣", "S", "x", "u", "⌃T", "⌃K", "t")
-NEEDS_HINTS_HELD = TODO_HINTS_HELD[:7] + [("f", "filter")] + TODO_HINTS_HELD[7:]
+NEEDS_HINTS_HELD = TODO_HINTS_HELD[:7] + [("f", "filter Needs")] + TODO_HINTS_HELD[7:]
 NEEDS_DROP_HELD = TODO_DROP_HELD[:7] + ("f",) + TODO_DROP_HELD[7:]
 RESUME_HINTS = [("⏎", "resume here"), ("o", "new window"), ("/", "find"), ("⌃K", "find session"),
                 ("p", "park"), ("u", "unpark"),
@@ -1248,7 +1249,7 @@ class NeedsFilterScreen(ModalScreen):
 
     DEFAULT_CSS = """
     NeedsFilterScreen { align: center middle; }
-    NeedsFilterScreen #picker { width: 38; max-width: 90%; height: auto; max-height: 90%;
+    NeedsFilterScreen #picker { width: 48; max-width: 90%; height: auto; max-height: 90%;
                                 border: round $primary; padding: 0 1; background: $surface; }
     NeedsFilterScreen OptionList { height: auto; max-height: 10; border: none; padding: 0; }
     """
@@ -1263,8 +1264,11 @@ class NeedsFilterScreen(ModalScreen):
     def compose(self):
         with Vertical(id="picker"):
             yield Static(Text("Show on Needs you", style="bold"))
-            yield OptionList(*[Option("%s %s (%d)" % (key, label, self.counts[label]), id=key)
+            yield OptionList(*[Option("%s %s (%d)%s" % (key, "blocked (stuck on a prompt)" if label == "blocked"
+                                                       else label, self.counts[label],
+                                                       " (current)" if label == self.current else ""), id=key)
                                for label, key in views.NEEDS_FILTERS], id="choices")
+            yield Static("A letter or Enter applies, Esc cancels")
 
     def on_mount(self):
         choices = self.query_one("#choices", OptionList)
@@ -1930,6 +1934,9 @@ class FleetwatchApp(ReviewGate, App):
             shown = next((h for h in (snap.header, snap.header_mid) if h.cell_len <= room), snap.header_short)
             if self.active == 0 and self.needs_filter != "all":
                 shown = Text("Needs you · " + self.needs_filter_summary(), style="bold", no_wrap=True)
+                warnings = len({data.clean(w) for w in snap.warnings})
+                if warnings:
+                    shown.append(" · " + data.plural(warnings, "warning"), style="yellow")
             self.query_one("#top", Static).update(shown)
 
     def apply(self, snap):
@@ -1988,8 +1995,6 @@ class FleetwatchApp(ReviewGate, App):
             counts[0] += len(index_health.problem_rows(self.snapshot.indexes.rows, self.snapshot.now))
             counts[0] += len(self.snapshot.watches)
             counts[0] += len(self.snapshot.persona_flags)
-            if self.needs_filter != "all":
-                counts[0] = len(views.filtered_needs(self.snapshot.view, self.needs_filter)["for_you"])
         return counts + [len(self.resume_rows), len(self.snapshot.indexes.rows) if self.snapshot else 0, None]
 
     def needs_filter_summary(self):
@@ -1997,7 +2002,18 @@ class FleetwatchApp(ReviewGate, App):
         if snap is None:
             return ""
         return "showing: %s (%d of %d)" % (
-            self.needs_filter, self.tab_counts()[0], self.needs_filter_summary_total())
+            self.needs_filter, self.needs_filter_count(self.needs_filter), self.tab_counts()[0])
+
+    def needs_filter_count(self, choice):
+        snap = self.snapshot
+        if snap is None:
+            return 0
+        if choice == "all":
+            return self.tab_counts()[0]
+        if choice == "health":
+            return (len(index_health.problem_rows(snap.indexes.rows, snap.now))
+                    + len(snap.watches) + len(snap.persona_flags))
+        return len(views.filtered_needs(snap.view, choice)["for_you"])
 
     def needs_filter_summary_total(self):
         snap = self.snapshot
@@ -2361,11 +2377,12 @@ class FleetwatchApp(ReviewGate, App):
         self.push_screen(HelpScreen())
 
     def action_filter(self):
-        if self.active != 0 or self.snapshot is None:
+        if self.active != 0:
+            self.say("f filters Needs you (tab 1)")
             return
-        counts = {label: len(views.filtered_needs(self.snapshot.view, label)["for_you"])
-                  for label, _key in views.NEEDS_FILTERS}
-        counts["all"] = self.needs_filter_summary_total()
+        if self.snapshot is None:
+            return
+        counts = {label: self.needs_filter_count(label) for label, _key in views.NEEDS_FILTERS}
 
         def selected(label):
             if label is None:

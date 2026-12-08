@@ -20,8 +20,9 @@ from .write_status import shown
 RED = "bold red"
 DIM = "dim"
 BREAKDOWN_KINDS = ("prompt", "question", "overdue", "today", "todo")
-NEEDS_FILTERS = (("urgent", "u"), ("overdue", "o"), ("due today", "d"), ("blocked", "b"),
-                 ("prompts", "p"), ("questions", "q"), ("to-dos", "t"), ("all", "a"))
+NEEDS_FILTERS = (("urgent", "u"), ("overdue", "o"), ("due today", "d"),
+                 ("blocked", "b"), ("health", "h"),
+                 ("questions", "q"), ("to-dos", "t"), ("all", "a"))
 BREAKDOWN_MARKERS = {"prompt": "!", "question": "?", "overdue": "⏰", "today": "◷", "todo": "✎"}
 TAB_TITLES = ("Needs you", "Your to-dos", "Sessions", "Resume", "Indexes", "Settings")
 SHORT_TITLES = ("Needs", "To-dos", "Sessions", "Resume", "Indexes", "Settings")
@@ -284,15 +285,14 @@ def filtered_needs(view, choice):
         return view
     rows = []
     for x in view["for_you"]:
-        blocked = x["r"]["live"] and x["r"]["state"] in NEEDS_STATES
         prompt = x["stuck"] is not None or bool(x["helper_stuck"])
         overdue = has_overdue(x)
         matches = {
-            "urgent": overdue or prompt or blocked,
+            "urgent": overdue or prompt,
             "overdue": overdue,
             "due today": any(t["kind"] == "today" for t in x["tasks"]),
-            "blocked": blocked,
-            "prompts": prompt,
+            "blocked": prompt,
+            "health": False,
             "questions": bool(x["qs"]),
             "to-dos": bool(x["tasks"]),
         }
@@ -300,17 +300,12 @@ def filtered_needs(view, choice):
             continue
         row = dict(x)
         kinds = {"urgent": {"overdue"}, "overdue": {"overdue"}, "due today": {"today"},
-                 "blocked": set(), "prompts": set(), "questions": set(),
+                 "blocked": set(), "questions": set(),
                  "to-dos": set(TASK_KINDS)}[choice]
         row["tasks"] = [t for t in x["tasks"] if t["kind"] in kinds]
         if choice != "questions":
             for field in ("qs", "q_helpers", "q_keys", "q_tell"):
                 row[field] = []
-        if choice not in ("urgent", "blocked", "prompts"):
-            row["stuck"] = None
-            row["helper_stuck"] = []
-        elif choice == "blocked":
-            row["helper_stuck"] = []
         rows.append(row)
     return dict(view, for_you=rows)
 
@@ -1072,13 +1067,13 @@ def build_tabs(view, stale, now, sorts=(None,) * 3, grouping=None, seen=(), read
         for x in needs_view["for_you"]:
             by_group.setdefault(grouping.of(x["name"]), []).append(x)
     needs_tab = list(_grouped(0, needs, grouping, by_group))
-    bad = index_problem_group(indexes, now, owners) if needs_filter == "all" else None
+    bad = index_problem_group(indexes, now, owners) if needs_filter in ("all", "health") else None
     if bad is not None:
         needs_tab.append(bad)
-    flagged = watch_group(watches, now, held) if needs_filter == "all" else None
+    flagged = watch_group(watches, now, held) if needs_filter in ("all", "health") else None
     if flagged is not None:
         needs_tab.append(flagged)
-    persona_checks = persona_group(personas, now) if needs_filter == "all" else None
+    persona_checks = persona_group(personas, now) if needs_filter in ("all", "health") else None
     if persona_checks is not None:
         needs_tab.append(persona_checks)
     todos = todo_nodes(view, now, s[1], folders if todo_group == "folder" else grouping, todo_group)
