@@ -570,7 +570,7 @@ The board reads four inputs. The `status`, `write-status` and `prune` commands w
 
 ```json
 {"session": "Name", "persona": "Robin", "updated": "2026-10-18T15:12:00-06:00",
- "cadence_min": 15, "working_on": "...", "questions": ["...", {"q": "...", "since": "2026-10-18T15:12:00-06:00"}], "upcoming": [{"id": "abcd1234", "what": "...", "due": "2026-10-28", "kind": "deploy", "snoozed_until": "2026-10-30"}], "remind": ["..."],
+ "cadence_min": 15, "working_on": "...", "questions": ["...", {"q": "...", "since": "2026-10-18T15:12:00-06:00"}], "upcoming": [{"id": "abcd1234", "what": "...", "due": "2026-10-28", "kind": "deploy", "since": "2026-10-18T15:12:00-06:00", "snoozed_until": "2026-10-30"}], "remind": ["..."],
  "watches": [{"kind": "pr_stale", "repo": "example-org/widget", "days": 3}]}
 ```
 
@@ -600,6 +600,7 @@ fleetwatch status todo edit abcd1234 --snooze 2w
 fleetwatch status todo edit abcd1234 --unsnooze
 fleetwatch status todo edit abcd1234 --undone
 fleetwatch status todo done abcd1234
+fleetwatch status todo to-question abcd1234
 fleetwatch status todo remove abcd1234
 fleetwatch status todo move abcd1234 --to "Billing API"
 fleetwatch status todo move --all --to "Billing API"
@@ -607,6 +608,7 @@ fleetwatch status todo pull abcd1234 --from "Billing API"
 fleetwatch status question add "Which form?"
 fleetwatch status question edit abcd1234 --text "Which form, A or B?"
 fleetwatch status question answer abcd1234
+fleetwatch status question to-todo abcd1234 --due 2026-12-17 --kind checkin
 fleetwatch status question move abcd1234 --to "Billing API"
 fleetwatch status question pull --all --from "Billing API"
 fleetwatch status clear --upcoming
@@ -619,7 +621,9 @@ check-in command. The match ignores letter case. Add phrases with `[status] wait
 in `settings.toml`; the defaults are `waiting on you`, `waiting for you`, `needs your`,
 `your call`, `your ok` and `your approval`. Set `waiting_phrases = []` to disable the warning.
 
-`done`, `remove` and `answer` accept an item ID prefix of at least four characters or a unique part of its text. An empty or ambiguous match is refused, with candidates listed. `todo remove` and `clear` are intentional removals. `fleetwatch status clear --upcoming` explicitly clears every `upcoming` item without `--drop`. Use `show` first to review the current file.
+`done`, `remove`, `answer`, `to-todo` and `to-question` accept an item ID prefix of at least four characters or a unique part of its text. An empty or ambiguous match is refused, with candidates listed. `todo remove` and `clear` are intentional removals. `fleetwatch status clear --upcoming` explicitly clears every `upcoming` item without `--drop`. Use `show` first to review the current file.
+
+`question to-todo` gives a question a due date and `checkin` kind by default. `--kind` accepts the same kinds as `todo add`. `todo to-question` raises an open to-do for a decision and refuses a done item. Both keep the ID, text, `moved_from` and `since`; a to-do without `since` gets the current time when raised. Neither action records an answer. On Needs you and Your to-dos, `v` converts the highlighted item. A question opens the date picker; a to-do becomes a question immediately.
 
 `done`, `remove`, `answer` and both `edit` commands take an ID or a unique part of the text. `todo edit` changes only the fields given (`--due`, `--text`, `--kind`, `--snooze`, `--unsnooze`, `--undone`), keeps the item's ID and any remaining hold, and prints what changed, for example `changed abcd1234: due 2026-12-04 -> 2026-12-11`. `--snooze` accepts the same typed forms as the board picker, sets `snoozed_until`, and clears `done_at` because a snoozed item is open; `--unsnooze` removes the snooze, and `--undone` removes `done_at`. It cannot clear a due date, and it accepts a later one without `--change`. A stored to-do with no due date needs `--due` with a text, kind or date edit. `question add` and `question edit --text` refuse empty text. `question edit --text` rewords a question and keeps its ID and `since`. An edit that changes nothing says so, exits 0 and writes nothing; an unknown ID exits nonzero and changes nothing.
 
@@ -660,7 +664,7 @@ echo '{"working_on": "adding retry to the invoice job", "questions": ["Should re
 - A session that already has a status file and is renamed onto a stopped session's name keeps its own file. On its next write the stopped session's open upcoming items, questions and watches are carried into it, keeping their IDs (an item whose ID it already holds, a done item, and a watch it already declares are skipped), and the write prints what was carried. The stopped file is moved to `.pruned/` unchanged, where `fleetwatch prune --restore NAME` can bring it back once no newer file holds that name.
 - Every stored upcoming item is protected from silent removal, completion by omission, or postponement. So is a stored question that another session moved here (it carries `moved_from`): a write that leaves it out is refused unless `--drop` names it, or remove it with `fleetwatch status question answer ID`. Resending it without `moved_from` keeps the stored stamp. Pass `--drop ID-OR-TEXT` for an intentional removal. Pass `--change ID-OR-TEXT` to postpone an item or change its text or kind. An open item with a due date must keep a due date, even with `--change`. The command reports removed questions, upcoming items and reminders.
 - Include an item with `done: true` in a full write to mark explicit completion, just like `fleetwatch status todo done`. A completion needs no `--drop` or due date, even if the stored date is unreadable.
-- An `upcoming` item accepts `what`, `due`, `kind`, `id`, `done`, `snoozed_until` (a local `YYYY-MM-DD` date), `done_at` (an ISO time with an offset) and `moved_from` (set by `status todo move`); a question object takes `q`, `since`, `id` and `moved_from`. A full rewrite carries `snoozed_until` and `done_at` forward by item ID, even when the text or due date changes. `status show` and `status show --json` name each held item as snoozed or marked done. A date under `when`, `date`, `by` or `deadline` gets "did you mean due?". Unknown keys and unknown kinds are refused.
+- An `upcoming` item accepts `what`, `due`, `kind`, `id`, `since` (the same ISO 8601 time as a question's `since`), `done`, `snoozed_until` (a local `YYYY-MM-DD` date), `done_at` (an ISO time with an offset) and `moved_from` (set by `status todo move`); a question object takes `q`, `since`, `id` and `moved_from`. A full rewrite carries `snoozed_until` and `done_at` forward by item ID, even when the text or due date changes. `status show` and `status show --json` name each held item as snoozed or marked done. A date under `when`, `date`, `by` or `deadline` gets "did you mean due?". Unknown keys and unknown kinds are refused.
 - It refuses, exit 3 with nothing written, when the calling session looks like a helper. That includes a registry name that matches a worktree or run ID (`wt-`, `run-`, `t<N>-`, a bare ID) or an entrypoint starting with `sdk-`. The session that started the helper reports for it. `--force` writes anyway.
 - An interactive session with a generated name reports under its folder name and the first eight characters of its session ID, such as `billing abcd1234`. The board marks it `unnamed: /rename it`. After `/rename`, the next write moves the file to the chosen name.
 - `--print-path` prints the target path. `--dry-run` prints the JSON it would write; the helper refusal applies to it too, so use `--force` to preview as a helper. `--sessions-dir` and `--status-dir` override the folders.

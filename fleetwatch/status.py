@@ -41,11 +41,17 @@ def parser():
     for action in ("done", "remove"):
         cmd = todo_sub.add_parser(action)
         cmd.add_argument("match", help="an item ID or unique part of its text")
+    todo_sub.add_parser("to-question", help="raise an open to-do as a question, keeping its ID").add_argument(
+        "match", help="an item ID or unique part of its text")
     _transfer_parsers(todo_sub, "to-do")
     question = subs.add_parser("question")
     question_sub = question.add_subparsers(dest="action", required=True)
     question_sub.add_parser("add").add_argument("text")
     question_sub.add_parser("answer").add_argument("match", help="an item ID or unique part of its text")
+    to_todo = question_sub.add_parser("to-todo", help="defer a question to a dated to-do, keeping its ID")
+    to_todo.add_argument("match", help="an item ID or unique part of its text")
+    to_todo.add_argument("--due", required=True)
+    to_todo.add_argument("--kind", choices=sorted(data.KINDS), default="checkin")
     q_edit = question_sub.add_parser("edit", help="reword a question, keeping its ID and since")
     q_edit.add_argument("match", help="an item ID or unique part of its text")
     q_edit.add_argument("--text", required=True)
@@ -95,6 +101,37 @@ def _match(entries, query, field):
                         for _, ident, label in candidates) or "(none)"
     raise write_status.StatusError("%s match %r; candidates: %s" % (
         "ambiguous" if choices else "no", query, listing), 2)
+
+
+def convert_item(doc, source, query, due=None, kind="checkin", now=None):
+    """Convert one status item in place after the caller has locked and assigned legacy IDs."""
+    field, text_key = ("questions", "q") if source == "question" else ("upcoming", "what")
+    entries = doc.setdefault(field, [])
+    index = _match(entries, query, text_key)
+    old = entries[index]
+    if source == "question":
+        item = {"id": old["id"], "what": old["q"], "due": due, "kind": kind}
+        if "since" in old:
+            item["since"] = old["since"]
+        if "moved_from" in old:
+            item["moved_from"] = old["moved_from"]
+        item = write_status.validate({"upcoming": [item]})["upcoming"][0]
+        destination = "upcoming"
+        message = "deferred question %s to a to-do due %s" % (item["id"], due)
+    else:
+        if old.get("done") or old.get("done_at"):
+            raise write_status.StatusError("to-do %s is done; undo it before raising it as a question"
+                                           % write_status.shown(old.get("id", "")), 2)
+        item = {"id": old["id"], "q": old["what"],
+                "since": old.get("since") or (now or datetime.now().astimezone()).isoformat(timespec="seconds")}
+        if "moved_from" in old:
+            item["moved_from"] = old["moved_from"]
+        item = write_status.validate({"questions": [item]})["questions"][0]
+        destination = "questions"
+        message = "raised to-do %s as a question" % item["id"]
+    del entries[index]
+    doc.setdefault(destination, []).append(item)
+    return message
 
 
 def _registry(folder):
@@ -518,6 +555,8 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
                     message = "added todo %s: %s" % (item["id"], item["what"])
                 elif args.action == "edit":
                     message = _edit_todo(entries, args, now)
+                elif args.action == "to-question":
+                    message = convert_item(doc, "todo", args.match, now=now)
                 else:
                     index = _match(entries, args.match, "what")
                     item = entries.pop(index)
@@ -534,6 +573,8 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
                     message = "added question %s: %s" % (item["id"], text)
                 elif args.action == "edit":
                     message = _edit_question(entries, args)
+                elif args.action == "to-todo":
+                    message = convert_item(doc, "question", args.match, args.due, args.kind, now)
                 else:
                     index = _match(entries, args.match, "q")
                     item = entries.pop(index)

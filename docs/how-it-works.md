@@ -45,6 +45,10 @@ fleetwatch has three layers. Each one reads less than the one above it needs to 
   The view removes held items from every row and count and keeps them for the `u` view. A snooze
   ends on its date; a done hold ends when the item is removed or explicitly undone. The board's
   presets, Monday-first calendar and `status todo edit --snooze` use the same local date rules.
+- **Convert** (`v` on Needs you or Your to-dos) moves a question to a dated to-do after the
+  date picker, or raises a to-do as a question immediately. The owning status file is locked and
+  checked by session ID and name, as for `x`. The ID, text, `since` and `moved_from` travel with
+  the item. Upcoming items may hold the same optional ISO 8601 `since` as questions.
 - **Tab filters** (`f`) keep one choice per tab in board memory for this run. A restart resets
   them to all. The board selects source rows before sorting and grouping, so empty groups are
   omitted and sort, fold and cursor state compose with the filter. The picker counts each option
