@@ -851,9 +851,10 @@ class SnoozeScreen(ModalScreen):
     """
     BINDINGS = [Binding("escape", "cancel", show=False)]
 
-    def __init__(self, what, now, due=None):
+    def __init__(self, what, now, due=None, clock=None):
         super().__init__()
         self.what, self.now, self.due = what, now, due
+        self.clock = clock or time.time
         self.today = datetime.fromtimestamp(now, holds.LOCAL_TZ).date()
         self.selected = self.today + timedelta(days=1)
         self.month = self.selected.replace(day=1)
@@ -885,10 +886,12 @@ class SnoozeScreen(ModalScreen):
             with Vertical(id="typed"):
                 yield Input(placeholder="YYYY-MM-DD, 3d, fri, dec 15, 12/15 (US), 15", id="when")
                 yield Static("", id="problem")
+            yield Static("", id="notice")
 
     def on_mount(self):
         self.query_one("#typed").display = False
         self.query_one("#calendar").display = False
+        self.query_one("#notice").display = False
         self.query_one("#choices", OptionList).focus()
 
     def on_option_list_option_selected(self, event):
@@ -947,10 +950,28 @@ class SnoozeScreen(ModalScreen):
         self.query_one("#days").scroll_visible()
 
     def calendar_pick(self, day):
-        if day is not None and day > self.today:
+        if day is not None:
             self.pick(day)
 
     def pick(self, day):
+        now = self.clock()
+        today = datetime.fromtimestamp(now, holds.LOCAL_TZ).date()
+        if today != self.today:
+            self.now, self.today = now, today
+            self._options()
+            choices = self.query_one("#choices", OptionList)
+            choices.clear_options()
+            choices.add_options(self._choice_options())
+            self.selected = max(self.selected, today + timedelta(days=1))
+            self.month = self.selected.replace(day=1)
+            self.draw_calendar()
+            self.query_one("#notice", Static).update("The day changed. Choose a date after today.")
+            self.query_one("#notice").display = True
+            return
+        if day <= today:
+            self.query_one("#notice", Static).update("Choose a date after today.")
+            self.query_one("#notice").display = True
+            return
         self.dismiss(holds.day_start(day))
 
     def on_input_changed(self, event):
@@ -980,6 +1001,7 @@ class SnoozeScreen(ModalScreen):
             self.query_one("#typed").display = False
             self.query_one("#choices").display = True
             self.query_one("#problem", Static).update("")
+            self.query_one("#notice").display = False
             self.query_one("#choices").focus()
         else:
             self.dismiss(None)

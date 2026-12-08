@@ -17,12 +17,12 @@ from waiting import settle  # noqa: E402
 
 
 class PickerHost(App):
-    def __init__(self, now, due=None):
+    def __init__(self, now, due=None, clock=None):
         super().__init__()
-        self.now, self.due, self.chosen = now, due, None
+        self.now, self.due, self.clock, self.chosen = now, due, clock or (lambda: now), None
 
     def on_mount(self):
-        self.push_screen(fapp.SnoozeScreen("Review draft", self.now, self.due), self._chosen)
+        self.push_screen(fapp.SnoozeScreen("Review draft", self.now, self.due, clock=self.clock), self._chosen)
 
     def _chosen(self, value):
         self.chosen = value
@@ -32,9 +32,9 @@ class PickerPilotTests(unittest.TestCase):
     def now(self, year=2026, month=12, day=7):
         return datetime(year, month, day, 12, tzinfo=data.LOCAL_TZ).timestamp()
 
-    def drive(self, now, steps, due=None, size=(80, 24)):
+    def drive(self, now, steps, due=None, clock=None, size=(80, 24)):
         async def go():
-            host = PickerHost(now, due)
+            host = PickerHost(now, due, clock)
             async with host.run_test(size=size) as pilot:
                 await settle(pilot, lambda: isinstance(host.screen, fapp.SnoozeScreen), "picker")
                 return await steps(host, pilot)
@@ -99,6 +99,36 @@ class PickerPilotTests(unittest.TestCase):
             return host.chosen
         self.assertEqual(self.drive(self.now(), steps, size=(80, 12)),
                          holds.day_start(datetime(2026, 12, 14).date()))
+
+    def test_commit_rechecks_day_after_midnight(self):
+        current = [self.now(2026, 12, 7)]
+
+        async def steps(host, pilot):
+            screen = host.screen
+            current[0] = self.now(2026, 12, 8)
+            await pilot.press("1")
+            self.assertIsNone(host.chosen)
+            self.assertEqual(screen.today.isoformat(), "2026-12-08")
+            self.assertIn("day changed", str(screen.query_one("#notice").render()))
+            await pilot.press("1")
+            await settle(pilot, lambda: host.chosen is not None, "new preset dismissal")
+            return host.chosen
+        self.assertEqual(self.drive(self.now(), steps, clock=lambda: current[0]),
+                         holds.day_start(datetime(2026, 12, 9).date()))
+
+    def test_typed_submit_rechecks_after_midnight(self):
+        current = [self.now(2026, 12, 7)]
+
+        async def steps(host, pilot):
+            await pilot.press("down", "down", "down", "down", "down", "down", "enter")
+            screen = host.screen
+            screen.query_one("#when").value = "2026-12-08"
+            current[0] = self.now(2026, 12, 8)
+            await pilot.press("enter")
+            self.assertIsNone(host.chosen)
+            self.assertEqual(screen.mode, "typed")
+            self.assertIn("day changed", str(screen.query_one("#notice").render()))
+        self.drive(self.now(), steps, clock=lambda: current[0], size=(80, 12))
 
     def test_each_preset_shortcut_picks_local_day_start(self):
         for key, expected in (("1", "2026-12-08"), ("2", "2026-12-09"),
