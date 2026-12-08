@@ -21,7 +21,7 @@ HELP_NAME = {
     "enter": "Enter, g", "g": "Enter, g", "t": "t", "ctrl+t": "Ctrl-T", "slash": "/", "ctrl+k": "Ctrl-K",
     "space": "Space", "right,l": "right arrow", "left,h": "left arrow", "z": "z", "e": "e / c", "c": "e / c",
     "s": "s", "f": "f", "G": "G", "m": "m", "P": "P", "p": "p", "u": "u", "S": "S", "x": "x", "i": "i", "o": "o",
-    "r": "r", "R": "R", "question_mark": "?", "q": "q, Ctrl-C", "ctrl+c": "q, Ctrl-C",
+    "r": "r", "R": "R", "H": "hide or unhide the highlighted session", "U": "show or hide hidden sessions", "question_mark": "?", "q": "q, Ctrl-C", "ctrl+c": "q, Ctrl-C",
 }
 # Keys a tab's hint line must show at 80 columns and up; the help (`?`, always on the line) names the rest.
 EVERY_TAB = ("⌃K", "?", "q")
