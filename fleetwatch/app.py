@@ -3141,7 +3141,11 @@ class FleetwatchApp(ReviewGate, App):
             else:
                 self.run_worker(lambda: self._do_jump(owner, tty, True), thread=True, group="jump")
         else:
-            self.start_resume(sid, True)
+            entry = self.resume_owner_rows.get(sid)
+            if entry is None:
+                self.say("owner %s has no session entry to resume" % owner)
+                return
+            self.start_resume(sid, True, entry=entry)
 
     def _do_jump(self, name, tty, close_find=False):
         self.jump_calls.append(tty)
@@ -3174,10 +3178,13 @@ class FleetwatchApp(ReviewGate, App):
         else:
             self.start_resume(node.resume, False)
 
-    def start_resume(self, sid, here):
+    def start_resume(self, sid, here, entry=None):
         """Enter or o on a row. The gate and any archive copy run off the UI thread."""
-        e = self.resume_rows.get(sid)
-        if e is None or self.resuming:
+        e = entry if entry is not None else self.resume_rows.get(sid)
+        if e is None:
+            self.say("session %s has no entry to resume" % sid)
+            return
+        if self.resuming:
             return
         here = here and not resume.in_hotkey_window()
         opened = self.opened_at.get(sid)

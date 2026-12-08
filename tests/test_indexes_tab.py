@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
@@ -13,7 +14,7 @@ from unittest import mock
 os.environ.setdefault("FLEETWATCH_NO_MIGRATE", "1")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
-from fleetwatch import app as fapp, data, demo, index_health, views  # noqa: E402
+from fleetwatch import app as fapp, config, data, demo, index_health, views  # noqa: E402
 from waiting import first_scan, settle  # noqa: E402
 
 
@@ -389,7 +390,7 @@ class OwnerBoardTests(BoardCase):
                 ttys = {r["pid"]: "ttyX" for r in app.snapshot.held.values()}
                 app.snapshot.jump = {"ttys": ttys, "iterm": {"ttyX"}, "err": None}
             app._do_jump = lambda name, tty, close_find=False: calls["jump"].append((name, tty))
-            app.start_resume = lambda sid, here: calls["resume"].append(sid)
+            app.start_resume = lambda sid, here, entry=None: calls["resume"].append(sid)
             await pilot.press("5", "z")
             await settle(pilot, lambda: app.active == views.INDEXES_TAB and all_open(app.lists[views.INDEXES_TAB]),
                          "the Indexes tab to open every row")
@@ -410,6 +411,44 @@ class OwnerBoardTests(BoardCase):
         calls, _ = self.run_enter("idx:release-history")
         self.assertEqual(calls["resume"], [demo.RESUME_SIDS[0]])
         self.assertEqual(calls["jump"], [])
+
+    def test_enter_resumes_a_hidden_owner_with_a_same_named_twin(self):
+        owner = demo.RESUME_SIDS[0]
+        twin = "12345678-0000-4000-8000-000000000001"
+        folder = Path(self.paths["projects"]) / "-twin"
+        folder.mkdir()
+        (folder / (twin + ".jsonl")).write_text(
+            json.dumps({"type": "user", "cwd": self.tmp.name, "entrypoint": "cli"}, separators=(",", ":")) + "\n"
+            + json.dumps({"type": "custom-title", "customTitle": "Pricing Page"},
+                         separators=(",", ":")) + "\n")
+        config.change_resume_hidden([owner], True)
+        calls = []
+
+        async def script(app, pilot):
+            os.environ.pop("FLEETWATCH_DEMO", None)
+            self.assertNotIn(owner, app.resume_rows)
+            self.assertIn(twin, app.resume_rows)
+            app.snapshot.indexes.rows = [replace(row, owner_id=owner) if row.name == "release-history" else row
+                                         for row in app.snapshot.indexes.rows]
+            app._run_resume = lambda entry, here: calls.append(entry["sid"])
+            app.run_worker = lambda worker, **kw: worker()
+            await pilot.press("5", "z")
+            await settle(pilot, lambda: app.active == views.INDEXES_TAB and all_open(app.lists[views.INDEXES_TAB]),
+                         "the Indexes tab")
+            app.lists[views.INDEXES_TAB].move_to("idx:release-history")
+            await pilot.press("enter")
+            await pilot.pause()
+            return app.status_text, app.resuming
+        status = self.board((140, 60), script)
+        self.assertEqual(calls, [owner], status)
+        self.assertIn(owner, config.load_state()[0]["resume_hidden"])
+
+    def test_missing_resolved_owner_reports_why_enter_cannot_resume(self):
+        async def script(app, pilot):
+            os.environ.pop("FLEETWATCH_DEMO", None)
+            app.go_to_owner(("resume", "ffffffff-ffff-ffff-ffff-ffffffffffff", "Missing Owner"))
+            return app.status_text
+        self.assertIn("no session entry to resume", self.board((140, 60), script))
 
     def test_enter_with_no_owner_names_the_command(self):
         calls, status = self.run_enter("idx:advising-notes")
@@ -435,7 +474,7 @@ class OwnerBoardTests(BoardCase):
 
         async def script(app, pilot):
             os.environ.pop("FLEETWATCH_DEMO", None)
-            app.start_resume = lambda sid, here: calls["resume"].append(sid)
+            app.start_resume = lambda sid, here, entry=None: calls["resume"].append(sid)
             await pilot.press("1")
             app.lists[0].move_to("needs-idx:release-history")
             await pilot.press("enter")
