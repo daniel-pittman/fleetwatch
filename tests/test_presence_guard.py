@@ -3,7 +3,6 @@ import io
 import json
 import os
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -13,7 +12,7 @@ from dataclasses import replace
 from fleetwatch import data, handover, index_cli, indexes, policy, presence
 from fleetwatch.memory import refresh
 from tests.test_p256 import PUBLIC
-from tests.test_presence import STANDIN
+from tests.fake_presence_runner import run as fake_presence_run
 
 
 OWNER = indexes.Caller("session", ("Alex", "owner-id"), bound=True)
@@ -34,9 +33,6 @@ def standin(test, root, rules):
     """Install a noninteractive signer and record its prompts."""
     test.enterContext(mock.patch.dict(os.environ, {"HOME": str(root)}))
     helper = root / "fleetwatch-presence"
-    helper.write_text(STANDIN.format(python=sys.executable,
-                                     repo=str(Path(__file__).resolve().parents[1])))
-    helper.chmod(0o755)
     blob = root / "presence.key"
     blob.write_bytes(b"test-only")
     trusted = policy.Policy(True, rules.enforced, rules.grants, PUBLIC, str(helper), str(blob))
@@ -47,14 +43,12 @@ def standin(test, root, rules):
     test.enterContext(mock.patch.object(presence.sys, "platform", "darwin"))
     test.enterContext(mock.patch.object(presence.procbind, "start_time", return_value=1_700_000_000.25))
     calls = []
-    original = presence.subprocess.run
-
     def capture(argv, **kwargs):
         if len(argv) > 1 and argv[1] == "sign":
             calls.append(argv)
-        return original(argv, **kwargs)
+        return fake_presence_run(argv, **kwargs)
 
-    test.enterContext(mock.patch.object(presence.subprocess, "run", side_effect=capture))
+    test.enterContext(mock.patch.object(presence.runner, "run", side_effect=capture))
     return calls
 
 
