@@ -35,12 +35,7 @@ def find(records, name=None, sid=None):
 
 def tty_of(rec, ctx):
     """(tty, None) when the record has an iTerm2 tab, else (None, reason)."""
-    if ctx["iterm"] is None:
-        return None, "could not reach iTerm2: %s" % (ctx.get("err") or "no answer")
-    tty = ctx["ttys"].get(rec["pid"])
-    if tty not in ctx["iterm"]:
-        return None, "%s is not in an iTerm2 tab" % data.clean(rec["name"])
-    return tty, None
+    return data.terminal_target(rec, ctx, data.clean(rec["name"]))
 
 
 def finder(err):

@@ -104,7 +104,7 @@ def read_registry(folder):
         if isinstance(d, dict):
             rows.append({k: d.get(k) for k in (
                 "name", "pid", "kind", "cwd", "status", "statusUpdatedAt",
-                "updatedAt", "startedAt", "sessionId", "nameSince")})
+                "updatedAt", "startedAt", "procStart", "sessionId", "nameSince", "parkedJobId", "jobId")})
     return rows
 
 
@@ -299,6 +299,8 @@ def attach_parents(records, ppids):
         r["parent"], r["children"] = None, []
         if r["pid_alive"]:
             pidmap.setdefault(r["pid"], r)
+            if r.get("terminal_pid"):
+                pidmap.setdefault(r["terminal_pid"], r)
     for r in records:
         if not r["pid_alive"]:
             continue
@@ -337,6 +339,25 @@ def address(r):
     without one has no address, whatever it is named and whatever it is a helper of."""
     sid = r.get("sessionId")
     return (sid if isinstance(sid, str) and sid else None, clean(r["name"]), bool(r.get("pid_alive")))
+
+
+def terminal_target(rec, ctx, name):
+    """Resolve one record's jump and send terminal from a single tab map."""
+    if rec is None:
+        return None, "%s is not a live session" % name
+    if not rec["pid_alive"]:
+        return None, "%s is not running" % name
+    if rec.get("kind") in ("background", "bg") and not rec.get("terminal_pid"):
+        job_id = rec.get("job_id")
+        if isinstance(job_id, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", job_id):
+            return None, "%s is a background session; open it with `claude attach %s`" % (name, job_id)
+        return None, "%s is a background session; open it with `claude attach`" % name
+    if ctx["iterm"] is None:
+        return None, "could not reach iTerm2: %s" % (ctx.get("err") or "no answer")
+    tty = ctx["ttys"].get(rec.get("terminal_pid") or rec["pid"])
+    if tty not in ctx["iterm"]:
+        return None, "%s is not in an iTerm2 tab" % name
+    return tty, None
 
 
 def reporter(r):
@@ -392,6 +413,11 @@ def build_records(paths, now, warnings, ppids=None, failed=None):
         if isinstance(g.get("pid"), int):
             r["pid"] = g["pid"]
         r["registry_state"] = g.get("status")
+        r["proc_start"] = g.get("procStart")
+        r["parked_job_id"] = g["parkedJobId"] if isinstance(g.get("parkedJobId"), str) and g["parkedJobId"] else None
+        r["registry_job_id"] = g["jobId"] if isinstance(g.get("jobId"), str) and g["jobId"] else None
+        if isinstance(g.get("jobId"), str) and g["jobId"]:
+            r["job_id"] = g["jobId"]
         r["name_since"] = to_epoch(g.get("nameSince"))
         r["state_since"] = to_epoch(g.get("statusUpdatedAt"))
         r["activity"] += [to_epoch(g.get("statusUpdatedAt")), to_epoch(g.get("updatedAt"))]
@@ -399,7 +425,7 @@ def build_records(paths, now, warnings, ppids=None, failed=None):
     for r in by_key.values():
         r["pid_alive"] = pid_alive(r["pid"])
         job = None
-        if r["kind"] == "background" and not r["pid_alive"]:
+        if r["kind"] in ("background", "bg") and not r["pid_alive"]:
             job = read_job(paths["jobs"], r["job_id"])
         if job:
             r["job_state"] = job["state"]
@@ -423,8 +449,40 @@ def build_records(paths, now, warnings, ppids=None, failed=None):
             if sf.get("unnamed") is not True and r["name"] != name and r.get("name_since"):
                 r["renamed_from"] = (name, r["name_since"])
 
+    # A parked terminal and its job have different session IDs. The job owns the work and its status;
+    # only a unique live interactive holder can supply the terminal for that job.
+    from . import procbind
+    holders = {}
+    for r in by_key.values():
+        job_id = r.get("parked_job_id")
+        expected = procbind._record_time(r.get("proc_start"))
+        started = procbind.start_time(r["pid"]) if r["pid_alive"] and job_id else None
+        if (r["pid_alive"] and r["kind"] == "interactive" and job_id
+                and expected is not None and started is not None and abs(started - expected) <= 2):
+            holders.setdefault(job_id, []).append(r)
+    jobs = {}
+    for r in by_key.values():
+        job_id = r.get("registry_job_id")
+        if r["pid_alive"] and r["kind"] in ("background", "bg") and job_id:
+            jobs.setdefault(job_id, []).append(r)
+    linked = set()
+    for r in by_key.values():
+        job_id = r.get("registry_job_id")
+        if (r["pid_alive"] and r["kind"] in ("background", "bg") and job_id
+                and len(holders.get(job_id, [])) == 1 and len(jobs.get(job_id, [])) == 1):
+            holder = holders[job_id][0]
+            if (holder is not r and isinstance(holder.get("sessionId"), str) and holder["sessionId"]
+                    and isinstance(r.get("sessionId"), str) and r["sessionId"]
+                    and holder["sessionId"] != r["sessionId"] and id(holder) not in linked):
+                r["terminal_pid"] = holder["pid"]
+                r["terminal_session_id"] = holder["sessionId"]
+                r["terminal_record"] = holder
+                linked.add(id(holder))
+
     records = []
     for r in by_key.values():
+        if id(r) in linked:
+            continue
         if not isinstance(r["name"], str) or not r["name"]:
             continue
         state = (r.get("registry_state") if r["pid_alive"] else None) \
@@ -455,7 +513,8 @@ def classify(records, now, window_s, show_all):
         if r["live"] and r["state"] in NEEDS_STATES:
             sections["needs"].append(r)
             used.add(id(r))
-        has_q = isinstance(sf.get("questions"), list) and sf["questions"]
+        statuses = [sf, (r.get("terminal_record") or {}).get("status") or {}]
+        has_q = any(isinstance(s.get("questions"), list) and s["questions"] for s in statuses)
         if has_q:
             sections["questions"].append(r)
             used.add(id(r))
@@ -596,9 +655,10 @@ def make_row(r, now):
         ((c, now - (c["state_since"] or now)) for c in live_kids if c["state"] in NEEDS_STATES),
         key=lambda t: -t[1])
     qs, q_helpers, q_keys, q_tell, seen = [], [], [], [], {}
-    for src in [r] + r["children"]:
-        helper = None if src is r else src
-        tag = None if src is r else clean(src["name"])
+    terminal_record = r.get("terminal_record")
+    for src in [r] + ([terminal_record] if terminal_record else []) + r["children"]:
+        helper = None if src is r or src is terminal_record else src
+        tag = None if helper is None else clean(src["name"])
         for text, since, qid in questions_of((src["status"] or {}).get("questions")):
             qs.append((text, since, tag))
             q_helpers.append(helper)
@@ -657,9 +717,11 @@ def build_view(sections, now, horizon_days=DEFAULT_HORIZON_DAYS, stale=(), holds
 
     def reported(r, label):
         out = []
-        for src in [r] + r["children"]:
+        terminal_record = r.get("terminal_record")
+        for src in [r] + ([terminal_record] if terminal_record else []) + r["children"]:
             for i in session_upcoming(src["status"] or {}, label, up_warnings):
-                i["key"] = item_key(r.get("sessionId") or "name-" + label, i)
+                sid = src.get("sessionId") if src is terminal_record else r.get("sessionId")
+                i["key"] = item_key(sid or "name-" + label, i)
                 # Which row the item is shown under (the top-level session's) and who reported it
                 # (that session or one of its helpers) are two facts, kept apart.
                 i["home"], i["owner"] = ident(r), reporter(src)
