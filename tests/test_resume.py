@@ -268,6 +268,14 @@ class MatchTests(unittest.TestCase):
                  "persona": None}
         self.assertEqual(resume.match("abcdef12-", [title], [wanted, title]), [wanted])
 
+    def test_unmatched_hex_query_finds_only_an_exact_custom_title(self):
+        rows = [{"sid": "12345678-0000-4000-8000-000000000001", "name": "deadbeef",
+                 "source_named": True, "persona": None},
+                {"sid": "23456789-0000-4000-8000-000000000002", "name": "deadbeef planning",
+                 "source_named": True, "persona": None}]
+        self.assertEqual(resume.match("DEADBEEF", rows), rows[:1])
+        self.assertEqual(resume.match("deadbeee", rows), [])
+
 
 class HideSelectionTests(Tree):
     def test_bulk_preview_skips_startup_migration(self):
@@ -393,6 +401,22 @@ class HideSelectionTests(Tree):
         with mock.patch.object(data, "default_paths", return_value=self.paths), \
                 mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
             code = park.main(["abcdef12-", "--note", "waiting"])
+        self.assertEqual(code, 0, err.getvalue())
+        self.assertIn(wanted, park.load())
+
+    def test_hex_title_resolves_for_resume_hide_and_park(self):
+        wanted, _ = self.transcript("deadbeef")
+        self.transcript("deadbeef planning", slug="-b")
+        with mock.patch.object(resume, "go", return_value=0) as launch:
+            code, _out, err = self.call("DEADBEEF")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(launch.call_args.args[0]["sid"], wanted)
+        self.assertEqual(self.call("hide", "deadbeef")[0], 0)
+        self.assertEqual(config.load_state()[0]["resume_hidden"], [wanted])
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(data, "default_paths", return_value=self.paths), \
+                mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
+            code = park.main(["deadbeef", "--note", "waiting"])
         self.assertEqual(code, 0, err.getvalue())
         self.assertIn(wanted, park.load())
 

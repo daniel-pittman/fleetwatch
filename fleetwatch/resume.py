@@ -355,7 +355,7 @@ def match(query, entries, id_entries=None):
                  if e["sid"].casefold().startswith(q.casefold())]
         if found:
             return found
-        return [e for e in entries if e["name"].casefold() == q.casefold()]
+        return [e for e in entries if e.get("source_named", True) and e["name"].casefold() == q.casefold()]
     exact = [e for e in entries if e["name"].casefold() == q.casefold()]
     if exact:
         return exact
