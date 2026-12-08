@@ -230,7 +230,7 @@ def parked_terminal_problem(name, paths, pid, sid, terminal_pid, job_id):
             or not data.pid_alive(pid) or not data.pid_alive(terminal_pid)
             or any(r["sessionId"] != holders[0]["sessionId"] for r in on_terminal)):
         return "%s's parked job or terminal changed; pick again" % name
-    return None
+    return state_problem(name, paths, terminal_pid, holders[0]["sessionId"])
 
 
 def deliver(name, pid, sid, tty, text, paths, *, expected_state=None, terminal_pid=None, job_id=None):

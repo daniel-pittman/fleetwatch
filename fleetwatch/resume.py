@@ -306,8 +306,13 @@ def held_map(records):
     Live is what the rest of fleetwatch counts as live. A background session that `claude agents` lists is
     held even with no pid.
     """
-    return {r["sessionId"]: r for r in records if r["sessionId"]
-            and (r["live"] or (r["agent_kind"] == "background" and r.get("job_id")))}
+    held = {}
+    for r in records:
+        if r["sessionId"] and (r["live"] or (r["agent_kind"] == "background" and r.get("job_id"))):
+            held[r["sessionId"]] = r
+            if r["live"] and r.get("terminal_session_id"):
+                held[r["terminal_session_id"]] = r
+    return held
 
 
 def mark_held(entries, held):
