@@ -43,6 +43,38 @@ class StatusIntent(Tree):
         with open(self.target, "rb") as fh:
             return fh.read()
 
+    def test_untracked_wait_warning_follows_items_and_settings(self):
+        config = Path(self.tmp.name) / "config"
+        config.mkdir()
+        with mock.patch.dict(os.environ, {"FLEETWATCH_CONFIG_DIR": str(config)}):
+            code, _, err = self.command("working-on", "Waiting on YOU for the install check")
+            self.assertEqual(code, 0, err)
+            self.assertEqual(err.count("warning:"), 1)
+            self.assertIn('fleetwatch status todo add "..." --kind checkin --due <date>', err)
+            self.assertEqual(self.doc()["working_on"], "Waiting on YOU for the install check")
+
+            for field, item in (("upcoming", {"what": "Check install", "due": "2026-12-10"}),
+                                ("questions", {"q": "Is the install ready?"})):
+                with self.subTest(field=field):
+                    self.assertNotIn("warning:", self.write_status(
+                        {"working_on": "waiting on you", field: [item]})[2])
+                    self.assertEqual(self.command("working-on", "waiting on you")[2], "")
+                    if field == "upcoming":
+                        self.assertEqual(self.command("todo", "done", "Check install")[0], 0)
+                    else:
+                        self.assertEqual(self.command("question", "answer", "Is the install ready?")[0], 0)
+            self.assertEqual(self.command("working-on", "Reviewing the install")[2], "")
+            self.assertNotIn("warning:", self.write_status({"working_on": "Reviewing the install"})[2])
+
+            code, _, err = self.write_status({"working_on": "waiting for you"})
+            self.assertEqual(code, 0, err)
+            self.assertEqual(err.count("warning:"), 1)
+            self.assertEqual(self.doc()["working_on"], "waiting for you")
+            (config / "settings.toml").write_text('[status]\nwaiting_phrases = ["awaiting your signoff"]\n')
+            self.assertIn("warning:", self.command("working-on", "Awaiting your signoff")[2])
+            (config / "settings.toml").write_text("[status]\nwaiting_phrases = []\n")
+            self.assertNotIn("warning:", self.write_status({"working_on": "waiting on you"})[2])
+
     def test_scope_commands_round_trip(self):
         self.command("working-on", "Keep this")
         self.assertEqual(self.command("scope"), (0, "Scope: all areas on\n", ""))

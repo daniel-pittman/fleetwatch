@@ -23,6 +23,9 @@ it, because a guess could scrub less than you asked for or rename every stored e
                                       # default "all". Overdue, due-today and undated items always
                                       # show. `--once` and `--json` keep their own --horizon window
 
+    [status]
+    waiting_phrases = ["waiting on you"] # case-insensitive phrases in working_on; [] disables warnings
+
     [iterm]
     jump_window = false               # skip the second hotkey profile (Control-Shift-D, `fleetwatch
                                       # jump`) that `fleetwatch iterm install` writes; default true
@@ -336,6 +339,27 @@ DEFAULT_HEARTBEAT_PATTERNS = ("HEARTBEAT", "^Heartbeat:")
 DEFAULT_AUTOMATED_PREFIXES = ("Review this change for security vulnerabilities", "Reply with only")
 DEFAULT_RULE_PACKS = ("education",)
 DEFAULT_PROTECTED_GROUPS = ("ferpa",)
+DEFAULT_WAITING_PHRASES = ("waiting on you", "waiting for you", "needs your", "your call",
+                           "your ok", "your approval")
+
+
+def waiting_phrases(raw=None):
+    """Configured status wait phrases, extending the defaults; [] disables matching."""
+    raw = load() if raw is None else raw
+    table = raw.get("status")
+    value = table.get("waiting_phrases") if isinstance(table, dict) else None
+    if value == []:
+        return ()
+    if not isinstance(value, list) or not all(isinstance(p, str) and p.strip() for p in value):
+        return DEFAULT_WAITING_PHRASES
+    return DEFAULT_WAITING_PHRASES + tuple(p.strip() for p in value)
+
+
+def untracked_wait(doc, raw=None):
+    """True when working_on asks the person to act without an upcoming item or question."""
+    working = doc.get("working_on")
+    return (isinstance(working, str) and not doc.get("upcoming") and not doc.get("questions")
+            and any(phrase.casefold() in working.casefold() for phrase in waiting_phrases(raw)))
 
 
 def is_protected(group, protected):

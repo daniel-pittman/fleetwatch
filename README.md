@@ -97,6 +97,9 @@ fleetwatch runs five background jobs, as launchd agents on macOS (in `~/Library/
 uses sudo to stream the final bytes into a root-owned temporary file beside the policy, then
 atomically replace it. `--dry-run` prints the diff without changing the file. Enforcing a group
 also pins its current index names in the policy; `release GROUP` removes those pins.
+Indexes added to the group later, including indexes moved into it by editing the registry, need
+`fleetwatch presence enforce GROUP` again. `fleetwatch index add` warns about an unpinned index,
+and `fleetwatch doctor` lists unpinned indexes in enforced groups.
 `fleetwatch presence enforce --index NAME` pins one index by name.
 `fleetwatch presence grant GROUP --reader OTHER_GROUP` or `--extra-reader INDEX=SESSION`
 adds read grants for that group; `revoke` removes a grant, and `release` removes enforcement.
@@ -207,6 +210,9 @@ The hint line at the bottom of each tab names that tab's main keys, Ctrl-K and C
 Keys: up/down or `j`/`k` move, PgUp/PgDn and the wheel scroll, Enter (or `g`) jumps to the row's session in iTerm2 (an item shared by several sessions first asks which one), `t` types a message into the Claude Code prompt of the session the row is about (see Send a message to a session), Ctrl-T sends that session the review message and jumps to it, Space toggles a row open or closed (right arrow opens, left arrow closes), `e` and `c` open and close every row in the tab, `z` flips between all open and all closed, `s` changes the tab's sort order, `G` groups every tab by project folder (on Your to-dos it cycles by day, by project folder and no groups), `m` moves the highlighted session to another group, `/` finds a row on the current tab and Ctrl-K finds a live session from any tab (see Find a row), `P` prunes finished sessions' status files (see Prune), `p` parks the highlighted session and `u` unparks it, `S` snoozes and `x` marks done the highlighted to-do (and on a to-do `u` shows or hides the snoozed and done items instead, see Snooze and done), `i` shows a Resume row's details, `r` refreshes now, on the Settings tab Enter edits the highlighted option, `r` resets it, `R` resets every option the tab manages and `p` previews it (see The Settings tab), `y` copies a command on the Indexes tab (the row's next step, or a search command for a healthy index), `?` shows help, `q` or Ctrl-C quits. In the hotkey window, Control-Shift-F hides the window and `q` quits fleetwatch (Ctrl-C quits too, and the next hotkey press opens a fresh window). Closing the board's window ends it, and so do SIGTERM and SIGHUP.
 
 When Claude Code moves an interactive session into a background job, the live pair appears as one row. Its state, status and questions come from the background job; Enter and the finder jump to the original interactive terminal. `t` and Ctrl-T use that terminal too. A background job without a live interactive terminal keeps its own row. Enter, `t` and Ctrl-T then show `claude attach <job id>` on the status line.
+
+This terminal and background job linking is available on macOS only: it needs the process start time,
+which fleetwatch cannot obtain on other platforms.
 
 `?` opens the key list reflowed to the terminal: it wraps each description under its key and scrolls (arrows, `j`/`k`, PgUp/PgDn, Home/End), so every line is reachable at 80 by 24. Esc, `q` or `?` closes it.
 
@@ -598,6 +604,12 @@ fleetwatch status question pull --all --from "Billing API"
 fleetwatch status clear --upcoming
 fleetwatch status clear --questions
 ```
+
+If a new `working_on` says it is waiting on you but has no `upcoming` item or question,
+`status working-on` and `write-status` save it and print one warning with a `status todo add`
+check-in command. The match ignores letter case. Add phrases with `[status] waiting_phrases`
+in `settings.toml`; the defaults are `waiting on you`, `waiting for you`, `needs your`,
+`your call`, `your ok` and `your approval`. Set `waiting_phrases = []` to disable the warning.
 
 `done`, `remove` and `answer` accept an item ID prefix of at least four characters or a unique part of its text. An empty or ambiguous match is refused, with candidates listed. `todo remove` and `clear` are intentional removals. `fleetwatch status clear --upcoming` explicitly clears every `upcoming` item without `--drop`. Use `show` first to review the current file.
 

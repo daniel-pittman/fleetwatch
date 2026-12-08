@@ -8,7 +8,7 @@ import sys
 import time
 from datetime import datetime
 
-from . import data, prune, write_status
+from . import data, prune, settings, write_status
 
 
 class _RemovedTheirs(argparse.Action):
@@ -552,11 +552,15 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
                 # No write, and no stopped session's file moved aside for a write that never happens.
                 print(message, file=out)
                 return 0
+            waiting_warning = args.command == "working-on" and settings.untracked_wait(doc)
             parked = _write(paths, writes, doc, aside, stamp, None) or []
             if not any(place is None for _, place in writes):
                 taken = []
             unmoved = write_status.carry_watch_state(taken + [old_sid for old_sid, _p, _c in parked], sid)
         print(message, file=out)
+        if waiting_warning:
+            print("fleetwatch status: warning: waiting on you, no to-do; add one with "
+                  'fleetwatch status todo add "..." --kind checkin --due <date>', file=err)
         for old_sid, path, items in parked:
             print(write_status.aside_line(old_sid, path), file=out)
             note = write_status.carried_note(old_sid, items)

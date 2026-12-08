@@ -98,6 +98,18 @@ def policy_checks():
     rows = [deps.Check("boundary policy", "trust", deps.WARN if rules.problems else deps.OK, detail)]
     rows += [deps.Check("boundary policy", "enforced group", deps.OK, group)
              for group in sorted(rules.enforced)]
+    if rules.trusted and rules.enforced:
+        from . import indexes
+        try:
+            registry = indexes.load_registry()
+            for name, entry in sorted(registry.get("indexes", {}).items()):
+                group = entry.get("group") if isinstance(entry, dict) else None
+                if policy.unpinned_group_index(name, group, rules):
+                    rows.append(deps.Check("boundary policy", "unpinned index", deps.WARN,
+                                           policy.unpinned_group_warning(name, group)))
+        except Exception as exc:
+            rows.append(deps.Check("boundary policy", "index pins", deps.WARN,
+                                   "could not read index registry: %s" % deps._first_line(exc)))
     rows.append(deps.Check("boundary policy", "pinned key", deps.OK,
                            hashlib.sha256(rules.public_key).hexdigest()[:16]
                            if rules.public_key else "not configured"))
