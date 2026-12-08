@@ -47,8 +47,14 @@ fleetwatch has three layers. Each one reads less than the one above it needs to 
   presets, Monday-first calendar and `status todo edit --snooze` use the same local date rules.
 - **Convert** (`v` on Needs you or Your to-dos) moves a question to a dated to-do after the
   date picker, or raises a to-do as a question immediately. The owning status file is locked and
-  checked by session ID and name, as for `x`. The ID, text, `since` and `moved_from` travel with
-  the item. Upcoming items may hold the same optional ISO 8601 `since` as questions.
+  checked by session ID and name, as for `x`, and the item is found there by its ID (or, for a
+  question without one, its text and time) at its place in the raw list. A Needs-you task row carries
+  the keys its own sessions reported, so it converts only that session's copy; a merged Your to-dos
+  row, a held row, and a to-do of a session Needs you lists as not running (its question would not
+  show) are refused before anything is written. The ID, text, `since` and `moved_from` travel with the item,
+  which gets `converted_at`; a later full write that resends the old form keeps the converted one.
+  The owner's `updated` is not touched. Upcoming items may hold the same optional ISO 8601 `since`
+  as questions.
 - **Tab filters** (`f`) keep one choice per tab in board memory for this run. A restart resets
   them to all. The board selects source rows before sorting and grouping, so empty groups are
   omitted and sort, fold and cursor state compose with the filter. The picker counts each option

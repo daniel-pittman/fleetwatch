@@ -27,6 +27,7 @@ HELP_NAME = {
 EVERY_TAB = ("⌃K", "?", "q")
 ROW_TABS = ("⏎", "⌃T", "t", "/")
 TODO_TABS_AT_100 = ("S", "x")      # snooze and done work on Needs you and Your to-dos
+CONVERT_AT_100 = ("v",)  # convert, on Your to-dos while nothing is held; Needs you drops it for its filter
 SETTINGS_TAB = ("⏎", "r", "R", "p")     # edit, reset, reset all and preview, at every width
 SIZES = ((80, 24), (100, 30))
 HINT_KEY_IN_HELP = {"⏎": "Enter", "␣": "Space", "⌃K": "Ctrl-K", "⌃T": "Ctrl-T", "⌃⇧F": "Ctrl-Shift-F"}
@@ -93,6 +94,8 @@ class Footer(unittest.TestCase):
                             wanted = EVERY_TAB + (ROW_TABS if tab < views.RESUME_TAB else ())
                             if size[0] >= 100 and tab in (0, views.TODO_TAB):
                                 wanted += TODO_TABS_AT_100
+                            if size[0] >= 100 and tab == views.TODO_TAB and not with_hold:
+                                wanted += CONVERT_AT_100
                             if tab == views.SETTINGS_TAB:
                                 wanted += SETTINGS_TAB
                             keys = {hint.split(" ")[0] for hint in text.split("  ")}

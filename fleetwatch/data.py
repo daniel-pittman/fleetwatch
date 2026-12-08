@@ -843,13 +843,18 @@ def attach_tasks(timeline, by_home, now):
         for home, owner in row["owners"]:
             x = by_home.get(home)
             if x is not None:
-                owners = placed.setdefault(id(x), (x, []))[1]
+                owners = placed.setdefault(id(x), (x, [], []))[1]
                 if owner not in owners:
                     owners.append(owner)
-        for x, owners in placed.values():
+        for home, key in row.get("home_keys", ()):
+            x = by_home.get(home)
+            if x is not None:
+                placed.setdefault(id(x), (x, [], []))[2].append(key)
+        for x, owners, own_keys in placed.values():
             x["tasks"].append({"kind": kind, "what": row["what"], "due": row["due"],
                                "has_time": row["has_time"], "item": row["kind"],
-                               "keys": list(row.get("keys", ())), "id": dedup_key(row), "owners": owners})
+                               "keys": list(row.get("keys", ())), "own_keys": own_keys,
+                               "id": dedup_key(row), "owners": owners})
     order = {k: i for i, k in enumerate(TASK_KINDS)}
     for x in by_home.values():
         x["tasks"].sort(key=lambda t: (order[t["kind"]], t["due"].timestamp() if t["due"] else 0,
@@ -1019,12 +1024,15 @@ def build_timeline(items, now, horizon_days=DEFAULT_HORIZON_DAYS):
         key = dedup_key(it)
         # (the row it is shown under, who reported it), for an item whose reader said; see reported().
         own = [(it["home"], it["owner"])] if it.get("owner") else []
+        # (the row it is shown under, its hold key): which of a merged row's keys each row contributed.
+        homed = [(it["home"], it["key"])] if it.get("home") and it.get("key") else []
         if key not in merged:
             merged[key] = dict(it, sessions=[it["session"]], keys=[it["key"]] if it.get("key") else [],
-                               owners=own)
+                               owners=own, home_keys=homed)
             continue
         row = merged[key]
         row["owners"] += [o for o in own if o not in row["owners"]]
+        row["home_keys"] += [k for k in homed if k not in row["home_keys"]]
         if it.get("key") and it["key"] not in row["keys"]:
             row["keys"].append(it["key"])
         if it["session"] not in row["sessions"]:

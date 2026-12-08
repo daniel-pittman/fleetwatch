@@ -241,7 +241,7 @@ class BoardConvert(unittest.TestCase):
                 await pilot.press("v")
                 self.assertIsInstance(board.screen, app.SnoozeScreen,
                                       (board.active, board.status_text, type(board.screen).__name__))
-                chosen = board.screen.options[0][2].isoformat()
+                chosen = next(day for key, _label, day in board.screen.options if key == "1").isoformat()
                 await pilot.press("1")
                 await settle(pilot, lambda: json.loads(self.path.read_text()).get("upcoming", []), "conversion")
                 item = json.loads(self.path.read_text())["upcoming"][0]
@@ -259,3 +259,178 @@ class BoardConvert(unittest.TestCase):
                 await settle(pilot, lambda: any(n.question for n in walk(board.lists[0].nodes)), "question row")
 
         asyncio.run(go())
+
+
+class BoardConvertRefusals(unittest.TestCase):
+    """v converts exactly the highlighted item of exactly one session, or writes nothing."""
+
+    UPDATED = "2026-10-18T13:00:00-06:00"
+
+    def setUp(self):
+        self.world = test_app.World(bare=True)
+        self.addCleanup(self.world.close)
+        self.home = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(mock.patch.dict(os.environ, {"HOME": self.home}))
+        self.today = datetime.fromtimestamp(test_app.standin.NOW, data.LOCAL_TZ).date().isoformat()
+        self.folder = Path(self.world.paths["status"])
+
+    def session(self, name, sid, fname, registered=True, **fields):
+        if registered:
+            self.world.reg(name, sid)
+        self.world.status(fname, session=name, sessionId=sid, updated=self.UPDATED, **fields)
+
+    def files(self):
+        return {p.name: p.read_bytes() for p in sorted(self.folder.glob("*.json"))}
+
+    def doc(self, fname):
+        return json.loads((self.folder / fname).read_text())
+
+    def run_board(self, steps, paths="world"):
+        async def go():
+            board = app.FleetwatchApp(self.world.snapshot, 3600,
+                                      paths=self.world.paths if paths == "world" else paths)
+            async with board.run_test(size=(120, 40)) as pilot:
+                await settle(pilot, lambda: board.refreshes, "the first refresh")
+                await pilot.pause()
+                await steps(board, pilot)
+        asyncio.run(go())
+
+    async def highlight(self, board, pilot, tab, match):
+        await pilot.press(str(tab + 1))
+        await pilot.press("e")
+        node = next(n for n in walk(board.lists[tab].nodes) if match(n))
+        board.lists[tab].move_to(node.key)
+        self.assertEqual(board.current.current().key, node.key)
+        return node
+
+    def test_blank_and_legacy_questions_ahead_of_the_target(self):
+        self.session("Sample Project", "sample-sid", "sample-project.json",
+                     questions=["", "Pick a color?", {"q": "Pick a size?"}, {"id": "bbbb2222", "q": "Pick a venue?"}])
+
+        async def steps(board, pilot):
+            await self.highlight(board, pilot, 0, lambda n: n.question and "venue" in n.head.plain)
+            await pilot.press("v")
+            self.assertIsInstance(board.screen, app.SnoozeScreen)
+            await pilot.press("1")
+            await settle(pilot, lambda: self.doc("sample-project.json").get("upcoming"), "the conversion")
+
+        self.run_board(steps)
+        doc = self.doc("sample-project.json")
+        self.assertEqual([(x["id"], x["what"]) for x in doc["upcoming"]], [("bbbb2222", "Pick a venue?")])
+        self.assertEqual([x["q"] for x in doc["questions"]], ["", "Pick a color?", "Pick a size?"])
+        self.assertEqual(doc["updated"], self.UPDATED)
+
+    def test_an_id_inside_another_question_is_not_a_second_match(self):
+        self.session("Sample Project", "sample-sid", "sample-project.json",
+                     questions=[{"id": "abcd1234", "q": "Pick a color?"},
+                                {"id": "eeee5555", "q": "Is build abcd1234 the one?"}])
+
+        async def steps(board, pilot):
+            await self.highlight(board, pilot, 0, lambda n: n.question and "color" in n.head.plain)
+            await pilot.press("v")
+            await pilot.press("1")
+            await settle(pilot, lambda: self.doc("sample-project.json").get("upcoming"), "the conversion")
+
+        self.run_board(steps)
+        doc = self.doc("sample-project.json")
+        self.assertEqual([x["id"] for x in doc["upcoming"]], ["abcd1234"])
+        self.assertEqual([x["id"] for x in doc["questions"]], ["eeee5555"])
+
+    def two_sessions(self):
+        for name, sid, fname, ident in (("Alpha Project", "alpha-sid", "alpha-project.json", "aaaa1111"),
+                                        ("Beta Project", "beta-sid", "beta-project.json", "bbbb1111")):
+            self.session(name, sid, fname, upcoming=[{"id": ident, "what": "Review notes", "due": self.today,
+                                                      "kind": "todo"}])
+
+    def test_a_merged_row_is_refused_and_nothing_is_written(self):
+        self.two_sessions()
+        before = self.files()
+
+        async def steps(board, pilot):
+            node = await self.highlight(board, pilot, 1, lambda n: n.todo and n.todo[1] == "Review notes")
+            self.assertEqual(len(node.todo[0]), 2)
+            await pilot.press("v")
+            self.assertIn("this row combines 2 sessions' items", board.status_text)
+
+        self.run_board(steps)
+        self.assertEqual(self.files(), before)
+
+    def test_an_expanded_session_row_converts_only_its_own_item(self):
+        self.two_sessions()
+        beta = (self.folder / "beta-project.json").read_bytes()
+
+        async def steps(board, pilot):
+            node = await self.highlight(board, pilot, 0, lambda n: n.todo and n.session == "Alpha Project")
+            self.assertEqual(len(node.todo[0]), 2)
+            await pilot.press("v")
+            await settle(pilot, lambda: self.doc("alpha-project.json").get("questions"), "the conversion")
+            self.assertEqual(board.status_text, "raised to-do aaaa1111 as a question")
+
+        self.run_board(steps)
+        alpha = self.doc("alpha-project.json")
+        self.assertEqual([x["id"] for x in alpha["questions"]], ["aaaa1111"])
+        self.assertEqual(alpha["upcoming"], [])
+        self.assertEqual(alpha["updated"], self.UPDATED)
+        self.assertEqual((self.folder / "beta-project.json").read_bytes(), beta)
+
+    def test_a_todo_of_a_session_that_is_not_running_is_not_raised(self):
+        self.session("Finished Project", "fin-sid", "finished-project.json", registered=False,
+                     upcoming=[{"id": "ffff1111", "what": "Send the form", "due": self.today, "kind": "todo"}])
+        before = self.files()
+
+        async def steps(board, pilot):
+            await self.highlight(board, pilot, 1, lambda n: n.todo and n.todo[1] == "Send the form")
+            await pilot.press("v")
+            self.assertEqual(board.status_text, "its session is not running; its questions would not show")
+
+        self.run_board(steps)
+        self.assertEqual(self.files(), before)
+
+    def test_a_held_todo_is_not_raised(self):
+        self.session("Sample Project", "sample-sid", "sample-project.json",
+                     upcoming=[{"id": "abcd1234", "what": "Send the form", "due": self.today, "kind": "todo",
+                                "snoozed_until": "2099-01-05"}])
+        before = self.files()
+
+        async def steps(board, pilot):
+            await pilot.press("2")
+            await pilot.press("u")
+            await settle(pilot, lambda: any(n.held for n in walk(board.lists[1].nodes)), "the held rows")
+            node = next(n for n in walk(board.lists[1].nodes) if n.held)
+            board.lists[1].move_to(node.key)
+            await pilot.press("v")
+            self.assertEqual(board.status_text, "unsnooze or un-done it first (u shows held items)")
+
+        self.run_board(steps)
+        self.assertEqual(self.files(), before)
+
+    def test_without_a_status_folder_v_refuses(self):
+        self.session("Sample Project", "sample-sid", "sample-project.json",
+                     upcoming=[{"id": "abcd1234", "what": "Send the form", "due": self.today, "kind": "todo"}])
+        before = self.files()
+
+        async def steps(board, pilot):
+            await self.highlight(board, pilot, 1, lambda n: n.todo and n.todo[1] == "Send the form")
+            await pilot.press("v")
+            self.assertEqual(board.status_text, "no status folder is known; convert with fleetwatch status")
+
+        self.run_board(steps, paths=None)
+        self.assertEqual(self.files(), before)
+
+    def test_the_due_date_picker_is_titled_and_offers_today(self):
+        self.session("Sample Project", "sample-sid", "sample-project.json",
+                     questions=[{"id": "abcd1234", "q": "Pick a color?"}])
+
+        async def steps(board, pilot):
+            await self.highlight(board, pilot, 0, lambda n: n.question)
+            await pilot.press("v")
+            self.assertIsInstance(board.screen, app.SnoozeScreen)
+            title = str(board.screen.query("Static").first().render())
+            self.assertTrue(title.startswith("Due date for: Pick a color?"), title)
+            self.assertEqual(board.screen.options[0][:2], ("0", "today"))
+            await pilot.press("0")
+            await settle(pilot, lambda: self.doc("sample-project.json").get("upcoming"), "the conversion")
+
+        self.run_board(steps)
+        today = datetime.now(data.LOCAL_TZ).date().isoformat()
+        self.assertEqual(self.doc("sample-project.json")["upcoming"][0]["due"], today)

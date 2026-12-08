@@ -187,6 +187,7 @@ class Node:
     head_shut: Text = None                         # shown instead of head while the row is closed
     head_forms: tuple = ()                         # candidate head Texts, widest first, picked to fit width
     todo: tuple = None                             # an item row: (hold keys, what), for snooze and done
+    own_keys: tuple = None                         # a Needs-you task: the keys this row's sessions reported, for v
     due: object = None                             # local due date shown by the snooze calendar
     held: str = None                               # a hidden item shown on request: "snoozed" or "done"
     setting: tuple = None                          # a Settings row: (section, key) of its option
@@ -330,7 +331,7 @@ def needs_nodes(view, now, sort="oldest"):
                              (t["what"], RED if red else DIM if t["kind"] == "undated" else "")])
             kids.append(Node(node_key("needs", own, "t", t["id"]), kid, session=x["name"], sid=sid,
                              ended=gone, tell=tuple(t["owners"]), hang=2, todo=(tuple(t["keys"]), t["what"]),
-                             due=t["due"]))
+                             due=t["due"], own_keys=tuple(t.get("own_keys", ()))))
         width = len(str(n_q))
         for i, (text, since, tag) in enumerate(x["qs"], 1):
             lead = "%*d. " % (width, i)

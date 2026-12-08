@@ -820,7 +820,7 @@ class CalendarDays(Static):
 
     can_focus = True
 
-    def show_month(self, month, today, selected, due):
+    def show_month(self, month, first, selected, due):
         weeks = calendar.Calendar(firstweekday=0).monthdatescalendar(month.year, month.month)
         self.days = []
         lines = Text()
@@ -830,7 +830,7 @@ class CalendarDays(Static):
                 in_month = day.month == month.month
                 cells.append(day if in_month else None)
                 label = ("%2d%s " % (day.day, "*" if day == due else " ")) if in_month else "    "
-                style = "reverse" if day == selected else "dim" if day <= today else ""
+                style = "reverse" if day == selected else "dim" if day < first else ""
                 lines.append(label, style=style)
             self.days.append(cells)
             lines.append("\n")
@@ -856,20 +856,29 @@ class SnoozeScreen(ModalScreen):
     """
     BINDINGS = [Binding("escape", "cancel", show=False)]
 
-    def __init__(self, what, now, due=None, clock=None):
+    def __init__(self, what, now, due=None, clock=None, title="Snooze", allow_today=False):
         super().__init__()
         self.what, self.now, self.due = what, now, due
+        self.title, self.allow_today = title, allow_today
         self.clock = clock or time.time
         self.today = datetime.fromtimestamp(now, holds.LOCAL_TZ).date()
-        self.selected = self.today + timedelta(days=1)
+        self.selected = self.earliest()
         self.month = self.selected.replace(day=1)
         self.mode = "list"
         self.options = self._options()
 
+    def earliest(self):
+        """The first day the picker accepts: tomorrow for a snooze, today for a due date."""
+        return self.today + timedelta(days=0 if self.allow_today else 1)
+
+    def choose(self):
+        return "Choose today or a later date" if self.allow_today else "Choose a date after today"
+
     def _options(self):
+        today = (("0", "today", 0),) if self.allow_today else ()
         self.options = tuple((key, label, self.today + timedelta(days=days))
-                             for key, label, days in (("1", "1 day", 1), ("2", "2 days", 2),
-                                                      ("3", "3 days", 3), ("w", "1 week", 7))) + (
+                             for key, label, days in today + (("1", "1 day", 1), ("2", "2 days", 2),
+                                                              ("3", "3 days", 3), ("w", "1 week", 7))) + (
             ("m", "next Monday", holds.next_monday(self.now)),)
         return self.options
 
@@ -880,7 +889,7 @@ class SnoozeScreen(ModalScreen):
 
     def compose(self):
         with VerticalScroll(id="picker"):
-            yield Static(Text("Snooze: %s" % self.what, style="bold", no_wrap=True, overflow="ellipsis"))
+            yield Static(Text("%s: %s" % (self.title, self.what), style="bold", no_wrap=True, overflow="ellipsis"))
             yield OptionList(*self._choice_options(), id="choices")
             with Vertical(id="calendar"):
                 yield Static("", id="month")
@@ -923,11 +932,11 @@ class SnoozeScreen(ModalScreen):
         elif self.mode == "calendar":
             moves = {"left": -1, "right": 1, "up": -7, "down": 7}
             if event.key in moves:
-                self.selected = max(self.today + timedelta(days=1), self.selected + timedelta(days=moves[event.key]))
+                self.selected = max(self.earliest(), self.selected + timedelta(days=moves[event.key]))
             elif event.key in ("pageup", "pagedown"):
                 delta = -1 if event.key == "pageup" else 1
                 year, month = divmod(self.selected.year * 12 + self.selected.month - 1 + delta, 12)
-                self.selected = max(self.today + timedelta(days=1), date(
+                self.selected = max(self.earliest(), date(
                     year, month + 1, min(self.selected.day, calendar.monthrange(year, month + 1)[1])))
             elif event.key == "t":
                 self.selected = self.today + timedelta(days=1)
@@ -951,7 +960,7 @@ class SnoozeScreen(ModalScreen):
 
     def draw_calendar(self):
         self.query_one("#month", Static).update(self.month.strftime("%B %Y"))
-        self.query_one("#days", CalendarDays).show_month(self.month, self.today, self.selected, self.due)
+        self.query_one("#days", CalendarDays).show_month(self.month, self.earliest(), self.selected, self.due)
         self.query_one("#days").scroll_visible()
 
     def calendar_pick(self, day):
@@ -967,14 +976,14 @@ class SnoozeScreen(ModalScreen):
             choices = self.query_one("#choices", OptionList)
             choices.clear_options()
             choices.add_options(self._choice_options())
-            self.selected = max(self.selected, today + timedelta(days=1))
+            self.selected = max(self.selected, self.earliest())
             self.month = self.selected.replace(day=1)
             self.draw_calendar()
-            self.query_one("#notice", Static).update("The day changed. Choose a date after today.")
+            self.query_one("#notice", Static).update("The day changed. %s." % self.choose())
             self.query_one("#notice").display = True
             return
-        if day <= today:
-            self.query_one("#notice", Static).update("Choose a date after today.")
+        if day < self.earliest():
+            self.query_one("#notice", Static).update(self.choose() + ".")
             self.query_one("#notice").display = True
             return
         self.dismiss(holds.day_start(day))
@@ -3337,8 +3346,9 @@ class FleetwatchApp(ReviewGate, App):
             if not isinstance(entries, list):
                 continue
             if source == "question":
-                indices = [i for i, (_text, _since, key) in enumerate(data.questions_of(entries))
-                           if key == identity]
+                # Each entry's identity on its own, so the index is the raw list's: questions_of skips blanks.
+                indices = [i for i, entry in enumerate(entries)
+                           if any(key == identity for _text, _since, key in data.questions_of([entry]))]
             else:
                 indices = [i for i, item in enumerate(entries)
                            if isinstance(item, dict) and item.get("id") == identity]
@@ -3449,24 +3459,44 @@ class FleetwatchApp(ReviewGate, App):
         return None
 
     def _write_conversion_file(self, owner, source, due=None):
+        """Convert the one item `owner` names in place. `updated` is the owner's own promise under
+        cadence_min, so this write leaves it alone, as _write_hold_file does."""
         sid = owner[0]
         with write_status.locked(self.paths["status"]):
             found = self._owned_status_item(owner, source)
             if found is None:
                 raise write_status.StatusError("item no longer has one owning status file", 2)
             path, doc, index = found
+            # ensure_ids keeps every entry in its place, so the index still names the found item.
             write_status.ensure_ids(doc)
-            field = "questions" if source == "question" else "upcoming"
-            item_id = doc[field][index]["id"]
-            message = status.convert_item(doc, source, item_id, due)
-            doc["updated"] = datetime.now().astimezone().isoformat(timespec="seconds")
+            message = status.convert_at(doc, source, index, due)
             write_status.write_document_at(path, doc, sid)
             return message
+
+    def _shows_questions(self, owner):
+        """Whether a question in the owner's file would show on Needs you: its file is read by a
+        session row (data.make_row), not only by a row for a session that is not running."""
+        sid, name, _item = owner
+        for key in ("needs", "questions", "quiet", "working", "idle"):
+            for rec in self.snapshot.sections.get(key, ()):
+                if rec.get("parent") is not None or data.looks_generated(rec):
+                    continue
+                for src in [rec] + ([rec["terminal_record"]] if rec.get("terminal_record") else []) + rec.get("children", []):
+                    sf = src.get("status") or {}
+                    if not src.get("file_only") and sf.get("sessionId") == sid and sf.get("session") == name:
+                        return True
+        return False
 
     def action_convert(self):
         node = self.current.current()
         if self.active not in (0, views.TODO_TAB) or node is None or (not node.question and not node.todo):
             self.say("v works on a question or to-do on Needs you or Your to-dos")
+            return
+        if not self.paths or not self.paths.get("status"):
+            self.say("no status folder is known; convert with fleetwatch status")
+            return
+        if node.held:
+            self.say("unsnooze or un-done it first (u shows held items)")
             return
         if node.question:
             question = self._question_owner(node)
@@ -3487,21 +3517,33 @@ class FleetwatchApp(ReviewGate, App):
                 self.refresh_now()
                 self.say(message)
 
-            self.push_screen(SnoozeScreen(what, time.time()), chosen)
+            self.push_screen(SnoozeScreen(what, time.time(), title="Due date for", allow_today=True), chosen)
             return
-        owners = [self.holds.owners.get(key) for key in node.todo[0]]
-        owners = list(dict.fromkeys(owner for owner in owners if owner))
-        if len(owners) != len(node.todo[0]) or not owners:
-            self.say("could not identify every to-do's owning status file")
+        # A Needs-you task converts only what its own row's sessions reported; Your to-dos merges every
+        # session's copy of an item into one row, so that row may name several.
+        keys = node.own_keys if node.own_keys is not None else node.todo[0]
+        owners = [self.holds.owners.get(key) for key in keys]
+        sessions = {owner[:2] if owner else ("key", key) for key, owner in zip(keys, owners)}
+        if len(sessions) > 1:
+            self.say("this row combines %d sessions' items; convert from that session or with "
+                     "fleetwatch status" % len(sessions))
+            return
+        if len(keys) > 1:
+            self.say("this row combines %d items; convert one with fleetwatch status" % len(keys))
+            return
+        if not keys or owners[0] is None:
+            self.say("could not identify the to-do's owning status file")
+            return
+        if not self._shows_questions(owners[0]):
+            self.say("its session is not running; its questions would not show")
             return
         try:
-            messages = [self._write_conversion_file(owner, "todo") for owner in owners]
+            message = self._write_conversion_file(owners[0], "todo")
         except (write_status.StatusError, OSError, ValueError) as exc:
-            self.refresh_now()
             self.say("could not convert: %s" % data.clean(str(exc))[:80])
             return
         self.refresh_now()
-        self.say("; ".join(messages))
+        self.say(message)
 
     def action_snooze(self):
         node = self._todo_row("S")
