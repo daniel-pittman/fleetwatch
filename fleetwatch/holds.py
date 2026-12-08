@@ -1,4 +1,6 @@
 """Local fallback holds and status-file decisions for to-dos."""
+import calendar
+import re
 from datetime import date, datetime, time as time_cls, timedelta
 
 from .data import LOCAL_TZ
@@ -22,14 +24,61 @@ def next_monday(now):
 
 
 def parse_date(text, now):
-    """The date typed into the snooze box: YYYY-MM-DD, later than today. ValueError names what is wrong."""
+    """Read a snooze date in the local zone. A bare day clamps in a short next month."""
+    today = datetime.fromtimestamp(now, LOCAL_TZ).date()
+    value = text.strip().lower()
+    guidance = "use YYYY-MM-DD, 3d, 2w, fri, dec 15, 15 dec, 12/15 (US), or 15"
+    day = None
     try:
-        day = date.fromisoformat(text.strip())
-    except ValueError:
-        raise ValueError("type a date as YYYY-MM-DD") from None
-    if day <= datetime.fromtimestamp(now, LOCAL_TZ).date():
-        raise ValueError("pick a day after today")
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            day = date.fromisoformat(value)
+        elif match := re.fullmatch(r"(\d+)([dw])", value):
+            day = today + timedelta(days=int(match[1]) * (7 if match[2] == "w" else 1))
+        elif value in {name.lower(): i for i, name in enumerate(calendar.day_name)} or value in {
+                name.lower(): i for i, name in enumerate(calendar.day_abbr)}:
+            weekdays = {name.lower(): i for i, name in enumerate(calendar.day_name)}
+            weekdays.update({name.lower(): i for i, name in enumerate(calendar.day_abbr)})
+            day = today + timedelta(days=(weekdays[value] - today.weekday() - 1) % 7 + 1)
+        elif match := re.fullmatch(r"(\d{1,2})/(\d{1,2})", value):
+            day = _next_month_day(today, int(match[1]), int(match[2]))
+        elif match := re.fullmatch(r"(\d{1,2})", value):
+            number = int(match[1])
+            if not 1 <= number <= 31:
+                raise ValueError(guidance)
+            month, year = today.month, today.year
+            candidate = date(year, month, min(number, calendar.monthrange(year, month)[1]))
+            if candidate <= today:
+                month, year = (1, year + 1) if month == 12 else (month + 1, year)
+            day = date(year, month, min(number, calendar.monthrange(year, month)[1]))
+        else:
+            months = {name.lower(): i for i, name in enumerate(calendar.month_name) if name}
+            months.update({name.lower(): i for i, name in enumerate(calendar.month_abbr) if name})
+            match = re.fullmatch(r"([a-z]+)\s+(\d{1,2})|(\d{1,2})\s+([a-z]+)", value)
+            if match:
+                name, number = (match[1], match[2]) if match[1] else (match[4], match[3])
+                if name in months:
+                    day = _next_month_day(today, months[name], int(number))
+        if day is None:
+            raise ValueError(guidance)
+    except (ValueError, OverflowError):
+        raise ValueError(guidance) from None
+    if day <= today:
+        raise ValueError("pick a day after today; " + guidance)
     return day
+
+
+def _next_month_day(today, month, number):
+    """Find the next valid month/day, including a leap year for February 29."""
+    if not 1 <= month <= 12 or not 1 <= number <= 31:
+        raise ValueError("invalid month or day")
+    for year in range(today.year, min(today.year + 9, 10000)):
+        try:
+            day = date(year, month, number)
+        except ValueError:
+            continue
+        if day > today:
+            return day
+    raise ValueError("invalid month or day")
 
 
 class Holds:

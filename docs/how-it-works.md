@@ -41,7 +41,8 @@ fleetwatch has three layers. Each one reads less than the one above it needs to 
   `local only`. Local keys use the session name and item ID, with the older session ID and content
   hash key for items without an ID. Existing older keys still match. The status file takes priority.
   The view removes held items from every row and count and keeps them for the `u` view. A snooze
-  ends on its date; a done hold ends when the item is removed or explicitly undone.
+  ends on its date; a done hold ends when the item is removed or explicitly undone. The board's
+  presets, Monday-first calendar and `status todo edit --snooze` use the same local date rules.
 - **Needs you filter** (`f`) keeps its choice in board memory for this run. It selects matching
   session rows and their matching tasks, questions or prompts before building project groups,
   so group counts and the tab count follow the visible rows. Urgent includes overdue to-dos,

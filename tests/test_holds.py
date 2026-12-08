@@ -28,6 +28,32 @@ def view_with(e, hold=None):
 
 
 class HoldsUnitTests(unittest.TestCase):
+    def test_typed_snooze_forms_and_rollovers(self):
+        fixed = datetime(2026, 12, 7, 12, tzinfo=data.LOCAL_TZ).timestamp()
+        cases = {"2026-12-15": "2026-12-15", "3d": "2026-12-10", "2w": "2026-12-21",
+                 "fri": "2026-12-11", "friday": "2026-12-11", "mon": "2026-12-14",
+                 "dec 15": "2026-12-15", "15 dec": "2026-12-15", "december 15": "2026-12-15",
+                 "12/15": "2026-12-15", "15": "2026-12-15", "dec 1": "2027-12-01",
+                 "1/1": "2027-01-01", "7": "2027-01-07"}
+        for typed, expected in cases.items():
+            with self.subTest(typed=typed):
+                self.assertEqual(holds.parse_date(typed, fixed).isoformat(), expected)
+
+    def test_short_month_and_leap_day(self):
+        jan = datetime(2027, 1, 31, 12, tzinfo=data.LOCAL_TZ).timestamp()
+        self.assertEqual(holds.parse_date("31", jan).isoformat(), "2027-02-28")
+        early_feb = datetime(2027, 2, 1, 12, tzinfo=data.LOCAL_TZ).timestamp()
+        self.assertEqual(holds.parse_date("29", early_feb).isoformat(), "2027-02-28")
+        feb = datetime(2028, 2, 28, 12, tzinfo=data.LOCAL_TZ).timestamp()
+        self.assertEqual(holds.parse_date("feb 29", feb).isoformat(), "2028-02-29")
+        self.assertEqual(holds.parse_date("feb 29", jan).isoformat(), "2028-02-29")
+
+    def test_typed_snooze_refuses_today_and_earlier(self):
+        fixed = datetime(2026, 12, 7, 12, tzinfo=data.LOCAL_TZ).timestamp()
+        for typed in ("2026-12-07", "2026-12-06", "0d", "0w", "nonsense", "13/1"):
+            with self.subTest(typed=typed), self.assertRaises(ValueError):
+                holds.parse_date(typed, fixed)
+
     def test_snooze_hides_until_its_date_then_returns(self):
         h = holds.Holds()
         h.snooze(["a"], NOW + 3600)
@@ -192,7 +218,7 @@ class BoardHoldTests(BoardCase):
         self.assertEqual(saved, {})
         self.assertIn("back on your list", status)
 
-    def test_s_offers_tomorrow_next_week_and_a_typed_date(self):
+    def test_s_offers_presets_calendar_and_a_typed_date(self):
         async def script(app, pilot):
             await pilot.press("2")
             app.lists[1].move_to(self.todo(app).key)
@@ -204,9 +230,10 @@ class BoardHoldTests(BoardCase):
             await settle(pilot, lambda: "snoozed until" in (app.status_text or ""), "the snooze message")
             return labels, app.footer_plain, app.state["holds"], app.status_text
         labels, footer, saved, status = self.board((140, 50), script)
-        self.assertTrue(labels[0].startswith("tomorrow"))
-        self.assertTrue(labels[1].startswith("next week"))
-        self.assertEqual(labels[2], "a date…")
+        self.assertTrue(labels[0].startswith("1  1 day"))
+        self.assertTrue(labels[4].startswith("m  next Monday"))
+        self.assertTrue(labels[5].startswith("c  pick on a calendar"))
+        self.assertEqual(labels[6], "a date…")
         self.assertIn("1 snoozed · 0 done", footer)
         (until,) = [v["until"] for v in saved.values()]
         self.assertEqual(until, holds.day_start(holds.tomorrow(time.time())))
@@ -218,7 +245,7 @@ class BoardHoldTests(BoardCase):
             app.lists[1].move_to(self.todo(app).key)
             await pilot.press("S")
             await settle(pilot, lambda: isinstance(app.screen, fapp.SnoozeScreen) and app.screen.query("#choices"), "the snooze dialog")
-            await pilot.press("down", "down", "enter")      # "a date…"
+            await pilot.press("down", "down", "down", "down", "down", "down", "enter")
             await settle(pilot, lambda: isinstance(app.screen, fapp.SnoozeScreen) and app.screen.query("#when"), "the date box")
             for ch in "yesterday":
                 await pilot.press(ch)
