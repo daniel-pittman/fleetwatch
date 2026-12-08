@@ -980,7 +980,7 @@ class SnoozeScreen(ModalScreen):
     def _preview(self, value):
         try:
             day = holds.parse_date(value, self.now)
-            message = Text("→ " + day.strftime("%a %b %-d"))
+            message = Text("→ " + day.strftime("%a %b %-d" + (" %Y" if day.year != self.today.year else "")))
         except ValueError as exc:
             message = Text(str(exc), style="bold")
         self.query_one("#problem", Static).update(message)

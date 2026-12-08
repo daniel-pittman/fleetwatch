@@ -78,6 +78,7 @@ class PickerPilotTests(unittest.TestCase):
             box.value = "jan 5"
             await pilot.pause()
             self.assertLess(box.region.bottom, 12)
+            self.assertIn("Jan 5 2027", str(screen.query_one("#problem").render()))
             await pilot.press("escape")
             self.assertEqual(screen.mode, "list")
             self.assertTrue(screen.query_one("#choices").has_focus)
