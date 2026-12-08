@@ -1040,7 +1040,8 @@ def main(argv):
         loaded = Loaded(scan(paths, write_cache=not args.dry_run), read_personas(paths), {})
     warnings = []
     now = time.time()
-    held = held_map(data.build_records(paths, now, warnings))
+    failed = []
+    held = held_map(data.build_records(paths, now, warnings, failed=failed))
     entries = mark_held(loaded.entries(), held)
     state, warning = config.load_state()
     if warning and verb:
@@ -1050,6 +1051,11 @@ def main(argv):
     id_entries = visible_entries(mark_held(loaded.entries(include_all=True), held), hidden, True)
     for w in warnings:
         print(w, file=sys.stderr)
+    if args.older_than is not None and (failed or not os.path.isdir(paths["sessions"])):
+        source = "`claude agents`" if failed else "the sessions folder"
+        print("liveness could not be checked (%s could not be read); no sessions were hidden" % source,
+              file=sys.stderr)
+        return 1
     if verb:
         all_entries = visible_entries(mark_held(loaded.entries(include_unnamed=True), held), hidden, True)
         skipped = []

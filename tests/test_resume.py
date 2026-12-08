@@ -307,7 +307,8 @@ class HideSelectionTests(Tree):
 
     def call(self, *args, held=None):
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch.object(resume, "load", return_value=resume.load(self.paths)), \
+        with mock.patch.object(data, "default_paths", return_value=self.paths), \
+                mock.patch.object(resume, "load", return_value=resume.load(self.paths)), \
                 mock.patch.object(data, "build_records", return_value=[]), \
                 mock.patch.object(resume, "held_map", return_value=held or {}), \
                 mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
@@ -369,6 +370,25 @@ class HideSelectionTests(Tree):
         self.assertIn("Stopped Beacon", actual)
         self.assertNotIn("Running Atlas", actual)
         self.assertNotIn("Background Cedar", actual)
+
+    def test_bulk_hide_refuses_when_liveness_cannot_be_checked(self):
+        session, _ = self.transcript("Old Atlas", mtime=time.time() - 40 * 86400)
+
+        def unavailable(paths, now, warnings, failed=None):
+            if failed is not None:
+                failed.append("agents")
+            return []
+
+        for args in (("hide", "--older-than", "30d", "--dry-run"),
+                     ("hide", "--older-than", "30d")):
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.object(data, "default_paths", return_value=self.paths), \
+                    mock.patch.object(data, "build_records", side_effect=unavailable), \
+                    mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
+                code = resume.main(list(args))
+            self.assertEqual(code, 1)
+            self.assertIn("liveness could not be checked", out.getvalue() + err.getvalue())
+            self.assertNotIn(session, config.load_state()[0]["resume_hidden"])
 
     def test_ambiguous_id_prefix_lists_candidates(self):
         self.transcript("Atlas", session="abcdef12-0000-0000-0000-000000000001")
