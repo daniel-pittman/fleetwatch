@@ -1,5 +1,6 @@
 """fleetwatch resume and fleetwatch park: the transcript index, the gate, the command line and the Resume tab."""
 import asyncio
+import hashlib
 import io
 import json
 import os
@@ -767,6 +768,66 @@ class StandIns(Tree):
 
 
 class CommandLine(StandIns):
+    def test_hide_unhide_and_hidden_id_resume(self):
+        session, _ = self.transcript("Atlas Plan")
+        self.assertEqual(self.fleetwatch("resume", "hide", "Atlas Plan").returncode, 0)
+        self.assertNotIn("Atlas Plan", self.fleetwatch("resume").stdout)
+        self.assertIn("Atlas Plan", self.fleetwatch("resume", "--hidden").stdout)
+        result = self.fleetwatch("resume", session, "--here")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("is hidden in fleetwatch; resuming it.", result.stdout)
+        self.assertIn(session, config.load_state()[0]["resume_hidden"])
+        self.assertEqual(self.fleetwatch("resume", "unhide", "Atlas Plan").returncode, 0)
+        self.assertIn("Atlas Plan", self.fleetwatch("resume").stdout)
+
+    def test_bulk_dry_run_and_unnamed(self):
+        old, _ = self.transcript("Old Atlas", mtime=time.time() - 40 * 86400)
+        unnamed, _ = self.transcript(None, slug="-b", mtime=time.time() - 40 * 86400)
+        fresh, _ = self.transcript("New Atlas", slug="-c")
+        result = self.fleetwatch("resume", "hide", "--older-than", "30d", "--dry-run")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Old Atlas", result.stdout)
+        self.assertNotIn(unnamed, result.stdout)
+        self.assertEqual(config.load_state()[0]["resume_hidden"], [])
+        result = self.fleetwatch("resume", "hide", "--older-than", "30d", "--unnamed")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(unnamed, result.stdout)
+        self.assertEqual(set(config.load_state()[0]["resume_hidden"]), {old, unnamed})
+        self.assertIn(unnamed, self.fleetwatch("resume", "--hidden").stdout)
+        self.assertNotIn(fresh, config.load_state()[0]["resume_hidden"])
+
+    def test_ambiguous_hide_refuses_and_preserves_files(self):
+        first, path = self.transcript("Same Atlas")
+        second, _ = self.transcript("Same Atlas", slug="-b")
+        folder = os.path.dirname(path)
+        archive_folder = os.path.join(self.paths["archive"], "-proj")
+        os.makedirs(archive_folder)
+        archive_path = os.path.join(archive_folder, first + ".jsonl")
+        with open(path, "rb") as source, open(archive_path, "wb") as target:
+            target.write(source.read())
+        with open(os.path.join(folder, "side-note.txt"), "wb") as fh:
+            fh.write(b"fictional session note\n")
+        def digest(item):
+            with open(item, "rb") as fh:
+                return hashlib.sha256(fh.read()).hexdigest()
+        def folder_digest():
+            h = hashlib.sha256()
+            for name in sorted(os.listdir(folder)):
+                h.update(name.encode())
+                with open(os.path.join(folder, name), "rb") as fh:
+                    h.update(fh.read())
+            return h.hexdigest()
+        before = (digest(path), digest(archive_path), folder_digest())
+        result = self.fleetwatch("resume", "hide", "Same Atlas")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("candidates", result.stderr)
+        self.assertEqual(config.load_state()[0]["resume_hidden"], [])
+        for verb in ("hide", "unhide"):
+            result = self.fleetwatch("resume", verb, first)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((digest(path), digest(archive_path), folder_digest()), before)
+        self.assertNotIn(second, config.load_state()[0]["resume_hidden"])
+
     def test_no_name_lists_newest_first_with_folder_and_date(self):
         self.transcript("Older One", mtime=1000000)
         self.transcript("Newer One", mtime=1700000000, slug="-b")
@@ -949,6 +1010,38 @@ class AppWorld(Tree):
 
 
 class AppTests(AppWorld):
+    def test_hide_persists_across_board_restart_and_show_unhide(self):
+        session, _ = self.transcript("Atlas Board")
+
+        async def first(app, pilot):
+            self.assertIn("Atlas Board", self.rows(app))
+            await pilot.press("H")
+            await settle(pilot, lambda: "Atlas Board" not in self.rows(app))
+            self.assertEqual(app.status_text, "hidden; U shows hidden sessions")
+        self.drive(first)
+
+        async def second(app, pilot):
+            self.assertNotIn("Atlas Board", self.rows(app))
+            await pilot.press("U")
+            await settle(pilot, lambda: "Atlas Board" in self.rows(app))
+            self.assertIn("hidden", self.rows(app))
+            await pilot.press("H")
+            await settle(pilot, lambda: "hidden" not in self.rows(app))
+            self.assertIn("Atlas Board", self.rows(app))
+        self.drive(second)
+        self.assertNotIn(session, config.load_state()[0]["resume_hidden"])
+
+    def test_show_hidden_includes_unnamed_bulk_session(self):
+        session, _ = self.transcript(None)
+        config.change_resume_hidden([session], True)
+
+        async def body(app, pilot):
+            self.assertNotIn(session, self.rows(app))
+            await pilot.press("U")
+            await settle(pilot, lambda: session in self.rows(app))
+            self.assertIn("hidden", self.rows(app))
+        self.drive(body)
+
     def test_tab_shows_parked_first_with_notes_and_hides_running(self):
         a, _ = self.transcript("Plain Stopped", mtime=3000000)
         b, _ = self.transcript("Parked Earlier", mtime=1000000, slug="-b")

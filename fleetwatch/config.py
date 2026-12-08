@@ -1,5 +1,6 @@
 """fleetwatch's own files under ~/.config/fleetwatch: groups.toml (what the user edits) and state.json (what the app remembers)."""
 import json
+import fcntl
 import os
 import re
 import tempfile
@@ -248,7 +249,7 @@ def set_override(path, name, group, natural=None, session_id=None):
 
 def default_state():
     return {"version": STATE_VERSION, "sort": {}, "groups": False, "folds": {}, "todo_group": TODO_GROUP,
-            "holds": {}}
+            "holds": {}, "resume_hidden": []}
 
 
 def _migrate(sort, folds):
@@ -286,7 +287,9 @@ def load_state(path=None):
         return {"version": STATE_VERSION, "sort": {k: v for k, v in sort.items() if k in SORT_TABS},
                 "groups": groups, "folds": folds,
                 "todo_group": raw.get("todo_group") if raw.get("todo_group") in TODO_GROUPS else TODO_GROUP,
-                "holds": raw.get("holds") if isinstance(raw.get("holds"), dict) else {}}, None
+                "holds": raw.get("holds") if isinstance(raw.get("holds"), dict) else {},
+                "resume_hidden": [sid for sid in raw.get("resume_hidden", []) if isinstance(sid, str)]
+                if isinstance(raw.get("resume_hidden"), list) else []}, None
     except Exception as exc:
         return default_state(), "state.json is not valid (%s); using the defaults" % (
             clean(exc)[:60] or type(exc).__name__)
@@ -295,10 +298,32 @@ def load_state(path=None):
 def save_state(state, path=None):
     """True on success. A failed write must never take the app down."""
     try:
-        atomic_write(path or state_path(), json.dumps(state, indent=2, sort_keys=True) + "\n")
+        path = path or state_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + ".lock", "a", encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            current, _ = load_state(path)
+            state["resume_hidden"] = current["resume_hidden"]
+            atomic_write(path, json.dumps(state, indent=2, sort_keys=True) + "\n")
         return True
     except OSError:
         return False
+
+
+def change_resume_hidden(sids, hidden, path=None):
+    """Change hidden IDs under the state lock; return the resulting IDs."""
+    path = path or state_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".lock", "a", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        state, warning = load_state(path)
+        if warning:
+            raise ValueError(warning)
+        ids = set(state["resume_hidden"])
+        ids.update(sids) if hidden else ids.difference_update(sids)
+        state["resume_hidden"] = sorted(ids)
+        atomic_write(path, json.dumps(state, indent=2, sort_keys=True) + "\n")
+        return state["resume_hidden"]
 
 
 # ---------------------------------------------------------------- prune.toml

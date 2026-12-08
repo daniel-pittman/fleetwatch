@@ -19,7 +19,8 @@ fleetwatch has three layers. Each one reads less than the one above it needs to 
    while the interactive process supplies the jump terminal. This link works on macOS only because
    the process start time needed to verify it is unavailable on other platforms. The board never changes Claude Code's
    records. What it writes is the status folder (through `write-status`, `status`, board holds and `prune`) and
-   its own two files in the config folder: `state.json`, where it remembers folds, sorts and local fallback holds,
+   its own two files in the config folder: `state.json`, where it remembers folds, sorts, local fallback holds
+   and hidden Resume session IDs,
    and `groups.toml`, when you move a session to another group.
 2. **Session memory** reads transcripts and reference folders, scrubs them, and writes a corpus
    of Markdown files for the engine. It owns the index registry and the trust groups.

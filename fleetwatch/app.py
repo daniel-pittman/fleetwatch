@@ -107,6 +107,8 @@ HELP_RESUME = [
     ("o", "resume in a new iTerm window (Ctrl-O in the find box)"),
     ("/", "find by part of a name or folder; Enter resumes"),
     ("i", "details: session ID, full folder, transcript"),
+    ("H", "hide or unhide the highlighted session"),
+    ("U", "show or hide hidden sessions"),
 ]
 HELP_SETTINGS = [
     ("Enter", "edit the highlighted option in a box that checks the value as you type and never saves an "
@@ -189,11 +191,11 @@ TODO_DROP_HELD = ("⌃⇧F", "r", "G", "m", "z", "s", "␣", "S", "x", "u", "⌃
 NEEDS_HINTS_HELD = TODO_HINTS_HELD[:7] + [("f", "filter Needs")] + TODO_HINTS_HELD[7:]
 NEEDS_DROP_HELD = TODO_DROP_HELD[:7] + ("f",) + TODO_DROP_HELD[7:]
 RESUME_HINTS = [("⏎", "resume here"), ("o", "new window"), ("/", "find"), ("⌃K", "find session"),
-                ("p", "park"), ("u", "unpark"),
+                ("p", "park"), ("u", "unpark"), ("H", "hide"), ("U", "hidden"),
                 ("i", "details"), ("␣", "fold"), ("z", "fold all"), ("s", "sort"), ("?", "help"), ("q", "quit"),
                 ("⌃⇧F", "hide")]
 HOTKEY_RESUME_HINTS = [("⏎", "new window")] + RESUME_HINTS[2:]
-RESUME_DROP = ("⌃⇧F", "s", "z", "␣", "u", "i", "p", "⌃K")
+RESUME_DROP = ("⌃⇧F", "s", "z", "␣", "u", "i", "p", "H", "U", "⌃K")
 INDEX_HINTS = [("⏎", "go to owner"), ("y", "copy"), ("⌃K", "find session"), ("␣", "details"), ("z", "fold all"),
                ("s", "sort"), ("?", "help"), ("q", "quit"), ("⌃⇧F", "hide")]
 INDEX_DROP = ("⌃⇧F", "s", "z", "␣", "⌃K")
@@ -1815,6 +1817,8 @@ class FleetwatchApp(ReviewGate, App):
         Binding("P", "prune", show=False),
         Binding("p", "park", show=False),
         Binding("u", "unpark", show=False),
+        Binding("H", "hide_resume", show=False),
+        Binding("U", "toggle_resume_hidden", show=False),
         Binding("S", "snooze", show=False),
         Binding("x", "done", show=False),
         Binding("i", "details", show=False),
@@ -1836,6 +1840,7 @@ class FleetwatchApp(ReviewGate, App):
         self.paths = paths                    # None: no transcript scan, and the Resume tab stays empty
         self.resume_data = None               # resume.Loaded from the latest scan
         self.resume_rows = {}                 # sessionId -> entry shown on the Resume tab
+        self.show_resume_hidden = False
         self.scanning = False
         self.scanned_at = 0.0
         self.resuming = False
@@ -2168,8 +2173,17 @@ class FleetwatchApp(ReviewGate, App):
             lst._layout()      # shows "Loading…" until the first scan lands
             lst._repaint()
             return
+        current_state, warning = config.load_state(self.state_path)
+        if not warning:
+            self.state["resume_hidden"] = current_state["resume_hidden"]
         snap = self.snapshot
-        entries = resume.offered(resume.mark_held(self.resume_data.entries(), snap.held if snap else {}))
+        entries = self.resume_data.entries()
+        if self.show_resume_hidden:
+            base_ids = {e["sid"] for e in entries}
+            entries = [e for e in self.resume_data.entries(include_unnamed=True)
+                       if e["sid"] in base_ids or resume.is_hidden(e, self.state["resume_hidden"])]
+        entries = resume.offered(resume.mark_held(entries, snap.held if snap else {}))
+        entries = resume.visible_entries(entries, self.state["resume_hidden"], self.show_resume_hidden)
         self.resume_rows = {e["sid"]: e for e in entries}
         first = not lst.loaded
         lst.set_nodes(views.resume_nodes(entries, time.time(), self.sorts[views.RESUME_TAB],
@@ -2401,6 +2415,32 @@ class FleetwatchApp(ReviewGate, App):
     def _save_state(self):
         if not config.save_state(self.state, self.state_path):
             self.say("could not save %s" % os.path.basename(self.state_path))
+
+    def action_hide_resume(self):
+        if self.active != views.RESUME_TAB:
+            return
+        node = self.current.current()
+        entry = self.resume_rows.get(node.resume) if node and node.resume else None
+        if entry is None:
+            self.say("no session is highlighted")
+            return
+        hidden = not entry["hidden"]
+        try:
+            self.state["resume_hidden"] = config.change_resume_hidden([entry["sid"]], hidden, self.state_path)
+        except (OSError, ValueError) as exc:
+            self.say("could not change hidden sessions: %s" % (data.clean(exc)[:80] or type(exc).__name__))
+            return
+        self.rebuild_resume()
+        self.query_one(TabBar).update_tabs(self.tab_counts(), self.active)
+        self.say("hidden; U shows hidden sessions" if hidden else "unhidden")
+
+    def action_toggle_resume_hidden(self):
+        if self.active != views.RESUME_TAB:
+            return
+        self.show_resume_hidden = not self.show_resume_hidden
+        self.rebuild_resume()
+        self.query_one(TabBar).update_tabs(self.tab_counts(), self.active)
+        self.say("showing hidden sessions" if self.show_resume_hidden else "hidden sessions are concealed")
 
     def save_folds(self):
         folds = {}
