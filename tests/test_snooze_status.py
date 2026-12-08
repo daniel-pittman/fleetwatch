@@ -34,12 +34,12 @@ class HoldFields(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         result = status.run(["todo", "edit", "aaaa1111", "--snooze", "fri"], out, err,
                             paths={"sessions": str(sessions), "status": str(folder)}, ppids={}, start_pid=pid,
-                            now=datetime.fromisoformat("2026-12-07T12:00:00-07:00"))
+                            now=datetime(2026, 12, 7, 12, tzinfo=data.LOCAL_TZ))
         self.assertEqual(result, 0, err.getvalue())
         self.assertEqual(json.loads(path.read_text())["upcoming"][0]["snoozed_until"], "2026-12-11")
 
     def test_cli_snooze_uses_picker_parser(self):
-        fixed = datetime.fromisoformat("2026-12-07T12:00:00-07:00")
+        fixed = datetime(2026, 12, 7, 12, tzinfo=data.LOCAL_TZ)
         for typed, expected in (("3d", "2026-12-10"), ("fri", "2026-12-11"),
                                 ("dec 15", "2026-12-15"), ("12/15", "2026-12-15")):
             with self.subTest(typed=typed):
