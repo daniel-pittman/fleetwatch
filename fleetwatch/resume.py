@@ -22,7 +22,8 @@ from . import config, data, find, iterm, park, prune, runner
 SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 SESSION_FILE = re.compile(SESSION_ID.pattern + r"\.jsonl")
 WORKTREE = re.compile(r"/(\.claude/)?worktrees?/|-worktrees?(/|$)|/wt-[^/]*(/|$)")
-SID_QUERY = re.compile(r"^(?:[0-9a-f]{8,32}|[0-9a-f]{8}(?:-[0-9a-f]{1,4}){1,3}(?:-[0-9a-f]{1,12})?)$")
+SID_QUERY = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{0,4}(?:-[0-9a-f]{0,4}(?:-[0-9a-f]{0,4}"
+                       r"(?:-[0-9a-f]{0,12})?)?)?)?", re.IGNORECASE)
 TITLE_MARK = b'"type":"custom-title"'
 CHUNK = 1 << 20
 HEAD_LINES = 2000
@@ -185,7 +186,7 @@ def scan(paths, cache_path=None):
             except OSError:
                 continue
             new[path] = info
-            if info.get("helper") or (sid in sessions and sessions[sid]["mtime"] >= mtime):
+            if sid in sessions and sessions[sid]["mtime"] >= mtime:
                 continue
             sessions[sid] = dict(info, path=path, archived=archived)
     for s in sessions.values():
@@ -259,8 +260,8 @@ class Loaded:
     def __init__(self, sessions, personas, parked):
         self.sessions, self.personas, self.parked = sessions, personas, parked
 
-    def entries(self, include_unnamed=False):
-        return build_entries(self.sessions, self.parked, self.personas, include_unnamed)
+    def entries(self, include_unnamed=False, include_all=False):
+        return build_entries(self.sessions, self.parked, self.personas, include_unnamed, include_all)
 
 
 def load(paths, cache_path=None, parked_path=None):
@@ -268,7 +269,7 @@ def load(paths, cache_path=None, parked_path=None):
     return Loaded(scan(paths, cache_path), read_personas(paths), park.load(parked_path))
 
 
-def build_entries(sessions, parked, personas, include_unnamed=False):
+def build_entries(sessions, parked, personas, include_unnamed=False, include_all=False):
     """Rows to offer: custom-named main sessions, plus anything parked by hand. Parked first, then
     newest first. Worktree lanes and helper-style names are left out even when they carry a title."""
     by_id, by_name, file_id, file_name = tuple(personas) + ({}, {})[len(personas) - 2:]
@@ -292,7 +293,7 @@ def build_entries(sessions, parked, personas, include_unnamed=False):
     for sid, s in sessions.items():
         title, cwd, p = s.get("title"), s.get("cwd") or "", parked.get(sid)
         named = title and cwd and not data.HELPER_NAME.search(title) and not WORKTREE.search(cwd)
-        if named or p or (include_unnamed and not title and cwd and not WORKTREE.search(cwd)):
+        if named or p or include_all or (include_unnamed and not title and cwd and not WORKTREE.search(cwd)):
             out.append(entry(sid, title or data.clean((p or {}).get("name") or sid), s))
     for sid, p in parked.items():
         if sid not in sessions:
@@ -344,13 +345,17 @@ def offered(entries):
     return [e for e in entries if e["parked"] or not e["held"]]
 
 
-def match(query, entries):
+def match(query, entries, id_entries=None):
     """ID first, then loose name match in the best band: exact, word-start,
     (prefix and initials count the same, so `grant` finds every Grant session), then substrings,
     then subsequences. A subsequence must not widen a list that has a real match in it."""
     q = query.strip()
     if SID_QUERY.fullmatch(q):
-        return [e for e in entries if e["sid"].startswith(q)]
+        found = [e for e in (entries if id_entries is None else id_entries)
+                 if e["sid"].casefold().startswith(q.casefold())]
+        if found:
+            return found
+        return [e for e in entries if e["name"].casefold() == q.casefold()]
     exact = [e for e in entries if e["name"].casefold() == q.casefold()]
     if exact:
         return exact
@@ -1042,6 +1047,7 @@ def main(argv):
         print(warning, file=sys.stderr)
         return 1
     hidden = state["resume_hidden"]
+    id_entries = visible_entries(mark_held(loaded.entries(include_all=True), held), hidden, True)
     for w in warnings:
         print(w, file=sys.stderr)
     if verb:
@@ -1057,7 +1063,7 @@ def main(argv):
             for query in args.name:
                 pool = all_entries if SID_QUERY.fullmatch(query) else [e for e in all_entries
                                                                         if e["named"] or e["parked"]]
-                found = match(query, pool)
+                found = match(query, pool, id_entries)
                 if len(found) != 1:
                     print(("ambiguous %r; candidates:\n%s" % (query, listing(found, now))) if found else
                           "no custom-named session matches %r" % query, file=sys.stderr)
@@ -1101,14 +1107,17 @@ def main(argv):
         chosen = choose(pool, sys.stdout, now)
         return go(chosen, paths, args.here) if chosen else 0
     # An explicit ID can reopen a hidden session without changing its visibility.
-    if SID_QUERY.match(query):
+    if SID_QUERY.fullmatch(query):
         entries = visible_entries(mark_held(loaded.entries(include_unnamed=True), held), hidden, True)
-    matches = match(query, entries)
+    matches = match(query, entries, id_entries)
     if not matches:
         print("no custom-named session matches %r. `fleetwatch resume` lists them; sessions you never named "
               "are not listed." % query, file=sys.stderr)
         return 1
     if len(matches) > 1:
+        if SID_QUERY.fullmatch(query) and any(e["sid"].casefold().startswith(query.casefold()) for e in matches):
+            print("ambiguous %r; candidates:\n%s" % (query, listing(matches, now)), file=sys.stderr)
+            return 2
         chosen = choose(matches, sys.stdout, now)
         if chosen is None:
             return 2 if not sys.stdin.isatty() else 0

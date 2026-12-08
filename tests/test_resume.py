@@ -255,6 +255,19 @@ class MatchTests(unittest.TestCase):
         self.assertEqual(resume.match("deadbeef", rows), [])
         self.assertEqual(len(resume.match("abcdef12", rows)), 2)
 
+    def test_hyphen_ended_id_prefix_beats_a_title_and_matches_case_insensitively(self):
+        wanted = "abcdef12-0000-4000-8000-000000000001"
+        rows = [{"sid": wanted, "name": "Owner", "persona": None},
+                {"sid": "12345678-0000-4000-8000-000000000002",
+                 "name": "abcdef12-planning", "persona": None}]
+        self.assertEqual([e["sid"] for e in resume.match("ABCDEF12-", rows)], [wanted])
+
+    def test_id_query_searches_entries_outside_the_name_pool(self):
+        wanted = {"sid": "abcdef12-0000-4000-8000-000000000001", "name": "Hidden", "persona": None}
+        title = {"sid": "12345678-0000-4000-8000-000000000002", "name": "abcdef12-planning",
+                 "persona": None}
+        self.assertEqual(resume.match("abcdef12-", [title], [wanted, title]), [wanted])
+
 
 class HideSelectionTests(Tree):
     def test_bulk_preview_skips_startup_migration(self):
@@ -334,6 +347,54 @@ class HideSelectionTests(Tree):
         self.assertIn("Atlas", err)
         self.assertIn("Beacon", err)
         self.assertEqual(config.load_state()[0]["resume_hidden"], [])
+
+    def test_hyphen_ended_id_selects_id_for_resume_hide_and_unhide(self):
+        wanted = "abcdef12-0000-4000-8000-000000000001"
+        self.transcript("Owner", session=wanted)
+        twin, _ = self.transcript("abcdef12-planning", slug="-b")
+        with mock.patch.object(resume, "go", return_value=0) as launch:
+            code, _out, err = self.call("ABCDEF12-")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(launch.call_args.args[0]["sid"], wanted)
+        self.assertEqual(self.call("hide", "abcdef12-")[0], 0)
+        self.assertEqual(config.load_state()[0]["resume_hidden"], [wanted])
+        self.assertEqual(self.call("unhide", "abcdef12-")[0], 0)
+        self.assertEqual(config.load_state()[0]["resume_hidden"], [])
+        self.assertNotEqual(twin, wanted)
+
+    def test_id_query_reaches_worktree_and_helper_entries(self):
+        worktree = "abcdef12-0000-4000-8000-000000000001"
+        helper = "fedcba98-0000-4000-8000-000000000002"
+        self.transcript("Lane", session=worktree, cwd="/repo/.claude/worktrees/lane")
+        self.transcript("Helper", session=helper, entry="sdk-cli", slug="-b")
+        self.assertEqual(self.call("hide", "abcdef12-")[0], 0)
+        self.assertEqual(self.call("hide", "FEDCBA98-")[0], 0)
+        self.assertEqual(set(config.load_state()[0]["resume_hidden"]), {worktree, helper})
+
+    def test_park_and_unpark_use_the_id_before_a_similar_title(self):
+        wanted = "abcdef12-0000-4000-8000-000000000001"
+        self.transcript("Owner", session=wanted)
+        twin, _ = self.transcript("abcdef12-planning", slug="-b")
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(data, "default_paths", return_value=self.paths), \
+                mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
+            self.assertEqual(park.main(["abcdef12-", "--note", "waiting"]), 0, err.getvalue())
+        self.assertIn(wanted, park.load())
+        self.assertNotIn(twin, park.load())
+        with mock.patch.object(data, "default_paths", return_value=self.paths), \
+                mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
+            self.assertEqual(park.unpark_main(["ABCDEF12-"]), 0, err.getvalue())
+        self.assertEqual(park.load(), {})
+
+    def test_park_can_select_a_worktree_id(self):
+        wanted = "abcdef12-0000-4000-8000-000000000001"
+        self.transcript("Lane", session=wanted, cwd="/repo/.claude/worktrees/lane")
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(data, "default_paths", return_value=self.paths), \
+                mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
+            code = park.main(["abcdef12-", "--note", "waiting"])
+        self.assertEqual(code, 0, err.getvalue())
+        self.assertIn(wanted, park.load())
 
     def test_repeated_hide_reports_zero_changed(self):
         session, _ = self.transcript("Atlas")
