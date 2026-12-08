@@ -14,7 +14,7 @@ from .data import (ITEM_MARKER, LOCAL_TZ, NEEDS_STATES, TASK_KINDS, address, ago
 from .index_health import problem_rows
 from . import settings, settings_edit
 from .providers import format_counts
-from .resume import home_folder, left_off, short_folder, tags
+from .resume import home_folder, left_off, short_folder, tags, usable_folder
 from .write_status import shown
 
 RED = "bold red"
@@ -23,6 +23,78 @@ BREAKDOWN_KINDS = ("prompt", "question", "overdue", "today", "todo")
 NEEDS_FILTERS = (("urgent", "u"), ("overdue", "o"), ("due today", "d"),
                  ("blocked", "b"), ("health", "h"),
                  ("questions", "q"), ("to-dos", "t"), ("all", "a"))
+_FILTER_CHOICES = (
+    NEEDS_FILTERS,
+    (("overdue", "o"), ("due today", "d"), ("this week", "w"),
+     ("later", "l"), ("undated", "n"), ("check-ins", "c"), ("held", "h"), ("all", "a")),
+    (("working", "w"), ("idle", "i"), ("quiet", "q"), ("needs you", "n"),
+     ("not running", "r"), ("personas", "p"), ("helpers", "h"), ("all", "a")),
+    (("can resume here", "c"), ("folder missing", "f"), ("archived only", "a"),
+     ("named", "n"), ("unnamed", "u"), ("last 24 hours", "h"),
+     # Additional Resume source rows can add a hidden option here.
+     ("last 7 days", "d"), ("all", "l")),
+    (("problems", "p"), ("refreshing", "r"), ("healthy", "h"),
+     ("protected groups", "g"), ("all", "a")),
+    (("changed from default", "c"), ("all", "a")),
+)
+
+
+def filter_row(tab, choice, row, now):
+    """Whether a tab's source row belongs to one option."""
+    for label, _key, predicate in FILTERS[tab]:
+        if label == choice:
+            return predicate(row, now)
+    raise ValueError(choice)
+
+
+def _row_matches(tab, choice, row, now):
+    if choice == "all":
+        return True
+    if tab == TODO_TAB:
+        if choice == "held":
+            return False
+        slot = time_slot(row, now) if row["due"] is not None else "undated"
+        return {"overdue": slot == "overdue", "due today": slot == "today",
+                "this week": slot in ("today", "tomorrow") or slot.startswith("d"),
+                "later": slot in ("month", "later"), "undated": slot == "undated",
+                "check-ins": row["kind"] == "checkin"}[choice]
+    if tab == SESSIONS_TAB:
+        if choice == "helpers":
+            return bool(row["r"]["children"])
+        return {"working": bool(row["working"] and not row["quiet"]),
+                "idle": bool(not row["working"] and not row["quiet"] and row["r"]["live"]),
+                "quiet": bool(row["quiet"]),
+                "needs you": bool(row["qs"] or row["tasks"] or row["stuck"] is not None
+                                  or row["helper_stuck"]),
+                "not running": not row["r"]["live"],
+                "personas": bool(row["persona"])}[choice]
+    if tab == RESUME_TAB:
+        return {"can resume here": bool(row["path"] and row["folder_ok"] and usable_folder(row["cwd"])
+                                        and not row["held"] and (row["last"] is None
+                                                               or now - row["last"] >= 60)),
+                "folder missing": not row["folder_ok"],
+                "archived only": bool(row["archived"]),
+                "named": bool(row.get("named")), "unnamed": not row.get("named"),
+                "last 24 hours": row["last"] is not None and 0 <= now - row["last"] <= 86400,
+                "last 7 days": row["last"] is not None and 0 <= now - row["last"] <= 604800}[choice]
+    if tab == INDEXES_TAB:
+        return {"problems": bool(row.problems(now)),
+                "refreshing": row.refresh_state in ("refreshing", "waiting"),
+                "healthy": row.state == "ok" and not row.problems(now) and not row.refresh_state,
+                "protected groups": row.protection in ("ok", "refused")}[choice]
+    if tab == SETTINGS_TAB:
+        return choice == "changed from default" and row.changed
+    raise ValueError(choice)
+
+
+# Each option carries the predicate used by row filtering and picker counts.
+# Needs you keeps its child-row selection in filtered_needs.
+FILTERS = tuple(tuple((label, key,
+                       lambda row, now, tab=tab, choice=label:
+                       bool(filtered_needs({"for_you": [row]}, choice)["for_you"])
+                       if tab == 0 else _row_matches(tab, choice, row, now))
+                      for label, key in options)
+                for tab, options in enumerate(_FILTER_CHOICES))
 BREAKDOWN_MARKERS = {"prompt": "!", "question": "?", "overdue": "⏰", "today": "◷", "todo": "✎"}
 TAB_TITLES = ("Needs you", "Your to-dos", "Sessions", "Resume", "Indexes", "Settings")
 SHORT_TITLES = ("Needs", "To-dos", "Sessions", "Resume", "Indexes", "Settings")
@@ -118,6 +190,7 @@ class Node:
     due: object = None                             # local due date shown by the snooze calendar
     held: str = None                               # a hidden item shown on request: "snoozed" or "done"
     setting: tuple = None                          # a Settings row: (section, key) of its option
+    changed: bool = False                          # the Settings value differs from its default
 
     @property
     def expandable(self):
@@ -390,12 +463,13 @@ def _item_key(sort):
     return lambda r: (not r["red"], _when(r), r["what"].lower())
 
 
-def todo_rows(view, sort="date"):
+def todo_rows(view, sort="date", filter_choice="all", now=None):
     """(undated items, dated items).
 
     Undated: `upcoming` entries without a date and the old `remind` strings, by session then text.
     Dated: in the chosen sort. The undated block stays above the dated one under every sort."""
-    rows = timeline_rows(view["timeline"])
+    rows = [r for r in timeline_rows(view["timeline"])
+            if filter_row(TODO_TAB, filter_choice, r, now)]
     undated = sorted((r for r in rows if r["due"] is None),
                      key=lambda r: (short_name(r["sessions"][0]).casefold(), r["what"].lower()))
     dated = sorted((r for r in rows if r["due"] is not None), key=_item_key(sort))
@@ -473,10 +547,10 @@ def _time_nodes(undated, dated, now, datew, sort):
     return out
 
 
-def todo_nodes(view, now, sort="date", grouping=None, mode=None):
+def todo_nodes(view, now, sort="date", grouping=None, mode=None, filter_choice="all"):
     """The To-dos tab. `mode` "time" groups by due date, "folder" by `grouping`, "none" not at all;
     without it, `grouping` alone decides (folder when given)."""
-    undated, dated = todo_rows(view, sort)
+    undated, dated = todo_rows(view, sort, filter_choice, now)
     datew = _datew(undated + dated, now)
     if mode == "time":
         return _time_nodes(undated, dated, now, datew, sort)
@@ -734,8 +808,9 @@ def _session_key(sort):
     return lambda x: -(x["updated"] or 0)
 
 
-def sessions_nodes(view, stale, now, sort="recent", grouping=None, ready=0):
-    rows = sorted(view["rows"], key=_session_key(sort))
+def sessions_nodes(view, stale, now, sort="recent", grouping=None, ready=0, filter_choice="all"):
+    rows = sorted((x for x in view["rows"] if filter_row(SESSIONS_TAB, filter_choice, x, now)),
+                  key=_session_key(sort))
     todos = timeline_rows(view["timeline"])
     out = []
 
@@ -762,7 +837,7 @@ def sessions_nodes(view, stale, now, sort="recent", grouping=None, ready=0):
             out.append(_group_node(SESSIONS_TAB, g, len(group_rows),
                                    [session_node(x, now) for x in group_rows],
                                    counts=counts, sessions=len(group_rows)))
-    if view["orphans"]:
+    if view["orphans"] and filter_choice in ("all", "helpers"):
         node = Node("sesg:orphans", _row_text([("Unattached helpers", "bold"),
                                                (" · %d" % len(view["orphans"]), DIM)]), section=True)
         node.children = [Node(node_key("orph", ident(r)), _row_text(
@@ -770,7 +845,7 @@ def sessions_nodes(view, stale, now, sort="recent", grouping=None, ready=0):
             helper_sid=r.get("sessionId"), tell=(address(r),))
             for r in view["orphans"]]
         out.append(node)
-    if stale:
+    if stale and filter_choice in ("all", "not running"):
         label = [("Stale", "bold"), (" · %d" % len(stale), DIM)]
         if ready:
             label.append((" · %d ready to prune (P)" % ready, DIM))
@@ -1028,7 +1103,8 @@ def settings_nodes(raw, inline=()):
         head.append("\n" + opt.description, style=DIM)
         body = [(Text("key: ", style=DIM), Text(opt.name)),
                 (Text("default: ", style=DIM), Text(clean(opt.shown(opt.default))))]
-        out.append(Node(node_key("setting", opt.section, opt.key), head, body=body, setting=(opt.section, opt.key)))
+        out.append(Node(node_key("setting", opt.section, opt.key), head, body=body,
+                        setting=(opt.section, opt.key), changed=starred))
     return out
 
 
@@ -1054,13 +1130,14 @@ def tab_counts(view, stale):
 
 def build_tabs(view, stale, now, sorts=(None,) * 3, grouping=None, seen=(), ready=0, indexes=(), owners=None,
                watches=(), held=(), todo_group=None, folders=None, holds=None, show_held=False, personas=(),
-               needs_filter="all"):
+               needs_filter="all", filters=None):
     """(node tree of each tab, Needs row order).
 
     Each tab is in its chosen sort order, optionally wrapped in group sections. `seen` is the
     Needs row order the viewer last saw; rows that tie keep it (see stabilise).
     """
     s = [sort_id(i, sorts[i]) for i in range(3)]
+    filters = filters or (needs_filter, "all", "all", "all", "all", "all")
     needs_view = filtered_needs(view, needs_filter)
     needs = stabilise(needs_nodes(needs_view, now, s[0]), seen)
     by_group = None
@@ -1078,11 +1155,15 @@ def build_tabs(view, stale, now, sorts=(None,) * 3, grouping=None, seen=(), read
     persona_checks = persona_group(personas, now) if needs_filter in ("all", "health") else None
     if persona_checks is not None:
         needs_tab.append(persona_checks)
-    todos = todo_nodes(view, now, s[1], folders if todo_group == "folder" else grouping, todo_group)
-    hidden = held_group(view, holds, now) if show_held and holds else None
+    todos = todo_nodes(view, now, s[1], folders if todo_group == "folder" else grouping,
+                       todo_group, filters[TODO_TAB])
+    hidden = held_group(view, holds, now) if (show_held or filters[TODO_TAB] == "held") and holds else None
+    if filters[TODO_TAB] == "held":
+        todos = []
     if hidden is not None:
         todos.append(hidden)
-    return [needs_tab, todos, sessions_nodes(view, stale, now, s[2], grouping, ready)], [n.key for n in needs]
+    return [needs_tab, todos, sessions_nodes(view, stale, now, s[2], grouping, ready,
+                                             filters[SESSIONS_TAB])], [n.key for n in needs]
 
 
 def needs_parts(view, short=False):

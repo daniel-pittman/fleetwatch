@@ -44,11 +44,13 @@ fleetwatch has three layers. Each one reads less than the one above it needs to 
   The view removes held items from every row and count and keeps them for the `u` view. A snooze
   ends on its date; a done hold ends when the item is removed or explicitly undone. The board's
   presets, Monday-first calendar and `status todo edit --snooze` use the same local date rules.
-- **Needs you filter** (`f`) keeps its choice in board memory for this run. It selects matching
-  session rows and their matching tasks, questions or prompts before building project groups,
-  so group counts and the tab count follow the visible rows. Urgent includes overdue to-dos,
-  waiting prompts and sessions in the blocked or waiting states. The all choice also shows
-  Indexes, Watches and Personas; those sections have no matching filter field.
+- **Tab filters** (`f`) keep one choice per tab in board memory for this run. A restart resets
+  them to all. The board selects source rows before sorting and grouping, so empty groups are
+  omitted and sort, fold and cursor state compose with the filter. The picker counts each option
+  from the current source rows. Tab badges and warnings keep their full counts. Needs you also
+  filters matching tasks, questions or prompts within each session row. Its urgent choice includes
+  overdue to-dos, waiting prompts and sessions in the blocked or waiting states; its all choice
+  includes Indexes, Watches and Personas.
 - **The Settings tab** writes `settings.toml` only when you change an option there, and only the
   options its registry lists (`fleetwatch/settings_edit.py`); paths, trust and protected groups and
   other guard settings are never among them. It edits the one key on the file's text, so comments

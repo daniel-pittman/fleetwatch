@@ -66,8 +66,9 @@ HELP_KEYS = [
     ("y", "on the Indexes tab (5): copy the highlighted index's next command, or a search command for a "
           "healthy one"),
     ("s", "change the sort order of this tab (remembered)"),
-    ("f", "on Needs you: u urgent, o overdue, d due today, b blocked (stuck on a prompt), h health, "
-          "q questions, t to-dos, a all; on other tabs, points to Needs you"),
+    ("f", "filter the current tab; a picker shows every option and its current row count. "
+          "Needs you: u urgent, o overdue, d due today, b blocked (stuck on a prompt), h health, "
+          "q questions, t to-dos, a all"),
     ("G", "group every tab by project folder, or ungroup; on To-dos, cycle by day, by project folder and "
           "no groups"),
     ("m", "move the highlighted session to another group"),
@@ -172,34 +173,34 @@ TODO_GROUP_NOTE = {
 }
 # ⌃K finds a live session from any tab and ⌃T asks the row's session to review, then jumps. Past this list
 # the hint line says `?`, and the help names every key.
-HINTS = [("⏎", "jump"), ("⌃K", "find session"), ("⌃T", "review"), ("t", "tell"), ("/", "find"), ("␣", "fold"),
-         ("z", "fold all"), ("s", "sort"), ("G", "groups"), ("m", "move"),
+HINTS = [("⏎", "jump"), ("⌃K", "find"), ("⌃T", "review"), ("t", "tell"), ("/", "find"), ("␣", "fold"),
+         ("z", "fold all"), ("s", "sort"), ("f", "filter"), ("G", "groups"), ("m", "move"),
          ("r", "refresh"), ("?", "help"), ("q", "quit"), ("⌃⇧F", "hide")]
 CORE_HINTS = ("⏎", "␣", "?", "q")
-DROP_ORDER = ("⌃⇧F", "r", "G", "z", "s", "m", "⌃T", "⌃K", "t")     # least important first; keys that act on the row last
+DROP_ORDER = ("⌃⇧F", "r", "G", "z", "s", "m", "⌃T", "⌃K", "f", "t")
 # Needs you and Your to-dos carry to-do rows, which S snoozes and x marks done.
 TODO_HINTS = HINTS[:4] + [("S", "snooze"), ("x", "done")] + HINTS[4:]
-TODO_DROP = ("⌃⇧F", "r", "G", "m", "z", "s", "S", "x", "⌃T", "⌃K", "t")
-NEEDS_HINTS = TODO_HINTS[:6] + [("f", "filter Needs")] + TODO_HINTS[6:]
-NEEDS_DROP = TODO_DROP[:6] + ("f",) + TODO_DROP[6:]
+TODO_DROP = ("⌃⇧F", "r", "G", "m", "z", "s", "␣", "S", "x", "⌃T", "⌃K", "t")
+NEEDS_HINTS = [(key, "filter Needs" if key == "f" else label) for key, label in TODO_HINTS]
+NEEDS_DROP = TODO_DROP + ("f",)
 # While something is held, `u` (show held items) joins the hints so the key stays visible when the held
 # note does not fit. It drops after the secondary hints (Space, S, x) and before ⌃T, ⌃K, t and `?`.
 TODO_HINTS_HELD = TODO_HINTS[:6] + [("u", "held")] + TODO_HINTS[6:]
 TODO_DROP_HELD = ("⌃⇧F", "r", "G", "m", "z", "s", "␣", "S", "x", "u", "⌃T", "⌃K", "t")
-NEEDS_HINTS_HELD = TODO_HINTS_HELD[:7] + [("f", "filter Needs")] + TODO_HINTS_HELD[7:]
-NEEDS_DROP_HELD = TODO_DROP_HELD[:7] + ("f",) + TODO_DROP_HELD[7:]
-RESUME_HINTS = [("⏎", "resume here"), ("o", "new window"), ("/", "find"), ("⌃K", "find session"),
+NEEDS_HINTS_HELD = TODO_HINTS_HELD
+NEEDS_DROP_HELD = TODO_DROP_HELD + ("f",)
+RESUME_HINTS = [("⏎", "resume here"), ("o", "new window"), ("/", "find"), ("⌃K", "find"), ("f", "filter"),
                 ("p", "park"), ("u", "unpark"),
                 ("i", "details"), ("␣", "fold"), ("z", "fold all"), ("s", "sort"), ("?", "help"), ("q", "quit"),
                 ("⌃⇧F", "hide")]
 HOTKEY_RESUME_HINTS = [("⏎", "new window")] + RESUME_HINTS[2:]
-RESUME_DROP = ("⌃⇧F", "s", "z", "␣", "u", "i", "p", "⌃K")
-INDEX_HINTS = [("⏎", "go to owner"), ("y", "copy"), ("⌃K", "find session"), ("␣", "details"), ("z", "fold all"),
+RESUME_DROP = ("⌃⇧F", "s", "z", "␣", "u", "i", "p", "⌃K", "o")
+INDEX_HINTS = [("⏎", "go to owner"), ("y", "copy"), ("⌃K", "find"), ("f", "filter"), ("␣", "details"), ("z", "fold all"),
                ("s", "sort"), ("?", "help"), ("q", "quit"), ("⌃⇧F", "hide")]
-INDEX_DROP = ("⌃⇧F", "s", "z", "␣", "⌃K")
-SETTINGS_HINTS = [("⏎", "edit"), ("r", "reset"), ("R", "reset all"), ("p", "preview"), ("⌃K", "find session"), ("?", "help"),
+INDEX_DROP = ("⌃⇧F", "s", "z", "␣", "⌃K", "y")
+SETTINGS_HINTS = [("⏎", "edit"), ("r", "reset"), ("R", "reset all"), ("p", "preview"), ("⌃K", "find"), ("f", "filter"), ("?", "help"),
                   ("q", "quit"), ("⌃⇧F", "hide")]
-SETTINGS_DROP = ("⌃⇧F", "⌃K")
+SETTINGS_DROP = ("⌃⇧F", "⌃K", "R", "p")
 
 
 def footer_text(width, show_move, hints=HINTS, drop_order=DROP_ORDER):
@@ -1362,7 +1363,7 @@ class ReopenScreen(ModalScreen):
 
 
 class NeedsFilterScreen(ModalScreen):
-    """Choose one Needs you filter; Escape leaves the current choice in place."""
+    """Choose a filter for one tab; Escape leaves the current choice in place."""
 
     DEFAULT_CSS = """
     NeedsFilterScreen { align: center middle; }
@@ -1371,30 +1372,36 @@ class NeedsFilterScreen(ModalScreen):
     NeedsFilterScreen OptionList { height: auto; max-height: 10; border: none; padding: 0; }
     """
     BINDINGS = [Binding("escape", "cancel", show=False, priority=True)] + [
-        Binding(key, "choose('%s')" % label, show=False, priority=True)
-        for label, key in views.NEEDS_FILTERS]
+        Binding(key, "choose_key('%s')" % key, show=False, priority=True)
+        for key in sorted({key for options in views.FILTERS for _label, key, _predicate in options})]
 
-    def __init__(self, counts, current):
+    def __init__(self, counts, current, tab=0):
         super().__init__()
-        self.counts, self.current = counts, current
+        self.counts, self.current, self.tab = counts, current, tab
+        self.options = views.FILTERS[tab]
 
     def compose(self):
         with Vertical(id="picker"):
-            yield Static(Text("Show on Needs you", style="bold"))
+            yield Static(Text("Show on " + views.TAB_TITLES[self.tab], style="bold"))
             yield OptionList(*[Option("%s %s (%d)%s" % (key, "blocked (stuck on a prompt)" if label == "blocked"
                                                        else label, self.counts[label],
                                                        " (current)" if label == self.current else ""), id=key)
-                               for label, key in views.NEEDS_FILTERS], id="choices")
+                               for label, key, _predicate in self.options], id="choices")
             yield Static("A letter or Enter applies, Esc cancels")
 
     def on_mount(self):
         choices = self.query_one("#choices", OptionList)
-        choices.highlighted = [label for label, _key in views.NEEDS_FILTERS].index(self.current)
+        choices.highlighted = [label for label, _key, _predicate in self.options].index(self.current)
         choices.focus()
 
     def on_option_list_option_selected(self, event):
         event.stop()
-        self.dismiss(next(label for label, key in views.NEEDS_FILTERS if key == event.option.id))
+        self.dismiss(next(label for label, key, _predicate in self.options if key == event.option.id))
+
+    def action_choose_key(self, key):
+        label = next((label for label, letter, _predicate in self.options if letter == key), None)
+        if label is not None:
+            self.dismiss(label)
 
     def action_choose(self, label):
         self.dismiss(label)
@@ -1860,6 +1867,7 @@ class FleetwatchApp(ReviewGate, App):
         self.todo_group = self.state["todo_group"]
         self.holds = holds.Holds(self.state.get("holds"))
         self.show_held = False
+        self.filters = ["all"] * len(views.TAB_TITLES)
         self.needs_filter = "all"
         self.needs_seen = []
         self.sortline_plain = []
@@ -1947,6 +1955,8 @@ class FleetwatchApp(ReviewGate, App):
             if held:
                 hints, drop = (NEEDS_HINTS_HELD, NEEDS_DROP_HELD) if self.active == 0 else (
                     TODO_HINTS_HELD, TODO_DROP_HELD)
+            if self.active == 0 and width <= 80:
+                hints = [(key, "filter" if key == "f" else label) for key, label in hints]
             text = footer_text(width, show_move, hints, drop)
             if held:
                 # The count may displace secondary hints, but keep the action keys and `u` that fit without it.
@@ -2054,6 +2064,14 @@ class FleetwatchApp(ReviewGate, App):
                 warnings = len({data.clean(w) for w in snap.warnings})
                 if warnings:
                     shown.append(" · " + data.plural(warnings, "warning"), style="yellow")
+            elif self.active == views.SETTINGS_TAB:
+                choice = self.filters[views.SETTINGS_TAB]
+                shown = Text("sorted by: listed order · showing: %s (%d of %d)" % (
+                    choice, self.filter_count(views.SETTINGS_TAB, choice), len(settings_edit.OPTIONS)),
+                    style="bold", no_wrap=True, overflow="ellipsis")
+                warnings = len({data.clean(w) for w in snap.warnings})
+                if warnings:
+                    shown.append(" · " + data.plural(warnings, "warning"), style="yellow")
             self.query_one("#top", Static).update(shown)
 
     def apply(self, snap):
@@ -2067,8 +2085,8 @@ class FleetwatchApp(ReviewGate, App):
             self.state["holds"] = self.holds.as_dict()
             self._save_state()
             snap.derive(self.holds)
-        self.update_sortlines()
         self.rebuild()
+        self.update_sortlines()
         self.show_header()
         self.show_radar()
         if type(self.screen) is FindScreen:
@@ -2097,14 +2115,19 @@ class FleetwatchApp(ReviewGate, App):
             snap.view, snap.stale, snap.now, self.sorts, snap.grouping if self.grouped else None,
             self.needs_seen, len(snap.prune_plan.candidates), snap.indexes.rows, owners, snap.watches, snap.held,
             todo_group=self.todo_group, folders=snap.grouping, holds=self.holds, show_held=self.show_held,
-            personas=snap.persona_flags, needs_filter=self.needs_filter)
+            personas=snap.persona_flags, needs_filter=self.needs_filter, filters=self.filters)
         for lst, nodes in zip(self.lists, tabs):
-            if lst is self.lists[0]:
-                lst.empty = "Nothing matches; f changes the filter." if self.needs_filter != "all" else views.EMPTY[0]
+            tab = self.lists.index(lst)
+            lst.empty = ("Nothing matches; f changes the filter." if self.filters[tab] != "all"
+                         else views.EMPTY[tab])
             lst.set_nodes(nodes)
         index_list = self.lists[views.INDEXES_TAB]
-        index_list.empty = snap.indexes.note or views.EMPTY[views.INDEXES_TAB]
-        index_list.set_nodes(views.index_nodes(snap.indexes.rows, snap.now, self.sorts[views.INDEXES_TAB], owners))
+        index_list.empty = ("Nothing matches; f changes the filter." if self.filters[views.INDEXES_TAB] != "all"
+                            else snap.indexes.note or views.EMPTY[views.INDEXES_TAB])
+        index_list.set_nodes(views.index_nodes(
+            [h for h in snap.indexes.rows if views.filter_row(views.INDEXES_TAB,
+                                                               self.filters[views.INDEXES_TAB], h, snap.now)],
+            snap.now, self.sorts[views.INDEXES_TAB], owners))
 
     def tab_counts(self):
         counts = list(self.snapshot.counts) if self.snapshot else [0] * views.RESUME_TAB
@@ -2131,6 +2154,35 @@ class FleetwatchApp(ReviewGate, App):
             return (len(index_health.problem_rows(snap.indexes.rows, snap.now))
                     + len(snap.watches) + len(snap.persona_flags))
         return len(views.filtered_needs(snap.view, choice)["for_you"])
+
+    def filter_count(self, tab, choice):
+        snap = self.snapshot
+        if snap is None:
+            return 0
+        if tab == 0:
+            return self.needs_filter_count(choice)
+        if tab == views.TODO_TAB:
+            if choice == "held":
+                group = views.held_group(snap.view, self.holds, snap.now)
+                return len(group.children) if group else 0
+            return sum(views.filter_row(tab, choice, r, snap.now)
+                       for r in data.timeline_rows(snap.view["timeline"]))
+        if tab == views.SESSIONS_TAB:
+            return (sum(views.filter_row(tab, choice, r, snap.now) for r in snap.view["rows"])
+                    + (len(snap.view["orphans"]) if choice in ("all", "helpers") else 0)
+                    + (len(snap.stale) if choice in ("all", "not running") else 0))
+        if tab == views.RESUME_TAB:
+            now = time.time()
+            return sum(views.filter_row(tab, choice, r, now) for r in self.resume_rows.values())
+        if tab == views.INDEXES_TAB:
+            return sum(views.filter_row(tab, choice, r, snap.now) for r in snap.indexes.rows)
+        return sum(views.filter_row(tab, choice, r, snap.now)
+                   for r in self.settings_rows())
+
+    def settings_rows(self):
+        path = settings.settings_path()
+        raw, _error = settings_edit.read(path)
+        return views.settings_nodes(raw, settings_edit.inline_options(path))
 
     def needs_filter_summary_total(self):
         snap = self.snapshot
@@ -2172,7 +2224,10 @@ class FleetwatchApp(ReviewGate, App):
         entries = resume.offered(resume.mark_held(self.resume_data.entries(), snap.held if snap else {}))
         self.resume_rows = {e["sid"]: e for e in entries}
         first = not lst.loaded
-        lst.set_nodes(views.resume_nodes(entries, time.time(), self.sorts[views.RESUME_TAB],
+        now = time.time()
+        shown = [e for e in entries if views.filter_row(views.RESUME_TAB,
+                                                        self.filters[views.RESUME_TAB], e, now)]
+        lst.set_nodes(views.resume_nodes(shown, now, self.sorts[views.RESUME_TAB],
                                          snap.groups if snap and self.grouped else None))
         if first:
             # Land on a session, so that the first Enter resumes rather than folds a section.
@@ -2210,6 +2265,7 @@ class FleetwatchApp(ReviewGate, App):
         self.scanned_at = time.monotonic()
         self.resume_data = loaded
         self.rebuild_resume()
+        self.update_sortlines()
         self.query_one(TabBar).update_tabs(self.tab_counts(), self.active)
         if warning:
             self.say(warning)
@@ -2219,9 +2275,21 @@ class FleetwatchApp(ReviewGate, App):
         for i in range(len(views.TAB_TITLES)):
             if i == views.SETTINGS_TAB:
                 self.sortline_plain.append(self.settings_note)
+                self.query_one("#sort%d" % i, Static).update(Text(self.settings_note))
                 continue
-            t = Text("sorted by: %s" % views.sort_label(i, self.sorts[i]), no_wrap=True, overflow="ellipsis")
-            t.append("  (s changes)", style="dim")
+            sort = "sorted by: %s" % views.sort_label(i, self.sorts[i])
+            choice = self.filters[i]
+            total = self.tab_counts()[i]
+            if total is None:
+                total = len(settings_edit.OPTIONS)
+            showing = "showing: %s (%d of %d)" % (choice, self.filter_count(i, choice), total)
+            room = max(self.size.width - 2, 20)
+            lead = sort + " · " + showing
+            if len(lead) > room:
+                lead = "sort: %s · %s" % (views.sort_label(i, self.sorts[i]), showing)
+            if len(lead) > room:
+                lead = showing
+            t = Text(lead, no_wrap=True, overflow="ellipsis")
             if i == views.TODO_TAB:
                 hidden = self.snapshot.view["look_ahead_hidden"] if self.snapshot is not None else 0
                 if hidden:
@@ -2257,7 +2325,11 @@ class FleetwatchApp(ReviewGate, App):
         self.query_one("#sort%d" % views.SETTINGS_TAB, Static).update(note)
         lst = self.lists[views.SETTINGS_TAB] if getattr(self, "lists", None) else None
         if lst is not None:
-            lst.set_nodes(views.settings_nodes(raw, settings_edit.inline_options(path)))
+            rows = views.settings_nodes(raw, settings_edit.inline_options(path))
+            lst.empty = ("Nothing matches; f changes the filter." if self.filters[views.SETTINGS_TAB] != "all"
+                         else views.EMPTY[views.SETTINGS_TAB])
+            lst.set_nodes([r for r in rows if views.filter_row(views.SETTINGS_TAB,
+                                                               self.filters[views.SETTINGS_TAB], r, time.time())])
 
     def setting_row(self, verb):
         """(option, parsed file) for the highlighted Settings row, else None after saying why."""
@@ -2494,24 +2566,28 @@ class FleetwatchApp(ReviewGate, App):
         self.push_screen(HelpScreen())
 
     def action_filter(self):
-        if self.active != 0:
-            self.say("f filters Needs you (tab 1)")
-            return
         if self.snapshot is None:
             return
-        counts = {label: self.needs_filter_count(label) for label, _key in views.NEEDS_FILTERS}
+        tab = self.active
+        counts = {label: self.filter_count(tab, label) for label, _key, _predicate in views.FILTERS[tab]}
 
         def selected(label):
             if label is None:
                 return
-            self.needs_filter = label
+            old = self.current.current()
+            key = old.key if old is not None else None
+            self.filters[tab] = label
+            if tab == 0:
+                self.needs_filter = label
             self.rebuild()
+            if key not in self.lists[tab]._by_key and self.lists[tab]._order:
+                self.lists[tab].move_to(self.lists[tab]._order[0])
             self.update_sortlines()
             self.show_header()
             self.query_one(TabBar).update_tabs(self.tab_counts(), self.active)
             self.update_footer()
 
-        self.push_screen(NeedsFilterScreen(counts, self.needs_filter), selected)
+        self.push_screen(NeedsFilterScreen(counts, self.filters[tab], tab), selected)
 
     def action_sort(self):
         if self.active == views.SETTINGS_TAB:
@@ -2520,8 +2596,8 @@ class FleetwatchApp(ReviewGate, App):
         self.sorts[self.active] = views.next_sort(self.active, self.sorts[self.active])
         self.state["sort"][str(self.active)] = self.sorts[self.active]
         self._save_state()
-        self.update_sortlines()
         self.rebuild()
+        self.update_sortlines()
 
     def action_groups(self):
         if self.active == views.TODO_TAB:
