@@ -50,3 +50,19 @@ launches. The hook attributes events to the active `unittest.TestCase` module.
 The process boundary tests are `test_ci_workflow.py`, `test_indexer_checks.py`,
 `test_persona_examples.py`, `test_persona_modules.py`, the shell and CLI classes
 in `test_resume.py`, and the shell workflow classes in `test_workflows.py`.
+
+## Shared process fixture
+
+`tests/shared_executables.py` owns one unique folder per test process. Each
+fixed script is written and made executable once. Tests pass case data through
+environment variables, JSON files, or script arguments. Tests that need an
+isolated `PATH` create symlinks to the shared scripts. Per-test cleanup removes
+those links and data files only. The fixture folder is removed at process exit,
+after synchronous children and registered child cleanups have finished.
+
+The process-boundary tests named above use this fixture. Persona permission
+tests change the mode of the shared module through `set_mode()`, which checks
+that the path belongs to the fixture. They restore its owner-executable mode
+when a test ends. No test rewrites or removes that module while a child runs.
+The board tests only inspect module configuration and use an in-process path
+trust response; archive, routing, and presence logic tests use runner fakes.

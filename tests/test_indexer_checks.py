@@ -10,7 +10,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from pathlib import Path
+
+from tests import shared_executables
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
@@ -38,9 +39,7 @@ class IndexerChecks(unittest.TestCase):
 
     def test_doc_formats_uses_the_standin_by_default(self):
         with tempfile.TemporaryDirectory() as bindir:
-            installed = Path(bindir, "soffice")
-            installed.write_text("#!/bin/sh\nexit 99\n")
-            installed.chmod(0o755)
+            shared_executables.link(bindir, "soffice", "indexer/soffice-99", "#!/bin/sh\nexit 99\n")
             p = self._run_doc_formats(bindir, FLEETWATCH_TEST_REAL_SOFFICE="",
                                       FLEETWATCH_DOC_TOOLS_ABSENT="pandoc tesseract",
                                       FLEETWATCH_REQUIRE_DOC_TOOLS="1")
@@ -82,9 +81,7 @@ class IndexerChecks(unittest.TestCase):
                 if real[tool]:
                     os.symlink(real[tool], exe)
                 else:
-                    with open(exe, "w") as fh:
-                        fh.write("#!/bin/sh\n")
-                    os.chmod(exe, 0o755)
+                    shared_executables.link(bindir, tool, "indexer/present-tool", "#!/bin/sh\n")
             required = {"FLEETWATCH_REQUIRE_DOC_TOOLS": "1"}
             # unnamed: required, so it fails
             p = self._run_doc_formats(bindir, **required)

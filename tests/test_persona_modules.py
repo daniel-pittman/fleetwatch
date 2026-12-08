@@ -18,6 +18,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from fleetwatch import persona
+from tests import shared_executables
 
 
 class PersonaTests(unittest.TestCase):
@@ -29,10 +30,10 @@ class PersonaTests(unittest.TestCase):
         self.state = self.root / "state"
         self.config.mkdir(mode=0o700)
         (self.config / "persona").mkdir(mode=0o700)
-        self.module = self.root / "module.py"
-        shutil.copyfile(Path(__file__).parent / "persona_fixtures" / "scenario.py", self.module)
-        self.module.write_text(self.module.read_text().replace("#!/usr/bin/env python3", "#!" + sys.executable, 1))
-        self.module.chmod(0o700)
+        source = (Path(__file__).parent / "persona_fixtures" / "scenario.py").read_text()
+        self.module = shared_executables.script("persona/scenario.py",
+                        source.replace("#!/usr/bin/env python3", "#!" + sys.executable, 1))
+        self.addCleanup(self.restore_module_mode)
         self.scenario = self.root / "scenario.json"
         self.set_case(lines=[{"id": "item", "key": "a", "summary": "hello"}])
         self.write_config()
@@ -44,6 +45,13 @@ class PersonaTests(unittest.TestCase):
                                           "HOME": str(self.root / "home")})
         self.env.start()
         self.addCleanup(self.env.stop)
+
+    def restore_module_mode(self):
+        if self.module.exists() and stat.S_IMODE(self.module.stat().st_mode) != 0o700:
+            shared_executables.set_mode(self.module, 0o700)
+
+    def second_module(self):
+        return shared_executables.script("persona/second.py", self.module.read_text())
 
     def set_case(self, **case):
         self.scenario.write_text(json.dumps(case))
@@ -117,7 +125,7 @@ class PersonaTests(unittest.TestCase):
 
     def test_check_records_module_trust_refusal_only(self):
         config = self.write_config()
-        self.module.chmod(0o600)
+        shared_executables.set_mode(self.module, 0o600)
         self.assertIn("FAIL trust one", self.call("commit", "daily")[1])
         self.assertFalse(self.check_record.exists())
         with patch.object(persona.os, "geteuid", return_value=0):
@@ -306,13 +314,13 @@ class PersonaTests(unittest.TestCase):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self.assertIn("FAIL lock", self.call("check", "daily")[1])
             self.assertEqual(original, self.check_record.read_bytes())
-            self.module.chmod(0o600)
+            shared_executables.set_mode(self.module, 0o600)
             self.assertIn("FAIL trust one", self.call("check", "daily")[1])
             self.assertEqual(original, self.check_record.read_bytes())
             self.check_record.unlink()
             self.assertIn("FAIL trust one", self.call("check", "daily")[1])
             self.assertFalse(self.check_record.exists())
-            self.module.chmod(0o700)
+            shared_executables.set_mode(self.module, 0o700)
             self.assertIn("FAIL lock", self.call("check", "daily")[1])
             self.assertFalse(self.check_record.exists())
 
@@ -332,7 +340,7 @@ class PersonaTests(unittest.TestCase):
                 with patch.object(persona, "_atomic", side_effect=refuse_record):
                     self.assertEqual(expected, self.call("check", "daily"))
                 self.assertEqual(record, self.check_record.read_bytes())
-        self.module.chmod(0o600)
+        shared_executables.set_mode(self.module, 0o600)
         expected = self.call("check", "daily")
         with patch.object(persona, "_atomic", side_effect=refuse_record):
             self.assertEqual(expected, self.call("check", "daily"))
@@ -388,7 +396,7 @@ class PersonaTests(unittest.TestCase):
                               "failed": [], "bad_record": False}, health["daily"])
             self.assertIsNone(health["broken"]["modules"])
             self.assertIn("Expected ']]'", health["broken"]["problem"])
-            self.module.chmod(0o600)
+            shared_executables.set_mode(self.module, 0o600)
             refused = persona.board_health(0)["daily"]
             self.assertEqual(1, refused["modules"])
             self.assertIn("not executable", refused["problem"])
@@ -617,33 +625,27 @@ class PersonaTests(unittest.TestCase):
         self.assertIn("FAIL config", output)
 
     def test_link_and_file_trust(self):
-        second = self.root / "second.py"
-        shutil.copyfile(self.module, second)
-        second.chmod(0o700)
+        second = self.second_module()
         log = self.root / "actions"
         self.set_case(log=str(log))
-        self.write_config(second=second)
-        original = self.module
-        target = self.root / "target.py"
-        original.rename(target)
-        original.symlink_to(target)
+        alias = self.root / "module-link.py"
+        alias.symlink_to(self.module)
+        self.write_config(second=second, path=alias)
         self.assertIn("symbolic link", self.call("check", "daily")[1])
         self.assertFalse(log.exists())
-        original.unlink()
-        target.rename(original)
-        original.chmod(0o722)
+        self.write_config(second=second)
+        shared_executables.set_mode(self.module, 0o722)
         self.assertEqual(2, self.call("check", "daily")[0])
         self.assertFalse(log.exists())
-        original.chmod(0o700)
-        original.chmod(0o600)
+        shared_executables.set_mode(self.module, 0o700)
+        shared_executables.set_mode(self.module, 0o600)
         self.assertEqual(2, self.call("check", "daily")[0])
         self.assertFalse(log.exists())
 
     def test_parent_link_directory_file_and_sticky_ancestor(self):
         target = self.root / "real"
         target.mkdir(mode=0o700)
-        shutil.copyfile(self.module, target / "module.py")
-        (target / "module.py").chmod(0o700)
+        (target / "module.py").write_text("not run")
         alias = self.root / "alias"
         alias.symlink_to(target, target_is_directory=True)
         self.write_config(path=alias / "module.py")
@@ -765,7 +767,7 @@ class PersonaTests(unittest.TestCase):
         self.assertIn("MODULE one", output)
         self.assertFalse(log.exists())
         self.assertIn("PERSONA daily", self.call("show")[1])
-        self.module.chmod(0o722)
+        shared_executables.set_mode(self.module, 0o722)
         code, output, _ = self.call("show", "daily")
         self.assertEqual(2, code)
         self.assertIn("FAIL trust", output)
@@ -792,12 +794,10 @@ class PersonaTests(unittest.TestCase):
         self.assertIn("```python", section)
 
     def test_bad_module_prevents_second_module_running(self):
-        second = self.root / "second.py"
-        shutil.copyfile(self.module, second)
-        second.chmod(0o700)
+        second = self.second_module()
         log = self.root / "actions"
         self.set_case(log=str(log))
-        self.module.chmod(0o722)
+        shared_executables.set_mode(self.module, 0o722)
         self.write_config(second=second)
         code, output, _ = self.call("check", "daily")
         self.assertEqual(2, code)
@@ -805,9 +805,7 @@ class PersonaTests(unittest.TestCase):
         self.assertFalse(log.exists())
 
     def test_config_link_and_ancestor_refused(self):
-        second = self.root / "second.py"
-        shutil.copyfile(self.module, second)
-        second.chmod(0o700)
+        second = self.second_module()
         log = self.root / "actions"
         self.set_case(log=str(log))
         self.write_config(second=second)
@@ -835,19 +833,17 @@ class PersonaTests(unittest.TestCase):
         self.assertIn("; use " + str(self.config / "persona" / "daily.toml"), output)
 
     def test_file_owner_and_directory_modes(self):
-        second = self.root / "second.py"
-        shutil.copyfile(self.module, second)
-        second.chmod(0o700)
+        second = self.second_module()
         log = self.root / "actions"
         self.set_case(log=str(log))
         self.write_config(second=second)
         with patch("fleetwatch.persona.os.geteuid", return_value=99999):
             self.assertEqual(2, self.call("check", "daily")[0])
         self.assertFalse(log.exists())
-        self.module.chmod(0o777)
+        shared_executables.set_mode(self.module, 0o777)
         self.assertEqual(2, self.call("check", "daily")[0])
         self.assertFalse(log.exists())
-        self.module.chmod(0o700)
+        shared_executables.set_mode(self.module, 0o700)
         self.root.chmod(0o777)
         self.assertEqual(2, self.call("check", "daily")[0])
         self.assertFalse(log.exists())
@@ -857,9 +853,7 @@ class PersonaTests(unittest.TestCase):
         self.assertFalse(log.exists())
 
     def test_failed_read_deletes_only_its_pending(self):
-        second = self.root / "second.py"
-        shutil.copyfile(self.module, second)
-        second.chmod(0o700)
+        second = self.second_module()
         self.write_config(second=second)
         self.assertEqual(10, self.call("check", "daily")[0])
         first_pending = self.state / "fleetwatch" / "persona" / "daily" / "one.pending.json"
@@ -868,9 +862,9 @@ class PersonaTests(unittest.TestCase):
         first_summaries = first_pending.with_name("one.pending-summaries.json")
         second_summaries = second_pending.with_name("two.pending-summaries.json")
         self.assertTrue(first_summaries.exists() and second_summaries.exists())
-        # Both use the same scenario; fail just the first executable.
-        self.module.write_text("#!/bin/sh\nexit 9\n")
-        self.module.chmod(0o700)
+        # Both use the same scenario; fail just the first module.
+        failed = shared_executables.script("persona/fail", "#!/bin/sh\nexit 9\n")
+        self.write_config(second=second, path=failed)
         self.assertEqual(2, self.call("check", "daily")[0])
         self.assertFalse(first_pending.exists())
         self.assertTrue(second_pending.exists())
@@ -945,9 +939,7 @@ class PersonaTests(unittest.TestCase):
             os.kill(int(child_pid.read_text()), 0)
 
     def test_named_commit_and_missing_pending(self):
-        second = self.root / "second.py"
-        shutil.copyfile(self.module, second)
-        second.chmod(0o700)
+        second = self.second_module()
         self.write_config(second=second)
         self.assertEqual(2, self.call("commit", "daily")[0])
         self.assertEqual(10, self.call("check", "daily")[0])
@@ -958,9 +950,7 @@ class PersonaTests(unittest.TestCase):
         self.assertEqual(2, self.call("commit", "daily", "missing")[0])
 
     def test_commit_read_ids_follow_each_module_in_order(self):
-        second = self.root / "second.py"
-        shutil.copyfile(self.module, second)
-        second.chmod(0o700)
+        second = self.second_module()
         self.write_config(second=second)
         self.set_case(modules={
             "one": {"lines": [{"id": "a"}, {"id": "b"}, {"mark": "first"}], "capture_read": True},
@@ -987,9 +977,7 @@ class PersonaTests(unittest.TestCase):
         self.assertEqual("", json.loads(read.read_text())["value"])
 
     def test_commit_read_retry_after_partial_commit(self):
-        second = self.root / "second.py"
-        shutil.copyfile(self.module, second)
-        second.chmod(0o700)
+        second = self.second_module()
         self.write_config(second=second)
         self.set_case(modules={
             "one": {"lines": [{"id": "a"}, {"mark": "first"}], "capture_read": True,
@@ -1028,9 +1016,7 @@ class PersonaTests(unittest.TestCase):
         self.assertFalse((self.check_record.parent / "one.baseline.json").exists())
 
     def test_unknown_read_id_refuses_all_acks_and_preserves_baselines(self):
-        second = self.root / "second.py"
-        shutil.copyfile(self.module, second)
-        second.chmod(0o700)
+        second = self.second_module()
         self.write_config(second=second)
         self.set_case(modules={
             "one": {"lines": [{"id": "a"}, {"mark": "first"}], "capture_read": True},
@@ -1067,9 +1053,7 @@ class PersonaTests(unittest.TestCase):
         self.assertEqual({"present": True, "value": ""}, json.loads(own.read_text()))
 
     def test_refused_ack_keeps_its_pending_and_other_module_commits(self):
-        second = self.root / "second.py"
-        shutil.copyfile(self.module, second)
-        second.chmod(0o700)
+        second = self.second_module()
         self.write_config(second=second)
         self.set_case(modules={
             "one": {"lines": [{"id": "a"}, {"mark": "first"}], "capture_read": True,
@@ -1102,13 +1086,10 @@ class PersonaTests(unittest.TestCase):
         self.assertEqual([], list(decoy.iterdir()))
 
     def test_tilde_path_uses_password_home_once(self):
-        actual_home = self.root / "account-home"
-        actual_home.mkdir(mode=0o700)
-        module = actual_home / "x.py"
-        shutil.copyfile(self.module, module)
-        module.chmod(0o700)
-        (actual_home / "bin").mkdir(mode=0o700)
-        self.write_config(top='path = ["~/bin"]', path="~/x.py")
+        actual_home = self.module.parent
+        module = self.module
+        (actual_home / "bin").mkdir(mode=0o700, exist_ok=True)
+        self.write_config(top='path = ["~/bin"]', path="~/scenario.py")
         record = SimpleNamespace(pw_dir=str(actual_home), pw_name="test-user")
         with patch("fleetwatch.persona.pwd.getpwuid", return_value=record):
             cfg = persona.load_config("daily")
