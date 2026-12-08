@@ -70,12 +70,10 @@ def _indexes(verb, rest):
 
 
 def _dry_run(argv):
-    """A dry run of `handover` promises to change nothing, so the
-    startup migration (which can rename folders) must not run for it either."""
+    """A dry run must not trigger startup migration."""
     if "--dry-run" not in argv:
         return False
-    # `status ... move|pull` has no --dry-run (it fails parsing), so only `handover` and `presence` count.
-    return argv[:1] in (["handover"], ["presence"])
+    return argv[:1] in (["handover"], ["presence"]) or argv[:2] == ["resume", "hide"]
 
 
 def main(argv=None):

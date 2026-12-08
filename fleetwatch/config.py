@@ -1,11 +1,13 @@
 """fleetwatch's own files under ~/.config/fleetwatch: groups.toml (what the user edits) and state.json (what the app remembers)."""
 import json
 import fcntl
+import hashlib
 import os
 import re
 import tempfile
 import tomllib
 
+from . import settings
 from .settings import config_dir
 from .data import clean, parse_window
 
@@ -31,6 +33,12 @@ def groups_path():
 
 def state_path():
     return os.path.join(config_dir(), "state.json")
+
+
+def _state_lock_path(path):
+    # A stable lock path is needed across atomic replacements and separate processes.
+    key = hashlib.sha256(os.path.abspath(path).encode()).hexdigest()[:16]
+    return os.path.join(settings.state_dir(), "state-%s.lock" % key)
 
 
 def prune_path():
@@ -300,7 +308,9 @@ def save_state(state, path=None):
     try:
         path = path or state_path()
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path + ".lock", "a", encoding="utf-8") as lock:
+        lock_path = _state_lock_path(path)
+        os.makedirs(os.path.dirname(lock_path), exist_ok=True)
+        with open(lock_path, "a", encoding="utf-8") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             current, _ = load_state(path)
             state["resume_hidden"] = current["resume_hidden"]
@@ -310,20 +320,23 @@ def save_state(state, path=None):
         return False
 
 
-def change_resume_hidden(sids, hidden, path=None):
-    """Change hidden IDs under the state lock; return the resulting IDs."""
+def change_resume_hidden(sids, hidden, path=None, *, with_count=False):
+    """Change hidden IDs under the state lock; optionally return the number changed there."""
     path = path or state_path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path + ".lock", "a", encoding="utf-8") as lock:
+    lock_path = _state_lock_path(path)
+    os.makedirs(os.path.dirname(lock_path), exist_ok=True)
+    with open(lock_path, "a", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         state, warning = load_state(path)
         if warning:
             raise ValueError(warning)
         ids = set(state["resume_hidden"])
+        before = ids.copy()
         ids.update(sids) if hidden else ids.difference_update(sids)
         state["resume_hidden"] = sorted(ids)
         atomic_write(path, json.dumps(state, indent=2, sort_keys=True) + "\n")
-        return state["resume_hidden"]
+        return (state["resume_hidden"], len(ids ^ before)) if with_count else state["resume_hidden"]
 
 
 # ---------------------------------------------------------------- prune.toml

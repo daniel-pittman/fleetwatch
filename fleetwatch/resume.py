@@ -22,7 +22,7 @@ from . import config, data, find, iterm, park, prune, runner
 SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 SESSION_FILE = re.compile(SESSION_ID.pattern + r"\.jsonl")
 WORKTREE = re.compile(r"/(\.claude/)?worktrees?/|-worktrees?(/|$)|/wt-[^/]*(/|$)")
-SID_QUERY = re.compile(r"^[0-9a-f-]{8,36}$")
+SID_QUERY = re.compile(r"^(?:[0-9a-f]{8,32}|[0-9a-f]{8}(?:-[0-9a-f]{1,4}){1,3}(?:-[0-9a-f]{1,12})?)$")
 TITLE_MARK = b'"type":"custom-title"'
 CHUNK = 1 << 20
 HEAD_LINES = 2000
@@ -280,7 +280,7 @@ def build_entries(sessions, parked, personas, include_unnamed=False):
         p = parked.get(sid) or {}
         when = p.get("parked_at")
         return {"sid": sid, "name": name, "cwd": s.get("cwd"), "last": s.get("mtime"),
-                "named": bool(s.get("title")),
+                "named": bool(s.get("title") or p.get("name")), "source_named": bool(s.get("title")),
                 "path": s.get("path"), "archived": bool(s.get("archived")),
                 "folder_ok": bool(s.get("folder_ok")),
                 "persona": by_id.get(sid) or by_name.get(name),
@@ -345,17 +345,15 @@ def offered(entries):
 
 
 def match(query, entries):
-    """Loose name match, best band only: an exact name, a session ID prefix, then word-start matches
+    """ID first, then loose name match in the best band: exact, word-start,
     (prefix and initials count the same, so `grant` finds every Grant session), then substrings,
     then subsequences. A subsequence must not widen a list that has a real match in it."""
     q = query.strip()
+    if SID_QUERY.fullmatch(q):
+        return [e for e in entries if e["sid"].startswith(q)]
     exact = [e for e in entries if e["name"].casefold() == q.casefold()]
     if exact:
         return exact
-    if SID_QUERY.match(q):
-        ids = [e for e in entries if e["sid"].startswith(q)]
-        if ids:
-            return ids
     scored = []
     for e in entries:
         s = find.score(q, [e["name"], e["persona"] or ""])
@@ -1047,35 +1045,46 @@ def main(argv):
     for w in warnings:
         print(w, file=sys.stderr)
     if verb:
+        all_entries = visible_entries(mark_held(loaded.entries(include_unnamed=True), held), hidden, True)
+        skipped = []
         if args.older_than is not None:
-            if args.unnamed:
-                all_entries = build_entries(loaded.sessions, loaded.parked, loaded.personas,
-                                            include_unnamed=True)
-            else:
-                all_entries = loaded.entries()
-            matches = [e for e in all_entries if e["last"] and e["last"] < now - args.older_than
-                       and not is_hidden(e, hidden)]
+            eligible = [e for e in all_entries if e["last"] and e["last"] < now - args.older_than
+                        and (args.unnamed or e["source_named"]) and not e["hidden"]]
+            matches = [e for e in eligible if not e["held"]]
+            skipped = [e for e in eligible if e["held"]]
         else:
             matches = []
             for query in args.name:
-                found = match(query, entries)
+                pool = all_entries if SID_QUERY.fullmatch(query) else [e for e in all_entries
+                                                                        if e["named"] or e["parked"]]
+                found = match(query, pool)
                 if len(found) != 1:
                     print(("ambiguous %r; candidates:\n%s" % (query, listing(found, now))) if found else
                           "no custom-named session matches %r" % query, file=sys.stderr)
                     return 2 if found else 1
                 matches.append(found[0])
         matches = list({e["sid"]: e for e in matches}.values())
+        changed = [e for e in matches if e["hidden"] != (verb == "hide")]
         if matches:
             print(listing(matches, now))
+        if args.dry_run and skipped:
+            print("skipped running or background sessions:")
+            print(listing(skipped, now))
+        count = len(changed)
         if not args.dry_run and matches:
             try:
-                config.change_resume_hidden([e["sid"] for e in matches], verb == "hide")
+                _hidden_ids, count = config.change_resume_hidden(
+                    [e["sid"] for e in matches], verb == "hide", with_count=True)
             except (OSError, ValueError) as exc:
                 print("could not update hidden sessions: %s" % data.clean(exc), file=sys.stderr)
                 return 1
-        print("%s %d session%s%s" % ("would hide" if args.dry_run else "hidden" if verb == "hide" else "unhidden",
-                                     len(matches), "" if len(matches) == 1 else "s",
-                                     " (dry run)" if args.dry_run else ""))
+        noun = "session" if count == 1 else "sessions"
+        if args.dry_run:
+            print("would change %d %s (dry run)" % (count, noun))
+        else:
+            print("%d %s changed%s" % (count, noun,
+                                      "; already %s" % ("hidden" if verb == "hide" else "visible")
+                                      if count == 0 else ""))
         return 0
     if args.hidden:
         pool = visible_entries(mark_held(loaded.entries(include_unnamed=True), held), hidden, True)
