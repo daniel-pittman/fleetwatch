@@ -17,7 +17,7 @@ import stat
 import sys
 import time
 
-from . import config, data, find, iterm, park, prune
+from . import config, data, find, iterm, park, prune, runner
 
 SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 SESSION_FILE = re.compile(SESSION_ID.pattern + r"\.jsonl")
@@ -306,8 +306,13 @@ def held_map(records):
     Live is what the rest of fleetwatch counts as live. A background session that `claude agents` lists is
     held even with no pid.
     """
-    return {r["sessionId"]: r for r in records if r["sessionId"]
-            and (r["live"] or (r["agent_kind"] == "background" and r.get("job_id")))}
+    held = {}
+    for r in records:
+        if r["sessionId"] and (r["live"] or (r["agent_kind"] == "background" and r.get("job_id"))):
+            held[r["sessionId"]] = r
+            if r["live"] and r.get("terminal_session_id"):
+                held[r["terminal_session_id"]] = r
+    return held
 
 
 def mark_held(entries, held):
@@ -863,7 +868,7 @@ def exec_here(entry, out=None, hold=None):
     if hold is not None:
         os.set_inheritable(hold, True)
     try:
-        os.execvp(argv[0], argv)
+        runner.execvp(argv[0], argv)
     except OSError as exc:
         print("could not start %s: %s" % (argv[0], data.clean(exc)[:100]), file=out)
         return 1

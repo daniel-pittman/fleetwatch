@@ -56,7 +56,7 @@ def _move_indexes(args, caller, other, handing, sessions_dir, out, err):
     None); prints one line each. Only indexes the holder owns move: with --to the caller, with
     --from the ended session. `sessions_dir` is the session records folder the caller named, or None."""
     try:
-        from . import index_cli
+        from . import index_cli, indexes, presence
     except ImportError as exc:
         reason = "indexes need the optional dependencies (%s)" % exc
         if args.index:
@@ -70,18 +70,44 @@ def _move_indexes(args, caller, other, handing, sessions_dir, out, err):
         owned = index_cli.owned_indexes(holder_sid) if holder_sid else []
     except Exception as exc:
         reason = "the registry could not be read (%s)" % data.clean(str(exc))[:200]
+        # Print the cause once (here); the summary note only says the step was refused.
         print("indexes refused: %s" % reason, file=err)
-        return 0, 0, "the index step was refused: " + reason
+        return 0, 0, "the index step was refused"
     names = list(dict.fromkeys(args.index)) or owned
     extra = {"sessions_dir": sessions_dir} if sessions_dir else {}
+    blocked = {}
+    enforced = []
+    boundary_caller = indexes.classify_caller()
+    for name in names:
+        if name not in owned:
+            continue
+        reg = indexes.load_registry()
+        if indexes.is_enforced(name, (reg["indexes"].get(name) or {}).get("group")):
+            why = indexes.enforced_refusal(reg, boundary_caller, name, "handover")
+            if why == indexes.NEEDS_PRESENCE:
+                enforced.append(name)
+            elif why:
+                blocked[name] = why
+    if enforced and not args.dry_run:
+        try:
+            presence.require("handover", ", ".join(enforced), boundary_caller)
+        except presence.PresenceRefused as exc:
+            blocked.update({name: str(exc) for name in enforced})
     moved = refused = 0
     for name in names:
         if name not in owned:
             print("index %s: refused: %s does not own it" % (write_status.shown(name, 80), holder_label), file=err)
             refused += 1
             continue
+        if name in blocked:
+            print("index %s: %s" % (name, blocked[name]), file=err)
+            refused += 1
+            continue
         try:
-            line = index_cli.transfer_index(name, target, [holder_sid], args.dry_run, **extra)
+            kwargs = dict(extra)
+            if name in enforced and not args.dry_run:
+                kwargs["presence_checked"] = True
+            line = index_cli.transfer_index(name, target, [holder_sid], args.dry_run, **kwargs)
         except (index_cli.Refused, index_cli.IndexesError) as exc:
             print("index %s: %s" % (name, data.clean(str(exc))), file=err)
             refused += 1
@@ -139,7 +165,9 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
         except status.PartialTransfer as exc:
             # The to-dos are written; say so before the error, and never claim the rest moved.
             _print_items(exc.lines, False, out)
-            print("fleetwatch handover: %s" % data.clean(str(exc))[:500], file=err)
+            # The error text may say "nothing moved"; the to-dos did move, so word it to match.
+            why = data.clean(str(exc)).replace("nothing moved", "the questions did not move")
+            print("fleetwatch handover: %s" % why[:500], file=err)
             done = {"todo": exc.counts.get("todo", 0), "question": exc.counts.get("question", 0), "index": 0}
             print(_summary(done, 0, handing, other_label, False,
                            ["the questions did not move" + ("" if args.no_index else " and no index was tried")]),

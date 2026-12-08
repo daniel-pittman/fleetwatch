@@ -26,6 +26,8 @@ import subprocess
 import sys
 import tempfile
 import time
+
+from . import runner
 from pathlib import Path
 
 from . import config, data, schedule, settings
@@ -262,7 +264,7 @@ def copy_rsync(rsync, src_root, dest_root, rels):
                         "--out-format=%i %n",
                         src_root.rstrip("/") + "/", dest_root.rstrip("/") + "/"]
         try:
-            proc = subprocess.run(argv, capture_output=True, text=True, timeout=RSYNC_TIMEOUT_S)
+            proc = runner.run(argv, capture_output=True, text=True, timeout=RSYNC_TIMEOUT_S)
         except subprocess.TimeoutExpired:
             raise OSError("rsync took longer than %d s" % RSYNC_TIMEOUT_S) from None
         if proc.returncode not in (0, RSYNC_VANISHED):

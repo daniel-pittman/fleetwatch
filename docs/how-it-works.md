@@ -14,9 +14,11 @@ fleetwatch has three layers. Each one reads less than the one above it needs to 
 
 1. **The board** reads Claude Code's own records (the session registry, `claude agents --json`,
    and the transcripts) and the status file each session writes. It decides which sessions are
-   alive, which are stuck on a prompt, and what each one needs from you. It never changes Claude
-   Code's records. What it writes is the status folder (through `write-status` and `prune`) and
-   its own two files in the config folder: `state.json`, where it remembers folds, sorts and holds,
+   alive, which are stuck on a prompt, and what each one needs from you. A live background job
+   linked to an interactive session appears as one row: the job supplies its activity and status,
+   while the interactive process supplies the jump terminal. The board never changes Claude Code's
+   records. What it writes is the status folder (through `write-status`, `status`, board holds and `prune`) and
+   its own two files in the config folder: `state.json`, where it remembers folds, sorts and local fallback holds,
    and `groups.toml`, when you move a session to another group.
 2. **Session memory** reads transcripts and reference folders, scrubs them, and writes a corpus
    of Markdown files for the engine. It owns the index registry and the trust groups.
@@ -33,12 +35,18 @@ fleetwatch has three layers. Each one reads less than the one above it needs to 
   its file. Only named, interactive sessions report: the command refuses (exit 3) when the caller
   looks like a helper (a worktree or run id, a headless `-p` or SDK run, or a name Claude Code
   derived itself), so helpers do not leave status files or orphan questions. `--force` overrides it.
-- **Snooze and done** (`S` and `x` on a to-do) are the board's own memory, kept in `state.json`
-  under `holds` and keyed by the session ID plus a hash of the item's text, date and kind. The
-  board never edits a status file. The view is built with the held items removed, so every row and
-  count (the tabs, the header, Needs you) follows what is visible, and the held rows are kept
-  aside for the `u` view. A snooze ends on its date; a done hold ends when the session reports the
-  item changed or gone.
+- **Snooze and done** (`S` and `x` on a to-do) write `snoozed_until` or `done_at` on the item
+  in its owning session's status file, guarded by that file's session ID. The board never writes
+  a file it cannot attribute. A refused write keeps a local hold in `state.json` and reports
+  `local only`. Local keys use the session name and item ID, with the older session ID and content
+  hash key for items without an ID. Existing older keys still match. The status file takes priority.
+  The view removes held items from every row and count and keeps them for the `u` view. A snooze
+  ends on its date; a done hold ends when the item is removed or explicitly undone.
+- **Needs you filter** (`f`) keeps its choice in board memory for this run. It selects matching
+  session rows and their matching tasks, questions or prompts before building project groups,
+  so group counts and the tab count follow the visible rows. Urgent includes overdue to-dos,
+  waiting prompts and sessions in the blocked or waiting states. The all choice also shows
+  Indexes, Watches and Personas; those sections have no matching filter field.
 - **The Settings tab** writes `settings.toml` only when you change an option there, and only the
   options its registry lists (`fleetwatch/settings_edit.py`); paths, trust and protected groups and
   other guard settings are never among them. It edits the one key on the file's text, so comments
@@ -78,6 +86,10 @@ fleetwatch has three layers. Each one reads less than the one above it needs to 
   checks the trust guard when you name another index, and hands the query to the engine.
   Repeatable `--provider` filters apply to both keyword and similarity retrieval. A mixed
   index labels exchange hits with their providers.
+  With `--all`, it classifies the caller once, checks each index without a presence prompt,
+  searches only allowed indexes, and merges hits by cross-encoder score. Results name their
+  source index. The standard-error summary counts searched indexes, unreadable indexes, and
+  indexes requiring a presence check; those require a separate `--index NAME` search.
 
 The board loads the memory layers only for the `search` and `index` commands, so `fleetwatch`
 and `write-status` start without importing the model libraries.
@@ -118,13 +130,30 @@ a known acronym. A name written wholly in capitals, an all-capital surname on it
 surname that is also a common acronym stay in the text. Where names must stay out of an index,
 give the index a denylist, which matches a name in any case.
 
+## Presence and process binding
+
+The macOS presence helper uses LocalAuthentication once, then signs a fresh challenge with the
+same evaluated context and a Secure Enclave P-256 key. The challenge contains a random nonce,
+action, target, session name and ID (or "owner at terminal" and its terminal device), caller pid
+and kernel start time, and UTC time. The Python
+verifier checks the DER signature against the public key pinned in the trusted policy. The helper
+path also comes from that policy. There is no proof cache.
+
+Session classification follows the session record and Claude ancestry on each platform. On macOS,
+binding checks the pid, kernel start time, ancestry, and available environment markers. A
+mismatched `CLAUDE_PID` or `CLAUDE_CODE_SESSION_ID` refuses binding. Only a bound session whose
+ID matches `owner_session_id` silently reads an enforced index. When binding is unavailable,
+the session retains ordinary access to unenforced indexes and needs presence for enforced reads.
+Listings and dry runs never prompt; a handover prompts once for all enforced indexes it moves.
+
 ## Trust groups
 
 `index transfer NAME --to-session SESSION_ID` changes the owner recorded in the index's
 `registry.d` entry. The current owner session may transfer an unprotected index. Another
 session can claim an ended owner's index only for itself, only when it can already read it.
-The owner at a terminal may also transfer indexes, including protected ones. A session transfer
-is refused if it would give the target or an added session access to any other index. The old
+The owner at a terminal may also transfer indexes, including protected ones; a boundary-enforced
+group additionally requires presence. A session transfer
+is refused if it would give the target or an added session access to any index, the transferred one included. This does not cover the former owner, who may keep read access through the `transcripts.sessions` fallback until that is changed. The old
 transcript IDs stay listed and the target is added. A session may pass only the current owner's
 ID to `--add-transcripts`; the owner at a terminal may add other IDs, except IDs belonging to a
 protected index in a different group. Each move is recorded in the entry's `transferred` list
@@ -136,6 +165,8 @@ the groups and says which groups may read which. A session's own group is the gr
 index. A session always reads its own index. When it runs `fleetwatch search --index X`, fleetwatch
 checks that its group is among X's group readers, or that the session is named in X's
 `extra_readers`, and otherwise refuses and names the rule.
+`fleetwatch search --all` applies the same read decision separately to every index before
+opening it and never prompts. An index needing a presence check is skipped.
 
 Declare groups in `registry.yaml`. These three cover the usual cases:
 
@@ -169,9 +200,29 @@ pack defines neither, so this takes a pack file of your own), and a protected in
 
 Every `index` command that names an index runs the same check, and `index status` with no name
 lists only the indexes the calling session may read. At a plain terminal, outside any session,
-you are the owner and may read every index.
+you are the owner and may read indexes outside boundary-enforced groups; those groups require presence.
 
-This is a guard against mistakes, not a security boundary. The index files are ordinary files
+The ordinary trust group guard prevents mistakes. The index files are ordinary files
 that anyone who can read your disk can read. What it prevents is the realistic failure: a session
 working on one project searching its way into another project's records because a search
 returned them.
+
+## Boundary policy
+
+The optional root-owned policy file names groups that require a presence check. Its default
+path is `/Library/Application Support/fleetwatch/policy.toml` on macOS or
+`/etc/fleetwatch/policy.toml` elsewhere. `FLEETWATCH_POLICY_FILE` can add enforced groups or
+pinned index names from another file, but cannot replace the system policy or supply grants,
+the pinned key, or the helper. Tests use an in-process system-path seam. fleetwatch trusts
+grants, the pinned key, and the helper only when the
+policy and every parent directory are root-owned and not group- or world-writable. Enforced
+group and pinned index names from an untrusted policy still restrict reads and changes.
+Caller identity reads the real `~/.claude/sessions` directory; `FLEETWATCH_SESSIONS_DIR` changes
+ordinary data reads but does not redirect identity decisions.
+
+Run `fleetwatch presence enforce GROUP --dry-run` to review the diff, then run the same
+command without `--dry-run` as your normal user to install it. Enforcing a group pins its current
+index names; `release GROUP` unpins them, while `enforce --index NAME` pins one index. The
+approved bytes enter the root installer over stdin; it publishes an adjacent root-owned temporary
+file atomically and restores the old bytes if verification fails. See
+[SECURITY.md](../SECURITY.md#boundary-enforced-groups) for the boundary's scope.

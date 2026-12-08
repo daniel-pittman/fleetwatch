@@ -15,8 +15,9 @@ sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from test_v7 import Tree  # noqa: E402
-from fleetwatch import __main__ as cli, data, handover, index_cli, indexes, settings, status  # noqa: E402
+from fleetwatch import __main__ as cli, data, handover, index_cli, indexes, policy, settings, status  # noqa: E402
 from fleetwatch.memory import refresh  # noqa: E402
+from tests.test_presence_guard import standin  # noqa: E402
 
 ME = "aa11bb22-0000-4000-8000-000000000001"
 BILLING = "cc33dd44-0000-4000-8000-000000000002"
@@ -91,6 +92,17 @@ class Handover(Tree):
 
 
 class HandTo(Handover):
+    def test_two_enforced_indexes_need_one_handover_prompt(self):
+        self.add_index("gadget", ME, "Widget Docs")
+        calls = standin(self, Path(self.tmp.name) / "home",
+                        policy.Policy(True, frozenset({"work"})))
+        code, out, err = self.handover("--to", "Billing API")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(len(calls), 1)
+        self.assertIn("handover gadget, widget", calls[0][3])
+        self.assertIn("transferred index widget", out)
+        self.assertIn("transferred index gadget", out)
+
     def test_to_moves_items_and_owned_index(self):
         code, out, err = self.handover("--to", "Billing API")
         self.assertEqual((code, err), (0, ""))
@@ -179,7 +191,9 @@ class HandTo(Handover):
         self.assertEqual(code, 3)
         self.assertIn("indexes refused: the registry could not be read (registry.yaml unreadable)", err)
         self.assertEqual(self.load(self.mine)["upcoming"], [])
-        self.assertIn("the index step was refused: the registry could not be read", out.splitlines()[-1])
+        self.assertIn("the index step was refused", out.splitlines()[-1])
+        self.assertNotIn("registry.yaml unreadable", out)      # the cause prints once, on stderr
+        self.assertEqual(err.count("registry.yaml unreadable"), 1)
         self.assertTrue(out.splitlines()[-1].startswith("handed 2 to-dos and 1 question to Billing API; "), out)
 
     def test_question_failure_after_todos_moved_prints_what_moved(self):
@@ -190,6 +204,8 @@ class HandTo(Handover):
         self.assertEqual(code, 2)
         self.assertEqual(out.count("moved todo"), 2)
         self.assertIn("already holds a different question with id aa11bb22", err)
+        self.assertNotIn("nothing moved", err)          # the to-dos did move
+        self.assertIn("the questions did not move", err)
         self.assertEqual(out.splitlines()[-1],
                          "handed 2 to-dos to Billing API; the questions did not move and no index was tried")
         self.assertEqual(self.load(self.mine)["upcoming"], [])
@@ -236,8 +252,12 @@ class DryRunMigration(unittest.TestCase):
 
     def test_dry_run_skips_the_migration(self):
         self.assertFalse(self.run_cli("handover", "--to", "Billing API", "--dry-run"))
-        self.assertFalse(self.run_cli("status", "todo", "move", "--all", "--to", "Billing API", "--dry-run"))
-        self.assertFalse(self.run_cli("status", "question", "pull", "--all", "--from", "Billing API", "--dry-run"))
+
+    def test_only_the_handover_position_counts(self):
+        # `status ... move|pull` has no --dry-run, and a later "move"/"pull" word is not a subcommand.
+        self.assertTrue(self.run_cli("status", "todo", "move", "--all", "--to", "Billing API", "--dry-run"))
+        self.assertTrue(self.run_cli("status", "question", "pull", "--all", "--from", "Billing API", "--dry-run"))
+        self.assertTrue(self.run_cli("status", "show", "move", "--dry-run"))
 
     def test_other_commands_still_migrate(self):
         self.assertTrue(self.run_cli("handover", "--to", "Billing API"))

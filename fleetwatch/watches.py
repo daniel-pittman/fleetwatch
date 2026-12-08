@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from urllib.parse import urlencode
 
-from . import config, data, settings
+from . import config, data, runner, settings
 
 # kind -> the options it takes beyond kind and repo. New kinds are added here, in code, never by a session.
 KINDS = {
@@ -284,7 +284,7 @@ class Gh:
             return self.cache[url]
         cmd = self.argv + ["api", "--method", "GET", "-H", "Accept: application/vnd.github+json", url]
         try:
-            p = subprocess.run(cmd, capture_output=True, text=True, timeout=GH_TIMEOUT_S, stdin=subprocess.DEVNULL)
+            p = runner.run(cmd, capture_output=True, text=True, timeout=GH_TIMEOUT_S, stdin=subprocess.DEVNULL)
         except (FileNotFoundError, PermissionError, NotADirectoryError):
             raise GhError("gh not found") from None
         except subprocess.TimeoutExpired:

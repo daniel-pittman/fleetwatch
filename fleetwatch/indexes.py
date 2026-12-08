@@ -22,7 +22,7 @@ from pathlib import Path
 
 import yaml
 
-from . import data, write_status
+from . import data, policy, presence, procbind, write_status
 from .settings import is_protected, tilde  # noqa: F401  (re-exported: the index commands import it from here)
 
 DATA_ITEMS = ("corpus", "index", "state", "scan-report.md", "logs")
@@ -91,6 +91,23 @@ class Caller:
     kind: str
     session: tuple | None = None
     sign: str | None = None
+    bound: bool = False
+    binding_reason: str | None = None
+    session_pid: int | None = None
+    caller_pid: int | None = None
+
+
+NEEDS_PRESENCE = "needs presence"
+
+
+def identity_sessions_dir():
+    """The account-home session records folder for enforced silent-owner checks."""
+    return data.identity_sessions_dir()
+
+
+def is_enforced(index_name, registry_group):
+    """Whether the trusted policy enforces this index, by its group or by name."""
+    return policy.is_enforced(index_name, registry_group)
 
 
 def is_agent_caller(caller):
@@ -114,7 +131,7 @@ def _usable_record(path):
 
 def classify_caller(paths=None, ppids=None, start_pid=None, environ=None, stdin=None):
     """Identify a Claude session, its delegated agent, an owner, or an untrusted caller."""
-    paths = paths or data.default_paths()
+    paths = paths if paths is not None else data.default_paths()
     ppids = ppids if ppids is not None else data.Ancestry(paths.get("ps"))
     pid = os.getpid() if start_pid is None else start_pid
     environ = os.environ if environ is None else environ
@@ -124,6 +141,7 @@ def classify_caller(paths=None, ppids=None, start_pid=None, environ=None, stdin=
     first_pid = pid
     session = None
     session_pid = None
+    binding = (False, None)
     agent_seen = False
     claude_without_record = False
     while isinstance(pid, int) and pid > 1 and pid not in seen and len(seen) < 512:
@@ -155,15 +173,19 @@ def classify_caller(paths=None, ppids=None, start_pid=None, environ=None, stdin=
             if isinstance(record, dict) and isinstance(record.get("name"), str) and \
                     record["name"].strip() and isinstance(record.get("sessionId"), str) and \
                     record["sessionId"]:
+                if record.get("pid") != pid:
+                    return Caller("untrusted", sign="session record pid does not match its file")
+                matched, why = procbind.bound(record, first_pid, ancestry=ppids, environ=environ)
                 session = (data.clean(record["name"]).strip(), record["sessionId"])
                 session_pid = pid
+                binding = (matched, why)
         if session is None and claude_process and not _usable_record(path):
             claude_without_record = True
         pid = ppids.get(pid)
     if session is not None:
         if agent_seen or (session_pid != first_pid and sign):
-            return Caller("delegated", session, sign)
-        return Caller("session", session)
+            return Caller("delegated", session, sign, *binding, session_pid, first_pid)
+        return Caller("session", session, None, *binding, session_pid, first_pid)
     if claude_without_record:
         # A Claude process whose session record cannot be read must never fall through to the
         # owner: an agent can obtain a tty and pass owner-only checks.
@@ -254,13 +276,73 @@ def group_readers(reg, group):
     return [str(x) for x in (g.get("readers") or [])]
 
 
-def read_refusal(reg, caller, target, protected=None):
-    """Why the caller may not read index `target`, or None when it may. An index in a
+def enforced_refusal(reg, caller, target, action="read", rules=None, prompt=False):
+    """Return refusal, needs-presence, or None; prompt only at the action site."""
+    entry = all_entries(reg).get(target) or {}
+    group = entry.get("group")
+    rules = rules if rules is not None else policy.load()
+    if not is_enforced(target, group):
+        return None
+    if not isinstance(caller, Caller):
+        caller = classify_caller() if caller is None else Caller("session", caller)
+    if caller.kind in ("delegated", "untrusted"):
+        return "refused: %s caller may not %s a boundary-enforced index" % (caller.kind, action)
+    owner_id = entry.get("owner_session_id")
+    is_owner_session = (action == "read" and caller.kind == "session" and caller.bound and
+                        caller.session and owner_id and str(owner_id) == str(caller.session[1]) and
+                        caller.session_pid is not None and caller.caller_pid is not None)
+    if is_owner_session:
+        path = os.path.join(identity_sessions_dir(), "%d.json" % caller.session_pid)
+        try:
+            record = data.load_json(path)
+        except (OSError, ValueError):
+            record = None
+        # A same-user process can still edit the real record; this check only rejects redirected records.
+        if (isinstance(record, dict) and record.get("pid") == caller.session_pid and
+                record.get("sessionId") == caller.session[1] and
+                record.get("sessionId") == owner_id and
+                procbind.bound(record, caller.caller_pid)[0]):
+            return None
+    if not rules.trusted:
+        return "refused: boundary presence unavailable: policy file is untrusted"
+    available, reason = presence.available()
+    if not available:
+        return "refused: boundary presence unavailable: %s" % reason
+    owner_identity = (caller.kind == "session" and caller.session and owner_id and
+                      str(owner_id) == str(caller.session[1]))
+    if action == "read" and caller.kind != "owner" and not owner_identity:
+        grant = rules.grants.get(group, {})
+        allowed = False
+        if caller.kind == "session" and caller.session:
+            name, sid = caller.session
+            extra = grant.get("extra_readers", {}).get(target, [])
+            mine = owned_by(reg, name, sid)
+            caller_groups = {all_entries(reg)[n].get("group") for n in mine
+                             if all_entries(reg)[n].get("kind") != "plain"}
+            readers = grant.get("readers", [])
+            allowed = name in extra or sid in extra or "*" in readers or bool(caller_groups & set(readers))
+        if not allowed:
+            return "refused: index %r is in boundary-enforced group %r; no trusted policy grant" % (target, group)
+    if not prompt:
+        return NEEDS_PRESENCE
+    try:
+        presence.require(action, target, caller)
+    except presence.PresenceRefused as exc:
+        return str(exc)
+    return None
+
+
+def read_refusal(reg, caller, target, protected=None, prompt=False):
+    """Return refusal, needs-presence, or None for a read of `target`. An index in a
     protected group is readable only by its owner session and the sessions its entry names
     in extra_readers; the group's `readers` list never opens it. `protected` defaults to the
     indexer settings' protected groups."""
     if not isinstance(caller, Caller):
         caller = classify_caller() if caller is None else Caller("session", caller)
+    group = (all_entries(reg).get(target) or {}).get("group")
+    rules = policy.load()
+    if is_enforced(target, group):
+        return enforced_refusal(reg, caller, target, rules=rules, prompt=prompt)
     if caller.kind == "owner":
         return None
     entry = all_entries(reg).get(target) or {}

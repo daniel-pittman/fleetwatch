@@ -7,7 +7,8 @@ from rich.text import Text
 from collections import Counter
 
 from .config import OTHER
-from .data import (ITEM_MARKER, LOCAL_TZ, address, ago, build_view, clean, date_label, day, dedup_key,
+from .data import (ITEM_MARKER, LOCAL_TZ, NEEDS_STATES, TASK_KINDS, address, ago, build_view, clean,
+                   date_label, day, dedup_key,
                    due_label, has_overdue, ident, items_of, plural, short_name, short_name_with, suffix_pattern,
                    task_label, timeline_rows)
 from .index_health import problem_rows
@@ -19,6 +20,9 @@ from .write_status import shown
 RED = "bold red"
 DIM = "dim"
 BREAKDOWN_KINDS = ("prompt", "question", "overdue", "today", "todo")
+NEEDS_FILTERS = (("urgent", "u"), ("overdue", "o"), ("due today", "d"),
+                 ("blocked", "b"), ("health", "h"),
+                 ("questions", "q"), ("to-dos", "t"), ("all", "a"))
 BREAKDOWN_MARKERS = {"prompt": "!", "question": "?", "overdue": "⏰", "today": "◷", "todo": "✎"}
 TAB_TITLES = ("Needs you", "Your to-dos", "Sessions", "Resume", "Indexes", "Settings")
 SHORT_TITLES = ("Needs", "To-dos", "Sessions", "Resume", "Indexes", "Settings")
@@ -220,7 +224,10 @@ def needs_nodes(view, now, sort="oldest"):
         if x.get("gone"):
             bits.append(("not running", DIM))
         elif x["stuck"] is None:
-            bits.append(session_state(x))      # a stuck session says so below, with its age
+            if x["r"]["live"] and x["r"]["state"] in NEEDS_STATES:
+                bits.append((x["r"]["state"], RED))
+            else:
+                bits.append(session_state(x))      # a stuck session says so below, with its age
         if x["stuck"] is not None:
             bits.append(("stuck on a prompt %s" % ago(x["stuck"]), RED))
         elif x["helper_stuck"]:
@@ -270,6 +277,37 @@ def needs_nodes(view, now, sort="oldest"):
             node.head_shut = _row_text(head + [("\n" + preview, "")])
         nodes.append(node)
     return nodes
+
+
+def filtered_needs(view, choice):
+    """A Needs-only view with matching session rows and matching child items."""
+    if choice == "all":
+        return view
+    rows = []
+    for x in view["for_you"]:
+        prompt = x["stuck"] is not None or bool(x["helper_stuck"])
+        overdue = has_overdue(x)
+        matches = {
+            "urgent": overdue or prompt,
+            "overdue": overdue,
+            "due today": any(t["kind"] == "today" for t in x["tasks"]),
+            "blocked": prompt,
+            "health": False,
+            "questions": bool(x["qs"]),
+            "to-dos": bool(x["tasks"]),
+        }
+        if not matches[choice]:
+            continue
+        row = dict(x)
+        kinds = {"urgent": {"overdue"}, "overdue": {"overdue"}, "due today": {"today"},
+                 "blocked": set(), "questions": set(),
+                 "to-dos": set(TASK_KINDS)}[choice]
+        row["tasks"] = [t for t in x["tasks"] if t["kind"] in kinds]
+        if choice != "questions":
+            for field in ("qs", "q_helpers", "q_keys", "q_tell"):
+                row[field] = []
+        rows.append(row)
+    return dict(view, for_you=rows)
 
 
 def stabilise(nodes, previous):
@@ -1013,27 +1051,29 @@ def tab_counts(view, stale):
 
 
 def build_tabs(view, stale, now, sorts=(None,) * 3, grouping=None, seen=(), ready=0, indexes=(), owners=None,
-               watches=(), held=(), todo_group=None, folders=None, holds=None, show_held=False, personas=()):
+               watches=(), held=(), todo_group=None, folders=None, holds=None, show_held=False, personas=(),
+               needs_filter="all"):
     """(node tree of each tab, Needs row order).
 
     Each tab is in its chosen sort order, optionally wrapped in group sections. `seen` is the
     Needs row order the viewer last saw; rows that tie keep it (see stabilise).
     """
     s = [sort_id(i, sorts[i]) for i in range(3)]
-    needs = stabilise(needs_nodes(view, now, s[0]), seen)
+    needs_view = filtered_needs(view, needs_filter)
+    needs = stabilise(needs_nodes(needs_view, now, s[0]), seen)
     by_group = None
     if grouping is not None:
         by_group = {}
-        for x in view["for_you"]:
+        for x in needs_view["for_you"]:
             by_group.setdefault(grouping.of(x["name"]), []).append(x)
     needs_tab = list(_grouped(0, needs, grouping, by_group))
-    bad = index_problem_group(indexes, now, owners)
+    bad = index_problem_group(indexes, now, owners) if needs_filter in ("all", "health") else None
     if bad is not None:
         needs_tab.append(bad)
-    flagged = watch_group(watches, now, held)
+    flagged = watch_group(watches, now, held) if needs_filter in ("all", "health") else None
     if flagged is not None:
         needs_tab.append(flagged)
-    persona_checks = persona_group(personas, now)
+    persona_checks = persona_group(personas, now) if needs_filter in ("all", "health") else None
     if persona_checks is not None:
         needs_tab.append(persona_checks)
     todos = todo_nodes(view, now, s[1], folders if todo_group == "folder" else grouping, todo_group)

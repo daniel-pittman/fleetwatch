@@ -68,3 +68,17 @@ Write every path in the config as an absolute, resolved path (`realpath`), or st
 check without running anything, and `fleetwatch persona check NAME` runs them.
 `gh` must be on the config's `path` and signed in for the account running fleetwatch; pass `GH_TOKEN` through
 `env_pass = ["GH_TOKEN"]` if you use a token instead.
+
+After handling a check, run `fleetwatch persona commit NAME --read ID[,ID...]`. You can repeat `--read` and
+select modules with `fleetwatch persona commit NAME MODULE --read ID`. Every listed ID must occur in the
+selected modules' pending reads, or commit exits 2 before any ack or baseline change. An ack receives its own
+IDs in `FLEETWATCH_READ`, comma-separated and in the order listed. When no IDs are listed, ack still receives
+`FLEETWATCH_READ` as an empty string. A module that emitted a mark receives it in `FLEETWATCH_MARK` on ack;
+if ack fails, its pending read and mark remain, and its first stderr line appears in `FAIL ack`. These example
+modules emit no marks, so they do not run an ack action.
+
+In the session's command permissions, allow the exact `fleetwatch persona check NAME`,
+`fleetwatch persona commit NAME`, and `fleetwatch persona commit NAME MODULE` commands you need. For `--read`,
+allow each exact `fleetwatch persona commit NAME --read ID[,ID...]` command with the IDs from that check, or
+the exact selected-module and repeated-option variant. Add new concrete commands as IDs change. Do not allow a
+pattern that admits environment assignments before these commands.

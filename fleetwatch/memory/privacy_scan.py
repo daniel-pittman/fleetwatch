@@ -206,12 +206,13 @@ tempore
 """.split()
 
 EDUCATION_INSTITUTION_WORDS = """
-adjunct admissions advising advisor advisors aid alumni bursar catalog catalogue
+adjunct admissions advising advisor advisors aid alumni appeal appeals bursar catalog catalogue
 certificate classroom clinical coordinator credit credits degree degrees diploma
-enrollment extension fellowship financial freedom grade grades honorary instructor instructors
-lecturer lecturers library major majors minor minors online prerequisite registrar research
-revised schedule scholarship semester senior statute statutes syllabus teaching tenure
-transcript tuition vitae workload
+enrollment extension fellowship financial freedom grade grades hardship honorary incomplete
+incompletes instructor instructors lecturer lecturers library major majors minor minors online
+petition petitions prerequisite probation registrar research revised schedule scholarship
+semester senior statute statutes suspension syllabus teaching tenure transcript tuition vitae
+waiver waivers withdrawal withdrawals workload
 """.split()
 
 PACK_KEYS = ("id_context_words", "id_patterns", "anon_ids", "private_paths", "institution_words",
@@ -646,9 +647,14 @@ class Scanner:
         plain = lambda w: all(p.lower() not in self.names and p.lower() not in self.inst
                               for p in w.split("-"))
         known = lambda w: any(p in seen or token_hash(p) in self.deny for p in w.split("-"))
-        if not plain(given) or not (known(sur) or known(given)):
+        institutional_given = all(p.lower() in self.inst and p.lower() not in self.names
+                                  for p in given.split("-"))
+        if institutional_given and (known(sur) or known(given)):
+            out = NAME_MARK + ", " + given
+        elif plain(given) and (known(sur) or known(given)):
+            out = NAME_MARK + ", " + NAME_MARK
+        else:
             return None
-        out = NAME_MARK + ", " + NAME_MARK
         if mid:
             out += " " + (NAME_MARK if plain(mid) and known(mid) else mid)
         return out

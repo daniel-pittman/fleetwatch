@@ -79,6 +79,21 @@ class BoardTests(unittest.TestCase):
         self.assertFalse(self.board((60, 20), script))
         self.assertFalse(self.board((120, 30), script))
 
+    def test_help_overlay_hides_the_radar_corner_and_closing_it_shows_it_again(self):
+        async def script(app, pilot):
+            base = app.screen_stack[0]
+            before = base.query_one("#corner").display
+            await pilot.press("question_mark")
+            await pilot.pause()
+            during = (type(app.screen).__name__, base.query_one("#corner").display)
+            await pilot.press("escape")
+            await pilot.pause()
+            return before, during, base.query_one("#corner").display
+        before, during, after = self.board((120, 40), script)
+        self.assertTrue(before)
+        self.assertEqual(during, ("HelpScreen", False))
+        self.assertTrue(after)
+
     def test_version_sits_right_under_the_radar(self):
         from fleetwatch import __version__
 
@@ -90,7 +105,8 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(region.y, radar_region.bottom)
         self.assertEqual(region.bottom, footer_y)
         self.assertEqual(region.right, radar_region.right)
-        self.assertEqual(text, ("v" + __version__).rjust(9))   # right-aligned under the mark
+        self.assertEqual(text, fapp.version_label(9))   # centered under the mark
+        self.assertEqual(text.strip(), "v" + __version__)
 
     def test_version_hides_with_the_radar(self):
         async def script(app, pilot):
@@ -102,7 +118,13 @@ class BoardTests(unittest.TestCase):
             label = fapp.version_label(9)
         self.assertEqual(len(label), 9)
         self.assertTrue(label.startswith("…") and label.endswith("30.dev4"))
-        self.assertEqual(fapp.version_label(20), ("v" + fapp.__version__).rjust(20))
+        with mock.patch.object(fapp, "__version__", "1.10.0"):
+            self.assertEqual(fapp.version_label(9), " v1.10.0 ")
+        with mock.patch.object(fapp, "__version__", "1.9.1"):
+            self.assertEqual(fapp.version_label(9), "  v1.9.1 ")
+        label = fapp.version_label(20)
+        self.assertEqual(len(label), 20)
+        self.assertEqual(label.strip(), "v" + fapp.__version__)
 
     def test_help_title_names_the_version(self):
         self.assertEqual(fapp.help_lines(100)[0], "fleetwatch %s keys" % fapp.__version__)

@@ -20,6 +20,13 @@ The document-format check uses `pandoc`, `tesseract` and a stand-in for `soffice
 and Ubuntu. The check reports any missing required program and skips when one is absent.
 CI sets `FLEETWATCH_REQUIRE_DOC_TOOLS=1` so missing required programs fail the check.
 
+Tests must use an in-process fake through `fleetwatch.runner` for command results,
+or reuse `tests/shared_executables.py` when they must cross a real process boundary.
+Never write, chmod, launch, and delete a new executable per test. Keep case
+behavior in environment variables or argument files, and let the shared fixture
+remove its executable folder only at process exit. `test_stand_in_guard.py`
+checks executable creation sites in test source.
+
 To exercise real LibreOffice conversions, install LibreOffice and make sure `soffice` is on
 `PATH`. Then run `FLEETWATCH_TEST_REAL_SOFFICE=1 python -m unittest tests.test_indexer_checks.IndexerChecks.test_doc_formats`.
 
@@ -33,6 +40,12 @@ python scripts/leak_check.py
 
 All three must pass; CI runs the same commands, the suite on Python 3.11 to 3.14, on Linux and macOS.
 Add tests for new behavior and bug fixes.
+For boundary policy changes, test trust with a temporary policy path and stub the sudo copy;
+never install a policy file during tests. Run the relevant guard and index tests before review.
+Patch `policy._system_path()` and `data._identity_sessions_dir_override` in process; environment
+overrides cannot replace enforcement paths. Stub the stdin installer and keep tests away from sudo.
+Presence tests use a software signing stand-in and never invoke a real authentication prompt.
+The macOS helper may be compiled and its non-prompting `can-evaluate` verb checked locally.
 For index ownership changes, test direct owners and orphan claims with session records and
 registry files under a temporary HOME, including each refusal rule. Check whether a transfer
 would change read access across the whole registry, and keep refused drop-ins byte-identical.

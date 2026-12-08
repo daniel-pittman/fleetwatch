@@ -91,6 +91,24 @@ fleetwatch runs five background jobs, as launchd agents on macOS (in `~/Library/
 
 **Trying it without touching your own jobs.** `FLEETWATCH_LAUNCH_AGENTS_DIR` (or `FLEETWATCH_SYSTEMD_USER_DIR`) moves where these commands write their files. With one set and no replacement command, `fleetwatch install`, `uninstall` and `doctor` never run the real `launchctl` or `systemctl`; they write the files and say what they would have run. `FLEETWATCH_LAUNCHCTL` and `FLEETWATCH_SYSTEMCTL` replace those commands (split like a shell command line), for a stand-in such as `tests/fake_launchd.py`.
 
+### Boundary-enforced index groups
+
+`fleetwatch presence enforce GROUP` proposes a root-owned policy change, prints its diff, and
+uses sudo to stream the final bytes into a root-owned temporary file beside the policy, then
+atomically replace it. `--dry-run` prints the diff without changing the file. Enforcing a group
+also pins its current index names in the policy; `release GROUP` removes those pins.
+`fleetwatch presence enforce --index NAME` pins one index by name.
+`fleetwatch presence grant GROUP --reader OTHER_GROUP` or `--extra-reader INDEX=SESSION`
+adds read grants for that group; `revoke` removes a grant, and `release` removes enforcement.
+An enforced index lets its owner session read silently only when its process is bound and the
+entry records its session ID. Other authorized reads require presence, including reads by the
+owner at a terminal. Changing an enforced index requires one presence check for the named action;
+handover asks once for all enforced indexes it moves. Listings and dry runs never prompt.
+`fleetwatch doctor` reports policy trust, enforced groups, the pinned key fingerprint, and presence
+availability when enforcement is active. A default install with no policy reports that no groups
+are enforced. See
+[SECURITY.md](SECURITY.md#boundary-enforced-groups) for the boundary's scope.
+
 **The plugin cache sweep.** Claude Code's plugin updater leaves a full clone of each marketplace plugin it checks in a `temp_git_*` or `temp_subdir_*` folder under `~/.claude/plugins/cache` and never removes it; one machine had 374 of them (698 MB) after 25 days, and nothing reads them. `fleetwatch plugins sweep` removes only entries directly under that folder whose whole name matches `temp_(git|subdir)_<13 digits>_<6 lowercase letters or digits>` with an optional `.clone`, that are real directories (a symbolic link is skipped, never followed or removed), and that were last modified more than 24 hours ago. It removes each by its own path, does not follow links inside it, logs each removal with the count and bytes freed, and goes on after a folder it cannot remove (exit 1 at the end). `--dry-run` prints what it would remove and changes nothing. It refuses to run if the cache folder resolves outside your home folder. `fleetwatch plugins schedule install|remove|status` writes the daily job; `fleetwatch install` installs it with the others. This works around a missing cleanup in the updater; it does not touch the named plugin folders beside the temp ones.
 
 ## Quickstart
@@ -172,6 +190,8 @@ Live by default on a terminal: a Textual app with six tabs along the bottom, red
 Tabs (switch with `1` to `6`, Tab, Shift-Tab or the mouse; each label but Settings carries a count):
 
 1. **Needs you**: one folded row per top-level session that is stuck on a prompt, holds questions, or reports at least one item (from `upcoming` or the old `remind` strings) that is overdue, due today (in your time zone, see Settings) or undated. Items due tomorrow or later stay on Your to-dos. A folded row says what is waiting in words, not only in color: `1 overdue`, `1 due today` and `2 tasks` (the undated rest), for example `idle · 1 question · 1 overdue · 2 tasks`; overdue stays red as well. Under it, the oldest question is previewed on a second line (its first 60 characters, then its age: `Should refunds over the limit need a second approver? · 35m`), the same text the open row lists. Under the open session, before its numbered questions, each item gets a row: `Overdue (Nov 6): <what>` in red, `Due today: <what>` (`Due today 3:00 PM: <what>` when the item has a time), then `Needs a date: <what>` in dim text. Within a kind the oldest due comes first, then text. An item of kind `checkin` reads `Check-in overdue (Nov 6): <what>` and `Check in today: <what>`. A session stuck on a prompt sorts first, since it blocks work; next comes a session with an overdue item, then the rest, under every sort. An item whose session has no row (a status file left by a session that is gone) still shows, under that session's name. That row reads `not running` (dim) where a live row shows its state, in the app and in `--once`. Enter on it, or on one of its item rows, asks `Reopen <name> in a new window?`: Enter or `y` opens it exactly as `o` does on the Resume tab, Esc or `n` cancels, and nothing starts without the confirm, never from a refresh. When fleetwatch can't reopen it, no dialog opens and the status line says why: no custom name (prune the file with `P` if the session is finished), folder gone, still running, or no transcript. Space or right arrow opens a session to its rows, numbered questions and stuck helpers (each is a row of its own); left arrow closes it. `e` opens every row in the tab, `c` closes them all, and `z` flips between the two. Enter on an item row jumps to its session. An Indexes section at the end lists any index that failed its last refresh, failed the protection check or is stale (see The Indexes tab). The tab count is the number of sessions listed plus those index and watch rows. The header replaces a single "need you" count with the non-zero parts, for example `2 questions · 1 overdue · 1 due today · 3 need a date`, then `N index problems` and `N watch flags` (one count per row of the Indexes and Watches sections), and says "nothing needs you" when all are zero. Stuck prompts appear as `N stuck`, counting prompts on sessions and their helpers. The overdue count includes every overdue item and appears once. After the parts come the session states, counted over the same rows as the Sessions tab and in the rows' own words: `N working · N quiet · N idle`, and `N not running` for a row whose session is gone. A session that needs you and is idle is counted as idle, so the header never disagrees with the tab. On a narrow terminal the words shorten (`2 q`, `1 today`, `3 undated`).
+
+   Press `f` on Needs you to choose urgent (`u`: overdue to-dos or a stuck prompt, including helpers), overdue (`o`), due today (`d`), blocked (`b`: stuck on a prompt, including helpers), health (`h`: only Indexes, Watches and Personas), questions (`q`), to-dos (`t`: overdue, due today and undated), or all (`a`). Each choice shows its current row count, and the active choice is marked `(current)`. A letter or Enter applies; Esc keeps the previous choice. The Needs you header names the chosen filter and its row count out of the full tab count, including global warnings when present. The Needs you tab badge always shows the unfiltered count. Stuck sessions keep their wording and sort before other sessions under every matching filter. Only matching task and question items appear under a session, and project-group counts follow those items. Indexes, Watches and Personas appear in health and all. The filter affects only Needs you, lasts until the board exits, and starts at all next time. On another tab, `f` points to Needs you (tab 1) on the status line. An empty result says `Nothing matches; f changes the filter.`
 2. **Your to-dos**: all upcoming items and reminders, grouped by when they are due (`S` snoozes one and `x` marks it done, see Snooze and done). The groups run in time order: **Overdue**, **Today**, **Tomorrow**, then each remaining day of the next 7 days by name (`Mon Nov 16`), **Later this month** (after those 7 days, still in this month), **Later** (next month and beyond) and **Undated** (items with no date and the old `remind` strings, by session and then text). Days are local days (see Settings for the time zone), changing at local midnight. An item with a time that has already passed today is Overdue. Inside a day, items are sub-grouped by kind (`deadline`, `deploy`, `meeting`, `milestone`, `todo`, `checkin`), each with a count, in the chosen sort order. Empty groups are left out. A closed group shows its counts by kind (`Tomorrow · Fri Nov 13 · 4 · 3 todo · 1 deadline`), so `z` (fold all) leaves a seven-day view you can read at a glance. The tab count includes all dated and undated items. This is the default; press `G` on this tab to cycle to the old project-folder grouping, then to a flat list (undated first, then dated), then back to time. The choice is remembered. `G` on any other tab still turns project-folder groups on or off for that tab, and does not change this one. `--once` and `--json` use their own timeline buckets.
 3. **Sessions**: working, gone quiet, idle and stale (folded), with helpers counted on their parent's row.
 4. **Resume**: custom-named sessions that are parked or stopped, parked first with their notes (see Resume and park).
@@ -186,15 +206,17 @@ The hint line at the bottom of each tab names that tab's main keys, Ctrl-K and C
 
 Keys: up/down or `j`/`k` move, PgUp/PgDn and the wheel scroll, Enter (or `g`) jumps to the row's session in iTerm2 (an item shared by several sessions first asks which one), `t` types a message into the Claude Code prompt of the session the row is about (see Send a message to a session), Ctrl-T sends that session the review message and jumps to it, Space toggles a row open or closed (right arrow opens, left arrow closes), `e` and `c` open and close every row in the tab, `z` flips between all open and all closed, `s` changes the tab's sort order, `G` groups every tab by project folder (on Your to-dos it cycles by day, by project folder and no groups), `m` moves the highlighted session to another group, `/` finds a row on the current tab and Ctrl-K finds a live session from any tab (see Find a row), `P` prunes finished sessions' status files (see Prune), `p` parks the highlighted session and `u` unparks it, `S` snoozes and `x` marks done the highlighted to-do (and on a to-do `u` shows or hides the snoozed and done items instead, see Snooze and done), `i` shows a Resume row's details, `r` refreshes now, on the Settings tab Enter edits the highlighted option, `r` resets it, `R` resets every option the tab manages and `p` previews it (see The Settings tab), `y` copies a command on the Indexes tab (the row's next step, or a search command for a healthy index), `?` shows help, `q` or Ctrl-C quits. In the hotkey window, Control-Shift-F hides the window and `q` quits fleetwatch (Ctrl-C quits too, and the next hotkey press opens a fresh window). Closing the board's window ends it, and so do SIGTERM and SIGHUP.
 
+When Claude Code moves an interactive session into a background job, the live pair appears as one row. Its state, status and questions come from the background job; Enter and the finder jump to the original interactive terminal. `t` and Ctrl-T use that terminal too. A background job without a live interactive terminal keeps its own row. Enter, `t` and Ctrl-T then show `claude attach <job id>` on the status line.
+
 `?` opens the key list reflowed to the terminal: it wraps each description under its key and scrolls (arrows, `j`/`k`, PgUp/PgDn, Home/End), so every line is reachable at 80 by 24. Esc, `q` or `?` closes it.
 
 A footer line above the tab bar always shows the key hints for the tab you are on. On a narrow terminal it drops the least important hints (hide, refresh, groups, move, sort, fold all) rather than wrapping, and always keeps Enter, `?` and `q`. The `m` hint appears only when a session row is selected.
 
 ### Snooze and done
 
-On a to-do row, on Your to-dos or as a task under a session on Needs you, `S` snoozes the item and `x` marks it done. `S` offers tomorrow, next week (the coming Monday) and a typed date (`YYYY-MM-DD`, after today). A snoozed item hides until the start of that day, then returns by itself. A done item stays hidden for as long as its session keeps reporting the same item; when a later status changes it (its text, date or kind) or leaves it out, the board forgets the hold and the item shows again if it returns.
+On a to-do row, on Your to-dos or as a task under a session on Needs you, `S` snoozes the item and `x` marks it done. `S` offers tomorrow, next week (the coming Monday) and a typed date (`YYYY-MM-DD`, after today). A snoozed item hides until the start of that day, then returns by itself. A done item stays hidden while the session reports the same item ID, even if it changes the text or due date. Removing the item drops its hold.
 
-The board never edits a session's status file. Holds live in the board's own `state.json`, under `holds`, keyed by the session ID plus a short hash of the item's text, date and kind (the text itself is not stored), so they survive a restart and a rename. Held items leave the rows and every count: the tab counts, the header and the Needs you list. While anything is hidden, the footer on Needs you and Your to-dos adds a `u held` hint, which drops after the less important hints (`␣`, `S`, `x`) and before `⌃T`, `⌃K`, `t` and `?`, so `u` stays visible at 80 columns. Where the line has room it also shows `2 snoozed · 1 done (u shows them)`, shortened to `2z·1✓ u` when the long form does not fit. `u` on Your to-dos, or on a to-do row, shows them in a dimmed Snoozed and done section at the end of Your to-dos with the date a snooze ends; `S` or `x` on one of those rows puts it back. (`u` on any other row still unparks a session.)
+The board records a snooze as `snoozed_until` and done as `done_at` on the item in its owning session's status file, when that file has an attributable session ID and item ID. It uses a guarded write to the same file. If the write is refused, it keeps a local hold in `state.json` and says `local only` on the status line. Local holds use the session name and item ID; items without an ID use the older session ID and content hash key. Existing holds under that older key still match. A status-file hold takes priority over a local hold. Held items leave the rows and every count: the tab counts, the header and the Needs you list. While anything is hidden, the footer on Needs you and Your to-dos adds a `u held` hint, which drops after the less important hints (`␣`, `S`, `x`) and before `⌃T`, `⌃K`, `t` and `?`, so `u` stays visible at 80 columns. Where the line has room it also shows `2 snoozed · 1 done (u shows them)`, shortened to `2z·1✓ u` when the long form does not fit. `u` on Your to-dos, or on a to-do row, shows them in a dimmed Snoozed and done section at the end of Your to-dos with the date a snooze ends; `S` or `x` on one of those rows puts it back. (`u` on any other row still unparks a session.)
 
 ### Accessibility and NO_COLOR
 
@@ -254,7 +276,7 @@ paths = ["~/code/work"]
 
 Group headers on Needs you, Your to-dos (grouped by project folder) and Sessions (including the Working, Gone quiet and Idle headings when grouping is off) show nonzero item counts beside the group name, most urgent first: prompts, questions, overdue, due today and other to-dos, the same open or folded (Sessions leads with its session count). On a narrow terminal the words shorten (`1 stuck · 3 q · 2 overdue · 1 today · 4 to-do`) and then to markers (`!` prompt, `?` question, `⏰` overdue, `◷` due today, `✎` to-do) without cutting the group name.
 
-What fleetwatch remembers (sort per tab, `G` on or off, the To-dos grouping `todo_group` (`time`, `folder` or `none`; `time` when missing), which group headers are closed, and the snoozed and done to-dos under `holds`) is in `~/.config/fleetwatch/state.json`, written atomically. A corrupt file falls back to the defaults with a message. A state file from the first layout (version 1, with separate Coming up and To-dos tabs) is re-keyed when it loads: Coming up keeps its sort, the old to-dos sort is dropped, and the Sessions and Resume sorts and group folds move down one place. `FLEETWATCH_CONFIG_DIR` points both files elsewhere.
+What fleetwatch remembers (sort per tab, `G` on or off, the To-dos grouping `todo_group` (`time`, `folder` or `none`; `time` when missing), which group headers are closed, and local fallback holds under `holds`) is in `~/.config/fleetwatch/state.json`, written atomically. Snoozed and done items with an attributable status file are recorded in that file. A corrupt state file falls back to the defaults with a message. A state file from the first layout (version 1, with separate Coming up and To-dos tabs) is re-keyed when it loads: Coming up keeps its sort, the old to-dos sort is dropped, and the Sessions and Resume sorts and group folds move down one place. `FLEETWATCH_CONFIG_DIR` points both files elsewhere.
 
 Each session appears once. Child sessions (helpers, worktree and run agents) are found by process ancestry, rolled up into their top-most parent, and counted in its row; generated-name sessions with no parent are counted as unattached helpers. `--all` lists stale records.
 
@@ -526,7 +548,7 @@ poll_seconds = 20
 
 ## How sessions report
 
-The board reads four inputs. The `status`, `write-status` and `prune` commands write to the status folder. The board itself keeps only its own `state.json` and `groups.toml` in the config folder, and writes `settings.toml` only when you change an option on its Settings tab.
+The board reads four inputs. The `status`, `write-status` and `prune` commands write to the status folder. Snooze and done on the board also write to an attributable status file; a refused write uses local state instead. The board keeps `state.json` and `groups.toml` in the config folder, and writes `settings.toml` only when you change an option on its Settings tab.
 
 1. `claude agents --json` (override with `--command` or `FLEETWATCH_AGENTS_CMD`). Interactive entries carry `status`, background entries carry `state`; both are read. On failure or an unexpected shape, one warning prints and the registry carries on alone.
 2. `~/.claude/sessions/*.json` (`--sessions-dir`, `FLEETWATCH_SESSIONS_DIR`). Only `.json` files are opened, never `.key`. Registry status `waiting` and `blocked` both mean a prompt is waiting.
@@ -535,7 +557,7 @@ The board reads four inputs. The `status`, `write-status` and `prune` commands w
 
 ```json
 {"session": "Name", "persona": "Robin", "updated": "2026-10-18T15:12:00-06:00",
- "cadence_min": 15, "working_on": "...", "questions": ["...", {"q": "...", "since": "2026-10-18T15:12:00-06:00"}], "upcoming": [{"what": "...", "due": "2026-10-28", "kind": "deploy"}], "remind": ["..."],
+ "cadence_min": 15, "working_on": "...", "questions": ["...", {"q": "...", "since": "2026-10-18T15:12:00-06:00"}], "upcoming": [{"id": "abcd1234", "what": "...", "due": "2026-10-28", "kind": "deploy", "snoozed_until": "2026-10-30"}], "remind": ["..."],
  "watches": [{"kind": "pr_stale", "repo": "example-org/widget", "days": 3}]}
 ```
 
@@ -561,6 +583,8 @@ fleetwatch status working-on "adding retry to the invoice job"
 fleetwatch status todo add "Send form" --due 2026-12-10
 fleetwatch status todo edit abcd1234 --due 2026-12-17
 fleetwatch status todo edit abcd1234 --text "Send the signed form" --kind meeting
+fleetwatch status todo edit abcd1234 --unsnooze
+fleetwatch status todo edit abcd1234 --undone
 fleetwatch status todo done abcd1234
 fleetwatch status todo remove abcd1234
 fleetwatch status todo move abcd1234 --to "Billing API"
@@ -577,7 +601,7 @@ fleetwatch status clear --questions
 
 `done`, `remove` and `answer` accept an item ID prefix of at least four characters or a unique part of its text. An empty or ambiguous match is refused, with candidates listed. `todo remove` and `clear` are intentional removals. `fleetwatch status clear --upcoming` explicitly clears every `upcoming` item without `--drop`. Use `show` first to review the current file.
 
-`done`, `remove`, `answer` and both `edit` commands take an ID or a unique part of the text. `todo edit` changes only the fields given (`--due`, `--text`, `--kind`), keeps the item's ID, and prints what changed, for example `changed abcd1234: due 2026-12-04 -> 2026-12-11`. It cannot clear a due date, and it accepts a later one without `--change`. A stored to-do with no due date needs `--due` with any edit. `question add` and `question edit --text` refuse empty text. `question edit --text` rewords a question and keeps its ID and `since`. An edit that changes nothing says so, exits 0 and writes nothing; an unknown ID exits nonzero and changes nothing.
+`done`, `remove`, `answer` and both `edit` commands take an ID or a unique part of the text. `todo edit` changes only the fields given (`--due`, `--text`, `--kind`, `--unsnooze`, `--undone`), keeps the item's ID and any remaining hold, and prints what changed, for example `changed abcd1234: due 2026-12-04 -> 2026-12-11`. `--unsnooze` removes `snoozed_until`; `--undone` removes `done_at`. It cannot clear a due date, and it accepts a later one without `--change`. A stored to-do with no due date needs `--due` with a text, kind or date edit. `question add` and `question edit --text` refuse empty text. `question edit --text` rewords a question and keeps its ID and `since`. An edit that changes nothing says so, exits 0 and writes nothing; an unknown ID exits nonzero and changes nothing.
 
 `todo move` and `question move` hand an item to another session in one step. `MATCH` works as it does for `done` (an ID, an ID prefix of at least four characters, or unique text), or `--all` moves every to-do or question. `--to` takes a session name or session ID. The item lands in the receiver's status file with the same ID, text, due date, kind and every other field, plus a `moved_from` stamp (`session`, `sessionId`, `at`) naming the session that held it; a later move overwrites the stamp. The command prints one line per item, for example `moved todo abcd1234 to Billing API: send the signed form`. A receiver that has a session record but has never reported status gets a status file made from its record. The other session's file is written back to the exact file it was read from, and only while that file still holds the same session ID, so a name two sessions share never overwrites a third session's file.
 
@@ -616,7 +640,7 @@ echo '{"working_on": "adding retry to the invoice job", "questions": ["Should re
 - A session that already has a status file and is renamed onto a stopped session's name keeps its own file. On its next write the stopped session's open upcoming items, questions and watches are carried into it, keeping their IDs (an item whose ID it already holds, a done item, and a watch it already declares are skipped), and the write prints what was carried. The stopped file is moved to `.pruned/` unchanged, where `fleetwatch prune --restore NAME` can bring it back once no newer file holds that name.
 - Every stored upcoming item is protected from silent removal, completion by omission, or postponement. So is a stored question that another session moved here (it carries `moved_from`): a write that leaves it out is refused unless `--drop` names it, or remove it with `fleetwatch status question answer ID`. Resending it without `moved_from` keeps the stored stamp. Pass `--drop ID-OR-TEXT` for an intentional removal. Pass `--change ID-OR-TEXT` to postpone an item or change its text or kind. An open item with a due date must keep a due date, even with `--change`. The command reports removed questions, upcoming items and reminders.
 - Include an item with `done: true` in a full write to mark explicit completion, just like `fleetwatch status todo done`. A completion needs no `--drop` or due date, even if the stored date is unreadable.
-- An `upcoming` item accepts `what`, `due`, `kind`, `id`, `done` and `moved_from` (set by `status todo move`); a question object takes `q`, `since`, `id` and `moved_from`. A date under `when`, `date`, `by` or `deadline` gets "did you mean due?". Unknown keys and unknown kinds are refused.
+- An `upcoming` item accepts `what`, `due`, `kind`, `id`, `done`, `snoozed_until` (a local `YYYY-MM-DD` date), `done_at` (an ISO time with an offset) and `moved_from` (set by `status todo move`); a question object takes `q`, `since`, `id` and `moved_from`. A full rewrite carries `snoozed_until` and `done_at` forward by item ID, even when the text or due date changes. `status show` and `status show --json` name each held item as snoozed or marked done. A date under `when`, `date`, `by` or `deadline` gets "did you mean due?". Unknown keys and unknown kinds are refused.
 - It refuses, exit 3 with nothing written, when the calling session looks like a helper. That includes a registry name that matches a worktree or run ID (`wt-`, `run-`, `t<N>-`, a bare ID) or an entrypoint starting with `sdk-`. The session that started the helper reports for it. `--force` writes anyway.
 - An interactive session with a generated name reports under its folder name and the first eight characters of its session ID, such as `billing abcd1234`. The board marks it `unnamed: /rename it`. After `/rename`, the next write moves the file to the chosen name.
 - `--print-path` prints the target path. `--dry-run` prints the JSON it would write; the helper refusal applies to it too, so use `--force` to preview as a helper. `--sessions-dir` and `--status-dir` override the folders.
@@ -737,10 +761,10 @@ A persona can register external modules for the reads it repeats on each firing.
 ```sh
 fleetwatch persona check daily             # 0 quiet, 10 changes, 2 failure
 # Handle the reported changes.
-fleetwatch persona commit daily            # 0 committed, 2 failure
+fleetwatch persona commit daily --read pr-17,run-42  # 0 committed, 2 failure
 ```
 
-If a firing stops before `commit`, the next `check` reports the same changes. `commit daily prs` accepts only the named module. `fleetwatch persona show` lists personas; `show daily` audits paths and trust without running modules.
+If a firing stops before `commit`, the next `check` reports the same changes. `commit daily prs` accepts only the named module. On commit, repeat `--read ID[,ID...]` as needed to name the items you handled. Each ID must be in the selected modules' pending reads; an unknown ID exits 2 before any module is acknowledged or committed. Each module receives only its own listed IDs, in the order given. A commit without `--read` keeps the previous behavior. `check` and `show` refuse `--read`. `fleetwatch persona show` lists personas; `show daily` audits paths and trust without running modules.
 
 **First check.** A first check reports every current item. When a module's source keeps its own read pointer (a chat channel read since a saved mark, for example), either start the mark at the newest message before the first check, or treat that first check as a baseline: handle everything it prints as already seen, then commit. Otherwise the agent treats old history as new.
 
@@ -749,7 +773,7 @@ If a firing stops before `commit`, the next `check` reports the same changes. `c
 ```text
 Run `fleetwatch persona check daily`. Handle every line it prints. A FAIL line is never quiet:
 report it, and do not commit that module. After everything printed is handled, run
-`fleetwatch persona commit daily`, or `fleetwatch persona commit daily prs` for the modules
+`fleetwatch persona commit daily --read pr-17,run-42`, or `fleetwatch persona commit daily prs --read pr-17` for the modules
 fully handled. Skip the commit when no module read cleanly (a check where every module or the
 trust check failed prints `FAIL commit (nothing pending)` and exits 2). Run one firing at a time
 per persona: two overlapping firings can commit an item the other printed but never handled.
@@ -794,9 +818,9 @@ env_pass = ["GH_TOKEN"]
 | `report_gone` | Print disappeared items; default true. |
 | `env_pass` | Names of caller variables to pass, never values in the config. |
 
-Unknown keys are refused. Only you register a module, by editing this file. A path that is `~` or begins with `~/` expands once to your home from the password database, never from `$HOME`; `~other/`, variable paths, and relative paths are refused. On every check and commit, fleetwatch requires the expanded config and module paths to contain no symbolic link, point to regular files, have your or root ownership, and lack group or world write permission. It also requires the module to be owner-executable and every ancestor directory to have your or root ownership without group or world write permission (a sticky world-writable ancestor is allowed). It refuses to run as root. Keep the persona folder and modules outside every repository, worktree, and other folder a session may write. In your session's command permissions, allow the exact `fleetwatch persona check NAME`, `fleetwatch persona commit NAME` and `fleetwatch persona commit NAME MODULE` commands, not a pattern admitting environment assignments before them.
+Unknown keys are refused. Only you register a module, by editing this file. A path that is `~` or begins with `~/` expands once to your home from the password database, never from `$HOME`; `~other/`, variable paths, and relative paths are refused. On every check and commit, fleetwatch requires the expanded config and module paths to contain no symbolic link, point to regular files, have your or root ownership, and lack group or world write permission. It also requires the module to be owner-executable and every ancestor directory to have your or root ownership without group or world write permission (a sticky world-writable ancestor is allowed). It refuses to run as root. Keep the persona folder and modules outside every repository, worktree, and other folder a session may write. In your session's command permissions, allow the exact `fleetwatch persona check NAME`, `fleetwatch persona commit NAME` and `fleetwatch persona commit NAME MODULE` commands, not a pattern admitting environment assignments before them. For `--read`, its values vary with each check: allow the exact `fleetwatch persona commit NAME --read ID[,ID...]` command with the actual IDs, or the exact variant with selected modules and repeated `--read` options. Add each concrete command to the session permissions before running it.
 
-A module runs as its full path plus literal `args`, without a shell, with `/dev/null` stdin and its own state folder as cwd. Its environment starts empty: fleetwatch sets `PATH`, password-database `HOME`, `USER`, `LOGNAME`, selected locale variables, named `env_pass` variables, and `FLEETWATCH_ACTION`, `FLEETWATCH_PERSONA`, `FLEETWATCH_MODULE`, `FLEETWATCH_STATE_DIR`, and `FLEETWATCH_SINCE`. On a read it prints UTF-8 JSON objects, one per line: `{"id":"pr-17","key":"approved","summary":"PR #17 approved"}` for an item, optionally `{"mark":"opaque-cursor"}` once. The `id` is required; `key` defaults to empty; `summary` defaults to the id. A successful read prints every current item and exits 0. Partial reads must exit nonzero. Limits are 500 items, 1 MiB stdout, 8 KiB captured stderr, and the configured timeout. If a read carried a mark, commit reruns that module with `FLEETWATCH_ACTION=ack` and `FLEETWATCH_MARK`; ack must be safe to retry.
+A module runs as its full path plus literal `args`, without a shell, with `/dev/null` stdin and its own state folder as cwd. Its environment starts empty: fleetwatch sets `PATH`, password-database `HOME`, `USER`, `LOGNAME`, selected locale variables, named `env_pass` variables, and `FLEETWATCH_ACTION`, `FLEETWATCH_PERSONA`, `FLEETWATCH_MODULE`, `FLEETWATCH_STATE_DIR`, and `FLEETWATCH_SINCE`. On a read it prints UTF-8 JSON objects, one per line: `{"id":"pr-17","key":"approved","summary":"PR #17 approved"}` for an item, optionally `{"mark":"opaque-cursor"}` once. The `id` is required; `key` defaults to empty; `summary` defaults to the id. A successful read prints every current item and exits 0. Partial reads must exit nonzero. Limits are 500 items, 1 MiB stdout, 8 KiB captured stderr, and the configured timeout. If a read carried a mark, commit reruns that module with `FLEETWATCH_ACTION=ack`, `FLEETWATCH_MARK`, and `FLEETWATCH_READ`. `FLEETWATCH_READ` is a comma-separated list of that module's IDs supplied through `--read`; it is present and empty when none were listed. Ack must be safe to retry. If ack fails, its pending mark remains and its `FAIL ack` line includes the module's first stderr reason; other modules can still commit.
 
 The smallest module can be a script that prints one complete item and exits 0:
 
@@ -833,7 +857,8 @@ documents), scrubbed, tagged and searchable. Config (registry, tags, allowlist, 
 ```
 fleetwatch search "question" [--similar] [--provider claude|codex|antigravity] [--kind K] [--tag T] [--level D]
                              [--path SUBSTR] [--around N] [--limit N]
-                             [--json] [--no-rerank] [--expand | --no-expand] [--exact] [--index NAME]
+                             [--json] [--no-rerank] [--expand | --no-expand] [--exact]
+                             [--index NAME | --all]
 fleetwatch search show ID [ID ...] [--around N] [--full]
 fleetwatch search eval | stats [--index NAME]
 
@@ -869,6 +894,15 @@ shared engine folder, which is not copied.
 An index with exchanges from multiple providers labels each exchange hit. Use `--provider`
 to search only exchanges from the named provider, or repeat it to include several providers.
 It works with `--index` and `--similar`. By default the search includes the whole index.
+
+`fleetwatch search "question" --all` searches every index the caller may read and merges the
+results by cross-encoder score. Each hit names its index in text and in the `index` field of
+`--json`. The merged list defaults to 10 hits; `--limit N` changes that cap. The command never
+asks for a presence check. It reports counts of searched, unreadable, and presence-check indexes
+on standard error; search an index needing presence one at a time with `--index NAME`.
+`--all` cannot be combined with `--index` or `--no-rerank`, and does not apply to `show`, `eval`,
+or `stats`. A broken readable index is reported and the others are still searched. Exit 0 means
+at least one index was searched, including when it had no matches; exit 3 means all were skipped.
 
 `--path` keeps only results whose file path contains the text. `--no-rerank` skips the reranking stage. `--expand` also searches the synonyms in `synonyms.yaml` at lower weight, and `--no-expand` turns off an `expand_by_default` setting. `--exact` stops fleetwatch correcting a word that appears nowhere in the corpus. `search eval --typos` misspells every probe to measure typo tolerance. `index add` names the index `<session>-session` unless `--name` says otherwise, and `--label` names a `--docs` folder (default `docs` for one folder, the folder's name for several).
 
@@ -1076,9 +1110,33 @@ corpus text, and exits nonzero on any mismatch. `index schedule install` writes 
 (macOS) or a systemd user timer (elsewhere) that runs `index refresh --all` every 30 minutes, and
 prints the command that starts it; it does not start it.
 
+## Local presence (macOS)
+
+`fleetwatch presence setup` builds the bundled Swift helper with `swiftc`, creates a Secure
+Enclave signing key, and installs the helper and key blob in a root-owned folder. Run setup as
+your ordinary user on a machine you trust right now. The command asks for `sudo` only to install
+the files and pins the public key and paths through the trusted policy writer. `fleetwatch doctor`
+reports when `swiftc` is missing.
+The helper prints the public key as hex; setup stores it as base64 in the policy. Policy reads
+decode it to bytes for signature verification and the doctor fingerprint.
+
+When a protected action calls `presence.require`, fleetwatch checks the trusted policy, the
+root-owned helper, the local GUI session, and the caller process. It refuses SSH. The helper asks
+for device owner authentication once with an action-specific reason, then signs a fresh challenge
+with the Secure Enclave key. fleetwatch verifies the signature against the pinned public key.
+Each action requires a new prompt. A user cancellation, timeout, or failed check refuses the action.
+
+Claude session records are classified by ancestry. On macOS, process binding checks the pid,
+kernel start time, ancestry and available Claude environment markers, including Node hosted
+Claude. Failed or unavailable binding prevents silent owner reads of enforced indexes; ordinary
+session rights for unenforced indexes remain available. A terminal owner's challenge names the
+owner, the terminal device when available, and the caller's pid and kernel start time.
+
 ## Privacy and trust
 
 **The scrubber.** Every transcript exchange and reference document is scrubbed before anything is written to an index's corpus or state, and before any text is sent to the tagger. Secrets become `[secret]`, email addresses not on the allowlist `[email]`, phone numbers `[phone]`, numbers beside an id word (`user 4471923`) and each rule pack's id patterns `[id]`, and person names spaCy finds that are not allowlisted `[name]`. File and folder names are scrubbed like text. Besides the known key shapes, a run of 40 or more base64 or URL-safe characters that mixes case and digits like a random token is a secret, except a name made of three or more word-like segments between hyphens and underscores (numbers, words, short codes such as `AY2026` or `Q3`, acronyms), so a document named `2026-07-01_Faculty-Handbook_AY2026-27` keeps its name. The index records categories and counts, never values. The core rules are always on; settings.toml `[scanner] rule_packs` adds packs: the built-in `education` pack, or your own YAML files (`id_context_words`, `id_patterns`, `anon_ids` with a pairing rule that drops an exchange pairing an anonymous id with a name, `private_paths`, `institution_words`, `column_denylist`). Each index has an allowlist (`scan_allowlist.yaml`: emails, staff and other names that may stay, `keep` literals, `keep_patterns`) and a denylist stored as sha256 hashes of name tokens, so the names it holds are never written down. `fleetwatch index triage NAME` lists person-name candidates the allowlist does not cover, as counts.
+
+Per-index `institution_words:` in `scan_allowlist.yaml` keeps a term wrongly redacted as a name, and the education pack now includes common registrar terms.
 
 **What the name scrub misses.** It redacts the names spaCy recognizes, and spaCy misses some, especially unusual ones. An all-capital surname is redacted when it sits beside a name written in normal case, a title or a roster comma ("Jean DUPONT", "Dr. Smith-JONES", "DUPONT, Jean"), is on the 2010 US Census surname list, and is not a known acronym, so "Claude API" stays. These stay in the text: a name written wholly in capitals ("JEAN DUPONT"), an all-capital surname on its own, a surname the Census list lacks, a surname that is also a common acronym ("MA", "CO"), and an all-capital surname where it appears again later without its given name. For an index that must keep names out, give the index a denylist of the names it must never hold; the denylist matches a name in any case.
 
@@ -1087,7 +1145,8 @@ prints the command that starts it; it does not start it.
 **Trust groups.** Fleetwatch distinguishes four caller kinds: a Claude Code session, a delegated
 Codex or Antigravity agent under a session, the owner at a terminal, and an untrusted process.
 A session may read its own index. A delegated agent cannot read or refresh a protected index,
-even when its launching session owns it. An owner may read any index. An untrusted caller may
+even when its launching session owns it. An owner may read any group without boundary enforcement.
+An untrusted caller may
 read only an unprotected index whose group allows `"*"`; the scheduled refresh remains available.
 From inside a session, `search --index X` reads another session's index only when
 the caller's group (the group of its own index) is in X's group `readers` in the registry
@@ -1095,9 +1154,10 @@ the caller's group (the group of its own index) is in X's group `readers` in the
 names the rule. An index in a protected group (settings.toml `[groups] protected`, default `ferpa`)
 is readable only by its owner session and its `extra_readers`, whatever the group's `readers` say.
 Every `index` command that names an index runs the same check, and `index status` with no name lists
-only the indexes the calling session may read. This is a guard against mistakes, not a security
-boundary: the files are readable by anyone who can read the disk. A plain terminal is the owner at a
-shell and may read any index. A process that deliberately detaches from its agent parent, clears the
+only the indexes the calling session may read. The ordinary trust group guard prevents accidental
+cross-group reads; boundary-enforced groups add a presence check for fleetwatch commands. The files
+remain readable by anyone with direct disk access. A plain terminal is the owner at a
+shell and may read an unenforced index. A process that deliberately detaches from its agent parent, clears the
 agent environment markers, and allocates a pseudo-terminal is classified as the owner; it could also
 read the corpus files directly.
 

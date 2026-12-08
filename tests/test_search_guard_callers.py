@@ -7,7 +7,7 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
-from fleetwatch import index_cli, indexes, search_cmd
+from fleetwatch import index_cli, indexes, policy, search_cmd
 from fleetwatch.memory import routing
 from fleetwatch.memory import refresh
 
@@ -84,7 +84,7 @@ class CallerGuardTests(unittest.TestCase):
 
     def test_agent_inside_session_is_delegated_and_cannot_read_protected_group(self):
         (Path(self.paths["sessions"]) / "500.json").write_text(json.dumps(
-            {"name": "Owner", "sessionId": "owner-id"}))
+            {"name": "Owner", "sessionId": "owner-id", "pid": 500}))
         caller = self.caller(Tree({600: 550, 550: 500, 500: 1},
                                   {550: "/opt/bin/codex", 500: "/opt/bin/claude"}),
                              {"CODEX_SANDBOX": "1"}, tty=False)
@@ -99,13 +99,41 @@ class CallerGuardTests(unittest.TestCase):
 
     def test_claude_process_with_session_file_keeps_direct_session_rights(self):
         (Path(self.paths["sessions"]) / "500.json").write_text(json.dumps(
-            {"name": "Owner", "sessionId": "owner-id"}))
+            {"name": "Owner", "sessionId": "owner-id", "pid": 500}))
         caller = self.caller(Tree({600: 500, 500: 1}, {500: "/opt/bin/claude"}))
-        self.assertEqual(caller, indexes.Caller("session", ("Owner", "owner-id"), None))
+        self.assertEqual(caller.kind, "session")
+        self.assertEqual(caller.session, ("Owner", "owner-id"))
+        self.assertFalse(caller.bound)
         self.assertIsNone(self.refusal(caller, "private"))
         node = Tree({600: 500, 500: 1}, {500: "/usr/bin/node"})
         node.process_args = lambda pid: "node /opt/claude/cli.js" if pid == 500 else None
         self.assertEqual(self.caller(node).kind, "session")
+
+    def test_linux_session_keeps_legacy_read_rights_but_not_silent_enforced_access(self):
+        (Path(self.paths["sessions"]) / "500.json").write_text(json.dumps(
+            {"name": "Owner", "sessionId": "owner-id", "pid": 500}))
+        tree = Tree({600: 500, 500: 1}, {500: "/opt/bin/claude"})
+        with mock.patch.object(indexes.procbind.sys, "platform", "linux"):
+            caller = self.caller(tree)
+        self.assertEqual(caller.kind, "session")
+        self.assertFalse(caller.bound)
+        self.assertIsNone(self.refusal(caller, "private"))
+        rules = policy.Policy(True, frozenset({"private"}))
+        with mock.patch.object(policy, "load", return_value=rules):
+            self.assertIsNotNone(self.refusal(caller, "private"))
+
+    def test_npm_claude_session_keeps_legacy_read_rights(self):
+        (Path(self.paths["sessions"]) / "500.json").write_text(json.dumps(
+            {"name": "Owner", "sessionId": "owner-id", "pid": 500,
+             "procStart": "Tue Nov 14 22:13:20 2023"}))
+        tree = Tree({600: 500, 500: 1}, {500: "/usr/bin/node"})
+        tree.process_args = lambda pid: "node /opt/claude-code/cli.js" if pid == 500 else None
+        with mock.patch.object(indexes.procbind.sys, "platform", "darwin"), \
+                mock.patch.object(indexes.procbind, "start_time", return_value=1_700_000_000):
+            caller = self.caller(tree)
+        self.assertEqual(caller.kind, "session")
+        self.assertTrue(caller.bound)
+        self.assertIsNone(self.refusal(caller, "private"))
 
     def test_claude_ancestor_without_a_usable_record_is_untrusted_even_with_a_tty(self):
         records = {"missing": None, "unparsable": "{not json", "nameless": '{"sessionId": "x-id"}',
@@ -125,13 +153,13 @@ class CallerGuardTests(unittest.TestCase):
 
     def test_a_claude_ancestor_with_a_record_higher_up_still_resolves_to_that_session(self):
         (Path(self.paths["sessions"]) / "500.json").write_text(json.dumps(
-            {"name": "Owner", "sessionId": "owner-id"}))
+            {"name": "Owner", "sessionId": "owner-id", "pid": 500}))
         tree = Tree({600: 550, 550: 500, 500: 1}, {550: "/opt/bin/claude", 500: "/opt/bin/claude"})
         self.assertEqual(self.caller(tree).kind, "session")
 
     def test_versioned_claude_and_hosted_claude_never_downgrade(self):
         (Path(self.paths["sessions"]) / "600.json").write_text(json.dumps(
-            {"name": "Owner", "sessionId": "owner-id"}))
+            {"name": "Owner", "sessionId": "owner-id", "pid": 600}))
         for command, args in (("/opt/claude-v2.1.0", None),
                               ("/usr/bin/node", "node claude.js codex agy"),
                               ("/usr/bin/electron", "electron claude --codex")):
@@ -143,7 +171,7 @@ class CallerGuardTests(unittest.TestCase):
 
     def test_node_companion_under_claude_plugins_is_delegated(self):
         (Path(self.paths["sessions"]) / "500.json").write_text(json.dumps(
-            {"name": "Owner", "sessionId": "owner-id"}))
+            {"name": "Owner", "sessionId": "owner-id", "pid": 500}))
         tree = Tree({600: 550, 550: 500, 500: 1},
                     {550: "/usr/bin/node", 500: "/opt/bin/claude"})
         tree.process_args = lambda pid: (
@@ -154,7 +182,7 @@ class CallerGuardTests(unittest.TestCase):
 
     def test_agent_ancestor_above_matched_session_is_delegated(self):
         (Path(self.paths["sessions"]) / "550.json").write_text(json.dumps(
-            {"name": "Owner", "sessionId": "owner-id"}))
+            {"name": "Owner", "sessionId": "owner-id", "pid": 550}))
         tree = Tree({600: 550, 550: 500, 500: 1},
                     {550: "/tmp/claude", 500: "/opt/bin/codex"})
         caller = self.caller(tree)
@@ -163,7 +191,7 @@ class CallerGuardTests(unittest.TestCase):
 
     def test_planted_session_file_for_shell_pid_does_not_raise_trust(self):
         (Path(self.paths["sessions"]) / "600.json").write_text(json.dumps(
-            {"name": "Owner", "sessionId": "owner-id"}))
+            {"name": "Owner", "sessionId": "owner-id", "pid": 600}))
         tree = Tree({600: 1}, {600: "/bin/bash"})
         tree.process_args = lambda pid: "bash -c 'echo claude'" if pid == 600 else None
         with mock.patch.dict(os.environ, {"FLEETWATCH_SESSIONS_DIR": self.paths["sessions"]}):
@@ -242,6 +270,7 @@ class CallerGuardTests(unittest.TestCase):
                     mock.patch.object(indexes, "refresh") as indexer:
                 indexer.return_value.SETTINGS.protected_groups = PROTECTED
                 indexer.return_value.index_name_problem.return_value = None
+                indexer.return_value.PRIVATE_UMASK = refresh.PRIVATE_UMASK
                 with self.assertRaises(index_cli.Refused):
                     index_cli.cmd_refresh(REG, ["private"])
                 with self.assertRaises(index_cli.Refused):
@@ -320,6 +349,7 @@ class CallerGuardTests(unittest.TestCase):
                 mock.patch("fleetwatch.search.cli.cmd_build") as build:
             indexer.return_value.index_name_problem.return_value = None
             indexer.return_value.SETTINGS.protected_groups = PROTECTED
+            indexer.return_value.PRIVATE_UMASK = refresh.PRIVATE_UMASK
             self.assertEqual(index_cli.cmd_build(REG, ["private"]), 0)
             self.assertTrue(locate.called)
             self.assertTrue(build.called)

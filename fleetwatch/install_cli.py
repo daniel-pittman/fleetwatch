@@ -8,7 +8,9 @@ something is wrong; --fix makes only the safe repairs (install what is missing o
 missing folder, retire an older job) and reports everything else.
 """
 import argparse
+import hashlib
 import json
+import os
 import sys
 
 from . import dependencies as deps
@@ -81,6 +83,37 @@ def checks(ctx):
     except Exception as e:    # an index registry that cannot be read must not stop the other checks
         rows.append(deps.Check("indexes", "failure streaks", deps.WARN, "could not be read: %s"
                                % deps._first_line(e)))
+    rows += policy_checks()
+    return rows
+
+
+def policy_checks():
+    from . import policy, presence
+    rules = policy.load()
+    missing = not policy._system_path().exists()
+    detail = "no policy file (no groups enforced)" if missing and not rules.enforced else (
+        "trusted" if rules.trusted else "not trusted")
+    if rules.problems:
+        detail += ": " + "; ".join(rules.problems)
+    rows = [deps.Check("boundary policy", "trust", deps.WARN if rules.problems else deps.OK, detail)]
+    rows += [deps.Check("boundary policy", "enforced group", deps.OK, group)
+             for group in sorted(rules.enforced)]
+    rows.append(deps.Check("boundary policy", "pinned key", deps.OK,
+                           hashlib.sha256(rules.public_key).hexdigest()[:16]
+                           if rules.public_key else "not configured"))
+    if rules.helper:
+        try:
+            owned = policy._owned_by_root(os.stat(rules.helper))
+        except OSError:
+            owned = False
+        rows.append(deps.Check("boundary policy", "helper root-owned", deps.OK if owned else deps.WARN,
+                               "%s: %s" % (rules.helper, "yes" if owned else "no")))
+    else:
+        rows.append(deps.Check("boundary policy", "helper root-owned", deps.OK, "not configured"))
+    if rules.enforced or any(rules.enforced_indexes.values()):
+        usable, reason = presence.available()
+        rows.append(deps.Check("boundary presence", "available", deps.OK if usable else deps.WARN,
+                               "yes" if usable else reason))
     return rows
 
 

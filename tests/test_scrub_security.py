@@ -1,9 +1,10 @@
-"""Two scrubber fixes, each with its regression test.
+"""Scrubber security constraints and regression tests.
 
 1. A keep literal exempts a secret only when it covers the whole secret match: a literal that
    is a prefix or fragment of a token used to mask that part and leave the rest unredacted.
 2. A document the scanner drops (an anonymous id paired with a name) is never written to
    the corpus; the manifest and the run report say why, as for a dropped exchange.
+3. A known all-capital surname beside an institution word is redacted without consuming that word.
 
 All secrets and names here are fabricated. Scanners run with person_names: false where the
 test does not need spaCy.
@@ -14,6 +15,7 @@ import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from fleetwatch.memory import doc_corpus, privacy_scan
 
@@ -361,6 +363,112 @@ class PairingWithAnyRedactedName(unittest.TestCase):
             out, _, dropped = sc.scan_text("Torvane wrote the rubric." + self.PAD * 2 + " L12 passed.")
             self.assertIsNone(dropped, out)
             self.assertIn("[name] wrote", out)
+
+
+class RosterInstitutionWords(unittest.TestCase):
+    def scanner(self, root, packs):
+        allow = root / "allow.yaml"
+        allow.write_text("version: 1\n")
+        return privacy_scan.Scanner(allow, rules=privacy_scan.RuleSet(packs))
+
+    def test_surname_is_redacted_without_consuming_institution_word(self):
+        with tempfile.TemporaryDirectory() as t:
+            sc = self.scanner(Path(t), ["education"])
+            cases = (
+                ("PATEL, Appeal denied by the committee.", "[name], Appeal denied by the committee.", "PATEL"),
+                ("KIM, Probation for spring term.", "[name], Probation for spring term.", "KIM"),
+                ("GARCIA, Waiver approved by the dean.", "[name], Waiver approved by the dean.", "GARCIA"),
+                ("GARCIA, Waiver Maria approved.", "[name], Waiver [name] approved.", "GARCIA"),
+                ("PATEL, Tenure denied.", "[name], Tenure denied.", "PATEL"),
+                ("KIM, Credit approved.", "[name], Credit approved.", "KIM"),
+                ("GARCIA, Maria", "[name], [name]", "GARCIA"),
+                ("RIVERA, Jean", "[name], [name]", "RIVERA"),
+            )
+            for source, expected, surname in cases:
+                with self.subTest(source=source):
+                    seen = {surname, "Maria"} if "Waiver Maria" in source else {surname}
+                    with patch.object(privacy_scan.Scanner, "person_found", return_value=[([], seen)]):
+                        self.assertEqual(sc.scan_text(source)[0], expected)
+
+    def test_registrar_words_alone_remain_and_pack_off_keeps_old_behavior(self):
+        with tempfile.TemporaryDirectory() as t:
+            sc = self.scanner(Path(t), ["education"])
+            text = "An Administrative Withdrawal (AW) removes a student from all classes."
+            with patch.object(privacy_scan.Scanner, "person_found", return_value=[([], set())]):
+                self.assertEqual(sc.scan_text(text)[0], text)
+            core = self.scanner(Path(t), [])
+            with patch.object(privacy_scan.Scanner, "person_found", return_value=[([], {"PATEL"})]):
+                self.assertEqual(core.scan_text("PATEL, Appeal denied.")[0], "[name], [name] denied.")
+            with patch.object(privacy_scan.Scanner, "person_found", return_value=[([], set())]):
+                self.assertEqual(sc.scan_text("GARCIA, Waiver approved.")[0], "GARCIA, Waiver approved.")
+
+    def test_denylisted_surname_uses_the_same_roster_rule(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            allow = root / "allow.yaml"
+            deny = root / "deny.txt"
+            allow.write_text("version: 1\n")
+            deny.write_text(privacy_scan.token_hash("PATEL") + "\n")
+            sc = privacy_scan.Scanner(allow, deny, rules=privacy_scan.RuleSet(["education"]))
+            with patch.object(privacy_scan.Scanner, "person_found", return_value=[([], set())]):
+                self.assertEqual(sc.scan_text("PATEL, Appeal denied.")[0], "[name], Appeal denied.")
+
+    def test_anonymous_id_beside_institution_word_roster_is_dropped(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            (root / "anon.yaml").write_text("anon_ids:\n  - pattern: '\\bL\\d{2}\\b'\n")
+            sc = self.scanner(root, ["education", str(root / "anon.yaml")])
+            with patch.object(privacy_scan.Scanner, "person_found", return_value=[([], {"GARCIA"})]):
+                out, _, dropped = sc.scan_text("L12: GARCIA, Waiver approved.")
+                old_out, _, old_dropped = sc.scan_text("L12: GARCIA, Maria approved.")
+            self.assertIn("[name], Waiver", out)
+            self.assertEqual(dropped, "anon-id-pairing")
+            self.assertIn("[name], [name]", old_out)
+            self.assertEqual(old_dropped, "anon-id-pairing")
+
+
+class RealSpacyRosterInstitutionWords(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        try:
+            privacy_scan.nlp()
+        except (ImportError, OSError) as exc:
+            raise unittest.SkipTest("spaCy or en_core_web_sm model missing: %s" % exc) from exc
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        allow = Path(tmp.name) / "allow.yaml"
+        allow.write_text("version: 1\n")
+        self.scanner = privacy_scan.Scanner(allow, rules=privacy_scan.RuleSet(["education"]))
+
+    def test_roster_surnames_are_redacted_and_institution_words_remain(self):
+        rows = (
+            ("WHITFIELD, Waiver approved by the dean.", "[name], Waiver approved by the dean."),
+            ("L12: GARCIA, Waiver approved by the dean.", "L12: [name], Waiver approved by the dean."),
+            ("PATEL, Appeal denied by the committee.", "[name], Appeal denied by the committee."),
+            ("KIM, Probation for spring term.", "[name], Probation for spring term."),
+            ("GARCIA, Waiver approved by the dean.", "[name], Waiver approved by the dean."),
+            ("PATEL, Tenure denied.", "[name], Tenure denied."),
+            ("KIM, Credit transfer pending.", "[name], Credit transfer pending."),
+        )
+        for source, expected in rows:
+            with self.subTest(source=source):
+                self.assertEqual(self.scanner.scan_text(source)[0], expected)
+
+    def test_names_and_institutional_prose_keep_their_prior_behavior(self):
+        rows = (
+            ("GARCIA, Maria", "[name], [name]"),
+            ("RIVERA, Jean", "[name], [name]"),
+            ("An Administrative Withdrawal (AW) removes a student from all classes.",
+             "An Administrative Withdrawal (AW) removes a student from all classes."),
+            ("Probation, Appeal and Waiver forms are due Friday.",
+             "Probation, Appeal and Waiver forms are due Friday."),
+            ("NASA, Appeal process", "NASA, Appeal process"),
+        )
+        for source, expected in rows:
+            with self.subTest(source=source):
+                self.assertEqual(self.scanner.scan_text(source)[0], expected)
 
 
 class TopicsScrubbedBeforeNormalizing(unittest.TestCase):

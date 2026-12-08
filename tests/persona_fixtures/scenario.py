@@ -9,11 +9,18 @@ import time
 
 with open(sys.argv[1], encoding="utf-8") as source:
     case = json.load(source)
+case = case.get("modules", {}).get(os.environ["FLEETWATCH_MODULE"], case)
 if case.get("log"):
     with open(case["log"], "a", encoding="utf-8") as log:
         log.write(os.environ["FLEETWATCH_ACTION"] + ":" + os.getenv("FLEETWATCH_MARK", "") + "\n")
 if os.environ["FLEETWATCH_ACTION"] == "ack":
+    if case.get("capture_read"):
+        with open(os.path.join(os.environ["FLEETWATCH_STATE_DIR"], "read.json"), "w", encoding="utf-8") as destination:
+            json.dump({"present": "FLEETWATCH_READ" in os.environ,
+                       "value": os.environ.get("FLEETWATCH_READ")}, destination)
     if case.get("ack_fail"):
+        if case.get("ack_stderr"):
+            print(case["ack_stderr"], file=sys.stderr)
         sys.exit(7)
     sys.exit(0)
 if case.get("sleep_child"):

@@ -14,11 +14,10 @@ terminal alone. A check that cannot tell refuses. fleetwatch never stores or log
 import os
 import re
 import shlex
-import subprocess
 import time
 import unicodedata
 
-from . import data, iterm, settings
+from . import data, iterm, runner, settings
 
 MAX_LEN = 2000
 CLAUDE_COMM = "claude"
@@ -125,7 +124,7 @@ def read_terminal(tty):
     """parse_terminal for a tty, or None when it cannot be read."""
     cmd = shlex.split(os.environ.get("FLEETWATCH_FG_CMD", "ps -o pid=,pgid=,tpgid=,stat=,ucomm=,args= -t"))
     try:
-        out = subprocess.run(cmd + [tty[len("/dev/"):]], capture_output=True, text=True, timeout=10)
+        out = runner.run(cmd + [tty[len("/dev/"):]], capture_output=True, text=True, timeout=10)
     except Exception:
         return None
     return parse_terminal(out.stdout) if out.returncode == 0 else None
@@ -216,11 +215,29 @@ def state_problem(name, paths, pid, sid, expected_state=None):
     return None
 
 
-def deliver(name, pid, sid, tty, text, paths, *, expected_state=None):
+def parked_terminal_problem(name, paths, pid, sid, terminal_pid, job_id):
+    """Refuse a parked send unless the live registry still joins this job to this terminal owner."""
+    rows = data.read_registry(paths["sessions"])
+    job = [r for r in rows if r["pid"] == pid and r["sessionId"] == sid
+           and r["kind"] in ("bg", "background") and r.get("jobId") == job_id]
+    live_jobs = [r for r in rows if r.get("jobId") == job_id and r["kind"] in ("bg", "background")
+                 and data.pid_alive(r["pid"])]
+    holders = [r for r in rows if r.get("parkedJobId") == job_id and data.pid_alive(r["pid"])
+               and r["kind"] == "interactive"]
+    on_terminal = [r for r in rows if r["pid"] == terminal_pid]
+    if (len(job) != 1 or len(live_jobs) != 1 or len(holders) != 1 or holders[0]["pid"] != terminal_pid
+            or not data.pid_alive(pid) or not data.pid_alive(terminal_pid)
+            or any(r["sessionId"] != holders[0]["sessionId"] for r in on_terminal)):
+        return "%s's parked job or terminal changed; pick again" % name
+    return state_problem(name, paths, terminal_pid, holders[0]["sessionId"])
+
+
+def deliver(name, pid, sid, tty, text, paths, *, expected_state=None, terminal_pid=None, job_id=None):
     """(ok, reason). Types text into the tab of session `sid`, then sends the return, each only while
-    the registry says that session is process `pid` and that process's Claude Code holds terminal `tty`
-    alone and is not at a prompt. The prompt state is read last, just before each write. When the check
-    between the two writes fails, the text stays typed in the box and the reason starts with TYPED.
+    the registry says that session is process `pid` and its Claude Code terminal owner holds `tty`
+    alone and is not at a prompt. A parked job also needs a live registry link to that owner. The prompt
+    state is read last, just before each write. When the check between the two writes fails, the text
+    stays typed in the box and the reason starts with TYPED.
 
     `sid` is required: a session that cannot be named by its ID is never typed into. `name` is only for
     the wording of a refusal. A picker can also require the registry state it showed before typing."""
@@ -232,7 +249,14 @@ def deliver(name, pid, sid, tty, text, paths, *, expected_state=None):
         return False, "cannot tell which session this is"
     if not iterm.valid_tty(tty):
         return False, "not a terminal device"
-    problem = terminal_problem(name, pid, tty) or state_problem(name, paths, pid, sid, expected_state)
+    owner = terminal_pid if terminal_pid is not None else pid
+
+    def check(state=None):
+        return ((parked_terminal_problem(name, paths, pid, sid, owner, job_id)
+                 if terminal_pid is not None else None)
+                or terminal_problem(name, owner, tty) or state_problem(name, paths, pid, sid, state))
+
+    problem = check(expected_state)
     if problem:
         return False, problem
     ok, reason = iterm.type_into_tty(tty, text)
@@ -242,7 +266,7 @@ def deliver(name, pid, sid, tty, text, paths, *, expected_state=None):
             return False, "%s: %s; check its tab" % (TYPED, reason)
         return False, reason
     time.sleep(SETTLE_S)
-    problem = terminal_problem(name, pid, tty) or state_problem(name, paths, pid, sid)
+    problem = check()
     if not problem:
         ok, reason = iterm.submit_tty(tty)
         if ok:

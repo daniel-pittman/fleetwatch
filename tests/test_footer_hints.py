@@ -20,7 +20,7 @@ HELP_NAME = {
     "home": "Home", "end": "End", "pageup": "PgUp", "pagedown": "PgDn",
     "enter": "Enter, g", "g": "Enter, g", "t": "t", "ctrl+t": "Ctrl-T", "slash": "/", "ctrl+k": "Ctrl-K",
     "space": "Space", "right,l": "right arrow", "left,h": "left arrow", "z": "z", "e": "e / c", "c": "e / c",
-    "s": "s", "G": "G", "m": "m", "P": "P", "p": "p", "u": "u", "S": "S", "x": "x", "i": "i", "o": "o",
+    "s": "s", "f": "f", "G": "G", "m": "m", "P": "P", "p": "p", "u": "u", "S": "S", "x": "x", "i": "i", "o": "o",
     "r": "r", "R": "R", "question_mark": "?", "q": "q, Ctrl-C", "ctrl+c": "q, Ctrl-C",
 }
 # Keys a tab's hint line must show at 80 columns and up; the help (`?`, always on the line) names the rest.
@@ -44,7 +44,8 @@ class Bindings(unittest.TestCase):
             self.assertIn(HELP_NAME[key], text, "the help never names the %s key" % key)
 
     def test_the_hint_line_of_every_tab_points_at_the_help(self):
-        for hints in (fapp.HINTS, fapp.TODO_HINTS, fapp.TODO_HINTS_HELD, fapp.RESUME_HINTS, fapp.HOTKEY_RESUME_HINTS, fapp.INDEX_HINTS,
+        for hints in (fapp.HINTS, fapp.TODO_HINTS, fapp.TODO_HINTS_HELD, fapp.NEEDS_HINTS,
+                      fapp.NEEDS_HINTS_HELD, fapp.RESUME_HINTS, fapp.HOTKEY_RESUME_HINTS, fapp.INDEX_HINTS,
                       fapp.SETTINGS_HINTS):
             self.assertIn(("?", "help"), hints)
 
@@ -59,7 +60,8 @@ class Bindings(unittest.TestCase):
 
     def test_every_hint_names_a_key_the_help_names(self):
         text = self.help_text()
-        for hints in (fapp.HINTS, fapp.TODO_HINTS, fapp.RESUME_HINTS, fapp.INDEX_HINTS, fapp.SETTINGS_HINTS):
+        for hints in (fapp.HINTS, fapp.TODO_HINTS, fapp.NEEDS_HINTS, fapp.RESUME_HINTS,
+                      fapp.INDEX_HINTS, fapp.SETTINGS_HINTS):
             for key, _ in hints:
                 self.assertIn(HINT_KEY_IN_HELP.get(key, key), text, key)
 

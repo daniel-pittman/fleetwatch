@@ -23,6 +23,7 @@ import test_app  # noqa: E402  (sets FLEETWATCH_CONFIG_DIR before fleetwatch rea
 from test_app import TTY, boot  # noqa: E402
 import standin  # noqa: E402
 from waiting import settle  # noqa: E402
+from tests import shared_executables  # noqa: E402
 from fleetwatch import app as fapp, config, data, iterm, park, prune, resume, views, write_status  # noqa: E402
 from textual.widgets import Input  # noqa: E402
 
@@ -613,14 +614,12 @@ class ShellTests(Tree):
     def test_nasty_folder_survives_the_shell_and_never_enters_the_script(self):
         folder = self.mkdir(NASTY)
         out = os.path.join(self.root, "seen.txt")
-        fake = os.path.join(self.root, "fake-claude")
-        with open(fake, "w") as fh:
-            fh.write('#!/bin/sh\npwd -P > "%s"\necho "$@" >> "%s"\n' % (out, out))
-        os.chmod(fake, os.stat(fake).st_mode | stat.S_IEXEC)
+        fake = str(shared_executables.script("resume/shell-claude",
+                   '#!/bin/sh\npwd -P > "$FW_SHELL_LOG"\necho "$@" >> "$FW_SHELL_LOG"\n'))
         entry = {"sid": sid(), "cwd": folder}
-        with mock.patch.dict(os.environ, {"FLEETWATCH_CLAUDE_CMD": fake}):
+        with mock.patch.dict(os.environ, {"FLEETWATCH_CLAUDE_CMD": fake, "FW_SHELL_LOG": out}):
             line = resume.shell_line(entry)
-        subprocess.run(["bash", "-c", line], check=True, cwd=self.root)
+            subprocess.run(["bash", "-c", line], check=True, cwd=self.root)
         with open(out) as fh:
             self.assertEqual(fh.read().splitlines(), [folder, "--resume " + entry["sid"]])
         self.assertFalse(os.path.exists(os.path.join(self.root, "pwned")))
@@ -644,16 +643,15 @@ class ShellTests(Tree):
 
     def test_window_command_runs_in_a_real_shell_and_a_refusal_waits_for_a_key(self):
         out = os.path.join(self.root, "seen.txt")
-        fake = os.path.join(self.root, "fake-fleetwatch")
-        with open(fake, "w") as fh:
-            fh.write('#!/bin/sh\necho "$@" > "%s"\nexit 1\n' % out)
-        os.chmod(fake, 0o755)
+        fake = str(shared_executables.script("resume/shell-fleetwatch",
+                   '#!/bin/sh\necho "$@" > "$FW_SELF_LOG"\nexit 1\n'))
         entry = {"sid": sid()}
-        with mock.patch.dict(os.environ, {"SHELL": "/bin/bash", "FLEETWATCH_SELF_CMD": fake}):
+        with mock.patch.dict(os.environ, {"SHELL": "/bin/bash", "FLEETWATCH_SELF_CMD": fake,
+                                          "FW_SELF_LOG": out}):
             argv = shlex.split(resume.window_command(entry))
-        # -i and -l would read this machine's shell startup files, which a test has no business doing.
-        r = subprocess.run(["/bin/bash", "-c", argv[2]], input="\n", capture_output=True, text=True,
-                           cwd=self.root, env=dict(os.environ, HOME=self.root))
+            # -i and -l would read this machine's shell startup files, which a test has no business doing.
+            r = subprocess.run(["/bin/bash", "-c", argv[2]], input="\n", capture_output=True, text=True,
+                               cwd=self.root, env=dict(os.environ, HOME=self.root))
         with open(out) as fh:
             self.assertEqual(fh.read().strip(), "resume %s --here" % entry["sid"])
         self.assertIn("Press Enter to close", r.stdout)
@@ -748,23 +746,21 @@ class StandIns(Tree):
     def setUp(self):
         super().setUp()
         self.out = os.path.join(self.root, "standin-claude.txt")
-        self.fake = os.path.join(self.root, "standin-claude")
-        with open(self.fake, "w") as fh:
-            fh.write('#!/bin/sh\n{ pwd -P; echo "$@"; echo "$$"; } > "%s"\n' % self.out)
-        os.chmod(self.fake, 0o755)
+        self.fake = str(shared_executables.script("resume/claude",
+                        '#!/bin/sh\nif [ -n "${FW_CLAUDE_STARTED:-}" ]; then touch "$FW_CLAUDE_STARTED"; sleep 4; exit 0; fi\n'
+                        '{ pwd -P; echo "$@"; echo "$$"; } > "$FW_CLAUDE_LOG"\n'))
         self.extra = {}          # environment a test overrides for one fleetwatch call
         self.osa_log = os.path.join(self.root, "osa.txt")
-        self.osa = os.path.join(self.root, "standin-osa")
-        with open(self.osa, "w") as fh:
-            fh.write('#!/bin/sh\ncat > /dev/null\nprintf "%%s\\n" "$@" > "%s"\necho 777\n' % self.osa_log)
-        os.chmod(self.osa, 0o755)
+        self.osa = str(shared_executables.script("resume/osascript",
+                       '#!/bin/sh\ncat > /dev/null\nprintf "%s\\n" "$@" > "$FW_OSA_LOG"\necho 777\n'))
 
     def fleetwatch(self, *args, stdin=None):
         p = self.paths
         env = dict(os.environ, FLEETWATCH_AGENTS_CMD=p["command"], FLEETWATCH_PS_CMD="true", FLEETWATCH_SESSIONS_DIR=p["sessions"],
                    FLEETWATCH_JOBS_DIR=p["jobs"], FLEETWATCH_STATUS_DIR=p["status"], FLEETWATCH_PROJECTS_DIR=p["projects"],
                    FLEETWATCH_ARCHIVE_DIR=p["archive"], FLEETWATCH_CONFIG_DIR=self.cfg, FLEETWATCH_CLAUDE_CMD=self.fake,
-                   FLEETWATCH_OSASCRIPT=self.osa, FLEETWATCH_TTY_CMD="true", PYTHONIOENCODING="utf-8")
+                   FLEETWATCH_OSASCRIPT=self.osa, FLEETWATCH_TTY_CMD="true", PYTHONIOENCODING="utf-8",
+                   FW_CLAUDE_LOG=self.out, FW_OSA_LOG=self.osa_log)
         env.update(self.extra)
         return subprocess.run([sys.executable, "-m", "fleetwatch", *args], cwd=ROOT, env=env, capture_output=True,
                               text=True, input=stdin or "", timeout=60)
@@ -1326,7 +1322,7 @@ class ExecInATerminal(StandIns):
                    FLEETWATCH_JOBS_DIR=p["jobs"], FLEETWATCH_STATUS_DIR=p["status"], FLEETWATCH_PROJECTS_DIR=p["projects"],
                    FLEETWATCH_ARCHIVE_DIR=p["archive"], FLEETWATCH_CONFIG_DIR=self.cfg, FLEETWATCH_CLAUDE_CMD=self.fake,
                    FLEETWATCH_OSASCRIPT="false", FLEETWATCH_TTY_CMD="true", TERM="xterm-256color", COLUMNS="100",
-                   LINES="30", PYTHONIOENCODING="utf-8", ITERM_PROFILE="Default")
+                   LINES="30", PYTHONIOENCODING="utf-8", ITERM_PROFILE="Default", FW_CLAUDE_LOG=self.out)
         proc = subprocess.Popen([sys.executable, "-m", "fleetwatch", "--interval", "1"], env=env, cwd=ROOT,
                                 stdin=slave, stdout=slave, stderr=slave, close_fds=True)
         buf, start, sent, end = b"", time.time(), 0, time.time() + 25
@@ -1756,14 +1752,13 @@ class LockTests(LockWorld):
     def test_the_execd_claude_holds_the_lock_until_it_exits(self):
         s, _ = self.transcript("Long Runner")
         started = os.path.join(self.root, "claude-started")
-        with open(self.fake, "w") as fh:
-            fh.write('#!/bin/sh\ntouch "%s"\nsleep 4\n' % started)
         p = self.paths
         env = dict(os.environ, FLEETWATCH_AGENTS_CMD=p["command"], FLEETWATCH_PS_CMD="true",
                    FLEETWATCH_SESSIONS_DIR=p["sessions"], FLEETWATCH_JOBS_DIR=p["jobs"],
                    FLEETWATCH_STATUS_DIR=p["status"], FLEETWATCH_PROJECTS_DIR=p["projects"],
                    FLEETWATCH_ARCHIVE_DIR=p["archive"], FLEETWATCH_CONFIG_DIR=self.cfg, FLEETWATCH_CLAUDE_CMD=self.fake,
-                   FLEETWATCH_OSASCRIPT=self.osa, FLEETWATCH_TTY_CMD="true", PYTHONIOENCODING="utf-8")
+                   FLEETWATCH_OSASCRIPT=self.osa, FLEETWATCH_TTY_CMD="true", PYTHONIOENCODING="utf-8",
+                   FW_CLAUDE_LOG=self.out, FW_OSA_LOG=self.osa_log, FW_CLAUDE_STARTED=started)
         proc = subprocess.Popen([sys.executable, "-m", "fleetwatch", "resume", s, "--here"], cwd=ROOT, env=env,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         self.addCleanup(stop, proc)
