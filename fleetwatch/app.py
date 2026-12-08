@@ -150,10 +150,14 @@ HELP_LINES = help_lines(120)
 
 
 def version_label(width):
-    """'v1.8.1' padded to `width` cells so it ends under the mark's right edge; a version too long
-    to fit is cut from the left."""
+    """'v1.8.1' centered in `width` cells so it sits under the middle of the mark; with an odd
+    spare cell the extra space goes on the left, matching the mark's center column. A version too
+    long to fit is cut from the left."""
     label = "v" + __version__
-    return label.rjust(width) if len(label) <= width else "…" + label[-(width - 1):]
+    if len(label) > width:
+        return "…" + label[-(width - 1):]
+    left = (width - len(label) + 1) // 2
+    return (" " * left + label).ljust(width)
 
 
 TODO_GROUP_NOTE = {
