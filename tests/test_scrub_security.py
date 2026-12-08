@@ -427,6 +427,50 @@ class RosterInstitutionWords(unittest.TestCase):
             self.assertEqual(old_dropped, "anon-id-pairing")
 
 
+class RealSpacyRosterInstitutionWords(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        try:
+            privacy_scan.nlp()
+        except (ImportError, OSError) as exc:
+            raise unittest.SkipTest("spaCy or en_core_web_sm model missing: %s" % exc) from exc
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        allow = Path(tmp.name) / "allow.yaml"
+        allow.write_text("version: 1\n")
+        self.scanner = privacy_scan.Scanner(allow, rules=privacy_scan.RuleSet(["education"]))
+
+    def test_roster_surnames_are_redacted_and_institution_words_remain(self):
+        rows = (
+            ("WHITFIELD, Waiver approved by the dean.", "[name], Waiver approved by the dean."),
+            ("L12: GARCIA, Waiver approved by the dean.", "L12: [name], Waiver approved by the dean."),
+            ("PATEL, Appeal denied by the committee.", "[name], Appeal denied by the committee."),
+            ("KIM, Probation for spring term.", "[name], Probation for spring term."),
+            ("GARCIA, Waiver approved by the dean.", "[name], Waiver approved by the dean."),
+            ("PATEL, Tenure denied.", "[name], Tenure denied."),
+            ("KIM, Credit transfer pending.", "[name], Credit transfer pending."),
+        )
+        for source, expected in rows:
+            with self.subTest(source=source):
+                self.assertEqual(self.scanner.scan_text(source)[0], expected)
+
+    def test_names_and_institutional_prose_keep_their_prior_behavior(self):
+        rows = (
+            ("GARCIA, Maria", "[name], [name]"),
+            ("RIVERA, Jean", "[name], [name]"),
+            ("An Administrative Withdrawal (AW) removes a student from all classes.",
+             "An Administrative Withdrawal (AW) removes a student from all classes."),
+            ("Probation, Appeal and Waiver forms are due Friday.",
+             "Probation, Appeal and Waiver forms are due Friday."),
+            ("NASA, Appeal process", "NASA, Appeal process"),
+        )
+        for source, expected in rows:
+            with self.subTest(source=source):
+                self.assertEqual(self.scanner.scan_text(source)[0], expected)
+
+
 class TopicsScrubbedBeforeNormalizing(unittest.TestCase):
     """The tagger's topics reach scrub_tag as the model wrote them. Lowercasing and stripping
     punctuation first turned an email, an id or a key into a shape no rule matches."""

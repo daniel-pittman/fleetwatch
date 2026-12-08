@@ -649,7 +649,7 @@ class Scanner:
         known = lambda w: any(p in seen or token_hash(p) in self.deny for p in w.split("-"))
         institutional_given = all(p.lower() in self.inst and p.lower() not in self.names
                                   for p in given.split("-"))
-        if institutional_given and known(sur):
+        if institutional_given and (known(sur) or known(given)):
             out = NAME_MARK + ", " + given
         elif plain(given) and (known(sur) or known(given)):
             out = NAME_MARK + ", " + NAME_MARK
