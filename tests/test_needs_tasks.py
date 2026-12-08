@@ -2,11 +2,12 @@
 import os
 import sys
 import unittest
+from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from test_fleetwatch import NOW, Env, dstr, iso, render_env, up_env  # noqa: E402
-from fleetwatch import data, views  # noqa: E402
+from fleetwatch import data, index_health, views  # noqa: E402
 
 
 def view_of(e):
@@ -235,6 +236,94 @@ class CheckinKindTests(unittest.TestCase):
         _, dated = views.todo_rows(view)
         self.assertEqual([r["what"] for r in dated], ["look"])
         self.assertEqual(names(view), [])
+
+
+class NeedsFilterModelTests(unittest.TestCase):
+    def test_each_choice_selects_session_rows_and_matching_children(self):
+        e = Env()
+        rows = (("Past", "o1", "idle"), ("Today", "d1", "idle"),
+                ("Undated", "t1", "idle"), ("Question", "q1", "idle"),
+                ("Blocked", "b1", "blocked"), ("Waiting", "w1", "waiting"))
+        for name, sid, state in rows:
+            e.reg(name, sid, status=state)
+        e.status("o.json", session="Past", updated=iso(-60), questions=["Can this ship?"],
+                 upcoming=[{"what": "Past task", "due": dstr(-2), "yours": True},
+                           {"what": "Undated task", "yours": True}])
+        e.status("d.json", session="Today", updated=iso(-60),
+                 upcoming=[{"what": "Today task", "due": dstr(0), "yours": True}])
+        e.status("t.json", session="Undated", updated=iso(-60),
+                 upcoming=[{"what": "Another task", "yours": True}])
+        e.status("q.json", session="Question", updated=iso(-60), questions=["Choose the release?"])
+        for name, sid in (("Blocked", "b1"), ("Waiting", "w1")):
+            e.status(sid + ".json", session=name, updated=iso(-60))
+        view = view_of(e)
+        expected = {
+            "urgent": {"Past", "Blocked", "Waiting"}, "overdue": {"Past"},
+            "due today": {"Today"}, "blocked": {"Blocked", "Waiting"},
+            "health": set(), "questions": {"Past", "Question"},
+            "to-dos": {"Past", "Today", "Undated"},
+            "all": {name for name, _sid, _state in rows},
+        }
+        for choice, wanted in expected.items():
+            filtered = views.filtered_needs(view, choice)
+            self.assertEqual(set(names(filtered)), wanted, choice)
+        overdue = views.filtered_needs(view, "overdue")["for_you"][0]
+        self.assertEqual([t["what"] for t in overdue["tasks"]], ["Past task"])
+        self.assertEqual(overdue["qs"], [])
+        self.assertEqual(views.breakdown(needs=[overdue])["overdue"], 1)
+        self.assertEqual(views.breakdown(needs=[overdue])["question"], 0)
+        original = next(x for x in view["for_you"] if x["name"] == "Past")
+        self.assertEqual(len(original["tasks"]), 2)
+        self.assertEqual(len(original["qs"]), 1)
+
+    def test_stuck_wording_and_sort_are_stable_in_each_matching_filter(self):
+        e = Env()
+        for name, sid, state in (("A Normal", "n1", "idle"), ("Z Prompt", "p1", "waiting"),
+                                 ("Helper Owner", "h1", "idle")):
+            e.reg(name, sid, status=state)
+            e.status(sid + ".json", session=name, sessionId=sid, updated=iso(-60),
+                     questions=["Choose a color?"], upcoming=[
+                         {"what": "Past task", "due": dstr(-2), "yours": True},
+                         {"what": "Today task", "due": dstr(0), "yours": True},
+                         {"what": "Undated task", "yours": True}])
+        view = view_of(e)
+        helper_owner = next(x for x in view["for_you"] if x["name"] == "Helper Owner")
+        helper_owner["helper_stuck"] = [({"name": "Widget Helper", "sessionId": "child1"}, 60)]
+        for choice in ("urgent", "overdue", "due today", "blocked", "questions", "to-dos", "all"):
+            filtered = views.filtered_needs(view, choice)
+            for sort in ("oldest", "count", "recent", "name"):
+                nodes = views.needs_nodes(filtered, NOW, sort)
+                self.assertEqual({n.session for n in nodes[:2]}, {"Helper Owner", "Z Prompt"},
+                                 (choice, sort))
+                by_name = {n.session: n for n in nodes}
+                self.assertIn("stuck on a prompt", by_name["Z Prompt"].head.plain)
+                self.assertIn("a helper is stuck", by_name["Helper Owner"].head.plain)
+        self.assertEqual(set(names(views.filtered_needs(view, "blocked"))),
+                         {"Z Prompt", "Helper Owner"})
+
+    def test_group_counts_and_unmatched_sections_follow_the_filter(self):
+        view = view_of(up_env([{"what": "Past task", "due": dstr(-2), "yours": True},
+                               {"what": "Undated task", "yours": True}], questions=["Can this ship?"]))
+        owner = view["for_you"][0]
+        owner["persona_health"] = {"name": "Builder", "problem": "config refused"}
+        group = views.Grouping({owner["name"]: "Widget"}, ["Widget"])
+        watch = SimpleNamespace(sid=None, key="watch-run", error="offline")
+        index = index_health.Health("Widget Index", "Widget", "plain", "failed", reason="build")
+
+        def needs(choice):
+            tabs, _seen = views.build_tabs(view, [], NOW, grouping=group, indexes=[index], watches=[watch],
+                                           personas=[owner], needs_filter=choice)
+            return tabs[0]
+
+        self.assertEqual([n.head.plain for n in needs("all") if n.section],
+                         ["Widget · 1 question · 1 overdue · 1 to-do", "Indexes · 1", "Watches · 1",
+                          "Personas · 1"])
+        self.assertEqual([n.head.plain for n in needs("health")],
+                         ["Indexes · 1", "Watches · 1", "Personas · 1"])
+        filtered = needs("overdue")
+        self.assertEqual([n.head.plain for n in filtered], ["Widget · 1 overdue"])
+        self.assertEqual([n.head.plain for n in filtered[0].children[0].children][0].split(": ")[1],
+                         "Past task")
 
 
 if __name__ == "__main__":
