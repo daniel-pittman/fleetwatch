@@ -68,6 +68,38 @@ class PickerPilotTests(unittest.TestCase):
             return screen.selected
         self.drive(self.now(2026, 8, 1), steps, size=(80, 12))
 
+    def test_typed_view_fits_small_pane_and_escape_restores_shortcuts(self):
+        async def steps(host, pilot):
+            screen = host.screen
+            await pilot.press("down", "down", "down", "down", "down", "down", "enter")
+            self.assertEqual(screen.mode, "typed")
+            self.assertFalse(screen.query_one("#choices").display)
+            box = screen.query_one("#when")
+            box.value = "jan 5"
+            await pilot.pause()
+            self.assertLess(box.region.bottom, 12)
+            await pilot.press("escape")
+            self.assertEqual(screen.mode, "list")
+            self.assertTrue(screen.query_one("#choices").has_focus)
+            self.assertNotIn("Jan 5", str(screen.query_one("#problem").render()))
+            await pilot.press("2")
+            await settle(pilot, lambda: host.chosen is not None, "preset dismissal")
+            return host.chosen
+        self.assertEqual(self.drive(self.now(), steps, size=(80, 12)),
+                         holds.day_start(datetime(2026, 12, 9).date()))
+
+    def test_calendar_escape_restores_week_shortcut(self):
+        async def steps(host, pilot):
+            await pilot.press("c", "escape")
+            screen = host.screen
+            self.assertEqual(screen.mode, "list")
+            self.assertTrue(screen.query_one("#choices").has_focus)
+            await pilot.press("w")
+            await settle(pilot, lambda: host.chosen is not None, "week dismissal")
+            return host.chosen
+        self.assertEqual(self.drive(self.now(), steps, size=(80, 12)),
+                         holds.day_start(datetime(2026, 12, 14).date()))
+
     def test_each_preset_shortcut_picks_local_day_start(self):
         for key, expected in (("1", "2026-12-08"), ("2", "2026-12-09"),
                               ("3", "2026-12-10"), ("w", "2026-12-14"), ("m", "2026-12-14")):
