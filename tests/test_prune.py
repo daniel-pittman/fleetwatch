@@ -133,6 +133,9 @@ class CandidateTests(PruneWorld):
         self.assertEqual(self.plan().candidates, [])
 
     def test_prune_toml_sets_keep_and_window(self):
+        # Other test modules set FLEETWATCH_CONFIG_DIR at import, so the folder this module chose may no
+        # longer be the one config reads; pin it for this test.
+        self.enterContext(mock.patch.dict(os.environ, {"FLEETWATCH_CONFIG_DIR": _CONFIG.name}))
         path = os.path.join(_CONFIG.name, "prune.toml")
         with open(path, "w") as fh:
             fh.write('keep = ["Mine"]\nquiet = "3d"\n')
