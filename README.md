@@ -211,6 +211,9 @@ Keys: up/down or `j`/`k` move, PgUp/PgDn and the wheel scroll, Enter (or `g`) ju
 
 When Claude Code moves an interactive session into a background job, the live pair appears as one row. Its state, status and questions come from the background job; Enter and the finder jump to the original interactive terminal. `t` and Ctrl-T use that terminal too. A background job without a live interactive terminal keeps its own row. Enter, `t` and Ctrl-T then show `claude attach <job id>` on the status line.
 
+This terminal and background job linking is available on macOS only: it needs the process start time,
+which fleetwatch cannot obtain on other platforms.
+
 `?` opens the key list reflowed to the terminal: it wraps each description under its key and scrolls (arrows, `j`/`k`, PgUp/PgDn, Home/End), so every line is reachable at 80 by 24. Esc, `q` or `?` closes it.
 
 A footer line above the tab bar always shows the key hints for the tab you are on. On a narrow terminal it drops the least important hints (hide, refresh, groups, move, sort, fold all) rather than wrapping, and always keeps Enter, `?` and `q`. The `m` hint appears only when a session row is selected.

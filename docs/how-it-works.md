@@ -16,7 +16,8 @@ fleetwatch has three layers. Each one reads less than the one above it needs to 
    and the transcripts) and the status file each session writes. It decides which sessions are
    alive, which are stuck on a prompt, and what each one needs from you. A live background job
    linked to an interactive session appears as one row: the job supplies its activity and status,
-   while the interactive process supplies the jump terminal. The board never changes Claude Code's
+   while the interactive process supplies the jump terminal. This link works on macOS only because
+   the process start time needed to verify it is unavailable on other platforms. The board never changes Claude Code's
    records. What it writes is the status folder (through `write-status`, `status`, board holds and `prune`) and
    its own two files in the config folder: `state.json`, where it remembers folds, sorts and local fallback holds,
    and `groups.toml`, when you move a session to another group.
