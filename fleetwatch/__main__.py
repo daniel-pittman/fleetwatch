@@ -10,7 +10,7 @@ def build_parser():
         description="One screen of every Claude session. Live by default on a terminal;\n"
                     "--once prints one snapshot.",
         epilog="commands (run `fleetwatch COMMAND --help` for each):\n"
-               "  resume [NAME]       resume a named session in its folder\n"
+               "  resume [NAME]       resume, hide, unhide or list hidden sessions\n"
                "  restore [NAME|ID]   copy an archive-only transcript back, without starting it\n"
                "  archive             run | install | uninstall | status: the transcript archive\n"
                "  park [NAME]         mark a session finished for now, with a note\n"
