@@ -3,7 +3,7 @@
 This audit covers executable files made by tests on `tranche/1.10`. Counts are
 per test invocation; a range means only some tests in the module create the
 file. The source scan covered every Python file under `tests/` for `chmod`,
-`fchmod`, executable modes and shebangs, then read each matching creation site.
+`fchmod`, executable modes, shebangs and mode-preserving copies, then read each matching creation site.
 It did not read unrelated test bodies line by line, shell files outside the
 matching sites, or the full suite's runtime trace. The coordinator runs
 `scripts/dev/count_stand_ins.py` on the full suite for measured totals.
@@ -11,10 +11,10 @@ matching sites, or the full suite's runtime trace. The coordinator runs
 | Test file or helper | Command represented | New executables per test | Removed in per-test cleanup? | Class |
 | --- | --- | ---: | --- | --- |
 | `test_archive.py` | `rsync` | 0 or 1 | Yes | a |
-| `test_ci_workflow.py` | `brew`, or `pandoc`/`soffice`/`tesseract`/`pdftotext`/`pdftoppm` | 0 or 1 brew; 0 to 5 document tools | Yes | b: shell workflow |
+| `test_ci_workflow.py` | `brew`; `pandoc`/`soffice`/`tesseract`/`pdftotext`/`pdftoppm`; copied `pre-push` and `leak_check.py` | 0 or 1 brew; 0 to 5 document tools; or 2 copied hooks | Yes | b: shell workflow |
 | `test_indexer_checks.py` | `soffice`, `pandoc`, `tesseract` | 0 to 2 | Yes | b: standalone check process |
 | `test_persona_board.py` | configured persona module | 1 | Yes | a |
-| `test_persona_examples.py` | `gh` for example modules; configured module in a permission test | 1, sometimes 2 | Yes | b: example module contract |
+| `test_persona_examples.py` | `gh` for example modules; copied example modules for the engine contract | 1 to 3 | Yes | b: example module contract |
 | `test_persona_modules.py` | configured persona module; extra copies in permission and multi-module cases | 1 to 3 | Yes | b: persona module contract and CLI |
 | `test_presence.py` | software signing helper, sometimes a second path for trust tests | 1 or 2 | Yes | a |
 | `test_presence_guard.py` helper `standin()` (also used by `test_handover.py` and `test_index_transfer.py`) | software signing helper | 1 | Yes | a |
