@@ -49,6 +49,16 @@ class HoldFields(unittest.TestCase):
                 self.assertEqual(items[0]["snoozed_until"], expected)
                 self.assertIn("snoozed until " + expected, message)
 
+    def test_snoozing_done_item_clears_done_at(self):
+        fixed = datetime(2026, 12, 7, 12, tzinfo=data.LOCAL_TZ)
+        args = status.parser().parse_args(["todo", "edit", "aaaa1111", "--snooze", "2d"])
+        items = [{"id": "aaaa1111", "what": "Review draft", "due": "2026-12-10", "kind": "todo",
+                  "done_at": fixed.isoformat()}]
+        message = status._edit_todo(items, args, fixed)
+        self.assertNotIn("done_at", items[0])
+        self.assertEqual(items[0]["snoozed_until"], "2026-12-09")
+        self.assertIn("undone", message)
+
     def test_write_status_rewrite_and_takeover_keep_decisions(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         sessions, folder = root / "sessions", root / "status"

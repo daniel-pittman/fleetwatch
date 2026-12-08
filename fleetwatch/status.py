@@ -35,7 +35,7 @@ def parser():
     edit.add_argument("--due")
     edit.add_argument("--text")
     edit.add_argument("--kind", choices=sorted(data.KINDS))
-    edit.add_argument("--snooze", help="snooze until a local date: YYYY-MM-DD, 3d, 2w, fri, dec 15, 12/15 (US), or 15")
+    edit.add_argument("--snooze", help="snooze until a local date and clear done_at: YYYY-MM-DD, 3d, 2w, fri, dec 15, 12/15 (US), or 15")
     edit.add_argument("--unsnooze", action="store_true", help="remove this item's snoozed_until decision")
     edit.add_argument("--undone", action="store_true", help="remove this item's done_at decision")
     for action in ("done", "remove"):
@@ -385,6 +385,7 @@ def _edit_todo(entries, args, now=None):
     if args.unsnooze:
         candidate.pop("snoozed_until", None)
     if args.snooze is not None:
+        candidate.pop("done_at", None)
         try:
             candidate["snoozed_until"] = holds.parse_date(
                 args.snooze, now.timestamp() if now is not None else time.time()).isoformat()
@@ -406,7 +407,7 @@ def _edit_todo(entries, args, now=None):
         changes.append("unsnoozed")
     if new.get("snoozed_until") != old.get("snoozed_until") and args.snooze is not None:
         changes.append("snoozed until %s" % new["snoozed_until"])
-    if args.undone and "done_at" in old:
+    if (args.undone or args.snooze is not None) and "done_at" in old:
         changes.append("undone")
     if not changes:
         return _NOTHING
