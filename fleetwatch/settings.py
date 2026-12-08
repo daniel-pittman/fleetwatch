@@ -358,7 +358,13 @@ def waiting_phrases(raw=None):
 def untracked_wait(doc, raw=None):
     """True when working_on asks the person to act without an upcoming item or question."""
     working = doc.get("working_on")
-    return (isinstance(working, str) and not doc.get("upcoming") and not doc.get("questions")
+    open_items = any(isinstance(item, dict) and not item.get("done") and not item.get("done_at")
+                     for item in doc.get("upcoming", ()))
+    questions = any((question.strip() if isinstance(question, str) else
+                     question.get("q", "").strip() if isinstance(question, dict)
+                     and isinstance(question.get("q"), str) else "")
+                    for question in doc.get("questions", ()))
+    return (isinstance(working, str) and not open_items and not questions
             and any(phrase.casefold() in working.casefold() for phrase in waiting_phrases(raw)))
 
 

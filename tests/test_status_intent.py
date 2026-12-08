@@ -75,6 +75,20 @@ class StatusIntent(Tree):
             (config / "settings.toml").write_text("[status]\nwaiting_phrases = []\n")
             self.assertNotIn("warning:", self.write_status({"working_on": "waiting on you"})[2])
 
+    def test_done_items_do_not_suppress_untracked_wait_warning(self):
+        done = {"id": "aaaa1111", "what": "Review draft", "due": "2026-12-10", "kind": "todo",
+                "done_at": "2026-12-07T12:00:00-07:00"}
+        for field in ("done_at", "done"):
+            with self.subTest(field=field):
+                item = dict(done) if field == "done_at" else {k: v for k, v in done.items() if k != "done_at"}
+                if field == "done":
+                    item["done"] = True
+                self.status("my-session.json", session="My Session", sessionId="sid-9",
+                            working_on="Reviewing draft", upcoming=[item])
+                self.assertIn("warning:", self.command("working-on", "waiting on you")[2])
+                self.assertIn("warning:", self.write_status({"working_on": "waiting on you",
+                                                              "upcoming": [item]})[2])
+
     def test_scope_commands_round_trip(self):
         self.command("working-on", "Keep this")
         self.assertEqual(self.command("scope"), (0, "Scope: all areas on\n", ""))
