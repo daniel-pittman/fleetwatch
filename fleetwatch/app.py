@@ -2001,8 +2001,9 @@ class FleetwatchApp(ReviewGate, App):
             text = footer_text(width, show_move, hints, drop)
             if held:
                 # The count may displace secondary hints, but keep the action keys and `u` that fit without it.
+                # `v` (convert) is secondary: it gives way to the full count and stays listed in `?` help.
                 visible = {hint.split()[0] for hint in text.plain.split("  ")}
-                protected = visible & {"S", "x", "v", "u", "⌃T", "⌃K", "t"}
+                protected = visible & {"S", "x", "u", "⌃T", "⌃K", "t"}
                 limit = next((i for i, key in enumerate(drop) if key in protected), len(drop))
                 for candidate in (held, self.held_note(short=True)):
                     room = width - cell_len(candidate)
