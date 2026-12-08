@@ -37,7 +37,7 @@ from pathlib import Path
 
 import yaml
 
-from . import data, indexes, presence, prune
+from . import data, indexes, policy, presence, prune
 from .indexes import IndexesError, tilde
 
 USAGE = __doc__
@@ -356,6 +356,9 @@ def cmd_add(reg, args):
           % tilde(cfg))
     _print_docs_report(docs)
     print("next: fleetwatch index refresh %s" % name)
+    if policy.unpinned_group_index(name, a.group):
+        print("fleetwatch index: warning: " + policy.unpinned_group_warning(name, a.group),
+              file=sys.stderr)
     return 0
 
 

@@ -79,6 +79,22 @@ class PolicyTests(unittest.TestCase):
         self.assertTrue(policy.is_enforced("private", "renamed"))
         self.assertFalse(policy.is_enforced("other", "renamed"))
 
+    def test_doctor_warns_when_registry_group_moves_into_enforced_group(self):
+        from fleetwatch import indexes
+        self.write('enforced = ["sealed"]\n[enforced_indexes]\nsealed = ["first"]\n')
+        registry = {"indexes": {"first": {"group": "sealed"}, "second": {"group": "open"}}}
+        with mock.patch.object(policy, "_owned_by_root", return_value=True), \
+                mock.patch.object(policy, "_parent_problems", return_value=[]), \
+                mock.patch.object(indexes, "load_registry", return_value=registry):
+            self.assertFalse(any(r.check == "unpinned index" for r in install_cli.policy_checks()))
+            registry["indexes"]["second"]["group"] = "sealed"
+            rows = install_cli.policy_checks()
+        warning = [r for r in rows if r.check == "unpinned index"]
+        self.assertEqual(len(warning), 1)
+        self.assertEqual(warning[0].status, dependencies.WARN)
+        self.assertIn("index second is not yet protected", warning[0].detail)
+        self.assertIn("fleetwatch presence enforce sealed", warning[0].detail)
+
     def test_enforce_pins_and_release_unpins(self):
         from fleetwatch import indexes
         registry = {"indexes": {"private": {"group": "sealed"}, "other": {"group": "open"}}}
@@ -86,11 +102,14 @@ class PolicyTests(unittest.TestCase):
         def install(content, destination, mode):
             destination.write_bytes(content)
 
+        output = io.StringIO()
         with mock.patch.object(indexes, "load_registry", return_value=registry), \
                 mock.patch.object(policy.os, "geteuid", return_value=501), \
                 mock.patch.object(policy, "_owned_by_root", return_value=True), \
                 mock.patch.object(policy, "_parent_problems", return_value=[]):
-            self.assertEqual(policy.main(["enforce", "sealed"], io.StringIO(), io.StringIO(), install), 0)
+            self.assertEqual(policy.main(["enforce", "sealed"], output, io.StringIO(), install), 0)
+            self.assertIn("Indexes added to this group later need fleetwatch presence enforce sealed again.",
+                          output.getvalue())
             self.assertEqual(policy.load().enforced_indexes["sealed"], ["private"])
             self.assertEqual(policy.main(["release", "sealed"], io.StringIO(), io.StringIO(), install), 0)
             self.assertNotIn("sealed", policy.load().enforced_indexes)
