@@ -4,7 +4,6 @@ import io
 import os
 from pathlib import Path
 import shutil
-import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -12,34 +11,7 @@ from types import SimpleNamespace
 
 from fleetwatch import policy, presence
 from tests.test_p256 import PUBLIC
-
-
-STANDIN = '''#!{python}
-import hashlib
-import os
-import sys
-sys.path.insert(0, {repo!r})
-from fleetwatch import p256
-if sys.argv[1] == "can-evaluate":
-    sys.exit(int(os.environ.get("FW_FAKE_EXIT", "0")))
-code = int(os.environ.get("FW_FAKE_EXIT", "0"))
-if code:
-    sys.exit(code)
-message = bytes.fromhex(sys.argv[sys.argv.index("--challenge") + 1])
-assert len(bytes.fromhex(__import__("json").loads(message)[1])) == 32
-k = int.from_bytes(hashlib.sha256(b"test nonce" + message).digest(), "big") % p256.N or 1
-r = p256._mul(k, p256.G)[0] % p256.N
-z = int.from_bytes(hashlib.sha256(message).digest(), "big")
-s = (pow(k, -1, p256.N) * (z + r * 7)) % p256.N
-def integer(n):
-    raw = n.to_bytes((n.bit_length() + 7) // 8 or 1, "big")
-    if raw[0] & 128:
-        raw = b"\\0" + raw
-    return b"\\x02" + bytes([len(raw)]) + raw
-body = integer(r) + integer(s)
-signature = b"\\x30" + bytes([len(body)]) + body
-print((b"bad" if os.environ.get("FW_FAKE_BAD") else signature).hex())
-'''
+from tests.fake_presence_runner import run as fake_presence_run
 
 
 class PresenceTests(unittest.TestCase):
@@ -48,9 +20,8 @@ class PresenceTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.enterContext(mock.patch.dict(os.environ, {"HOME": folder.name}, clear=True))
         self.helper = Path(folder.name) / "fleetwatch-presence"
-        self.helper.write_text(STANDIN.format(python=sys.executable,
-                                            repo=str(Path(__file__).resolve().parents[1])))
-        self.helper.chmod(0o755)
+        self.helper.write_text("software signer source fixture")
+        self.enterContext(mock.patch.object(presence.runner, "run", side_effect=fake_presence_run))
         self.blob = Path(folder.name) / "presence.key"
         self.blob.write_bytes(b"test-only")
         self.config = policy.Policy(True, public_key=PUBLIC, helper=str(self.helper),
@@ -100,7 +71,7 @@ class PresenceTests(unittest.TestCase):
                 presence.require("open", "private index", self.caller)
 
     def test_timeout(self):
-        with mock.patch.object(presence.subprocess, "run",
+        with mock.patch.object(presence.runner, "run",
                                side_effect=presence.subprocess.TimeoutExpired("fake", 60)):
             with self.assertRaisesRegex(presence.PresenceRefused, "timed out"):
                 presence.require("open", "private index", self.caller)
@@ -139,13 +110,13 @@ class PresenceTests(unittest.TestCase):
     def test_terminal_owner_uses_own_process_and_terminal_identity(self):
         from fleetwatch import indexes
         calls = []
-        original = presence.subprocess.run
+        original = fake_presence_run
 
         def capture(argv, **kwargs):
             calls.append(argv)
             return original(argv, **kwargs)
 
-        with mock.patch.object(presence.subprocess, "run", side_effect=capture), \
+        with mock.patch.object(presence.runner, "run", side_effect=capture), \
                 mock.patch.object(presence.os, "ttyname", return_value="/dev/ttys007"):
             self.assertIsNone(presence.require("read", "private", indexes.Caller("owner")))
         sign = calls[0]
@@ -173,7 +144,7 @@ class PresenceTests(unittest.TestCase):
                 mock.patch.object(policy, "_presence_dir", return_value=Path(os.environ["HOME"]) / "installed"), \
                 mock.patch.object(policy, "install_bytes") as installer, \
                 mock.patch.object(presence.os, "geteuid", return_value=501), \
-                mock.patch.object(presence.subprocess, "run", side_effect=run), \
+                mock.patch.object(presence.runner, "run", side_effect=run), \
                 mock.patch("sys.stdout", new_callable=io.StringIO) as output:
             def tamper_after_first_install(content, destination, mode):
                 if mode == "0755":
@@ -203,7 +174,6 @@ class PresenceTests(unittest.TestCase):
             if argv[0] == "swiftc":
                 target = Path(argv[-1])
                 shutil.copyfile(self.helper, target)
-                target.chmod(0o755)
                 return SimpleNamespace()
             if argv[1] == "keygen":
                 Path(argv[-1]).write_bytes(b"test-only")
@@ -213,7 +183,8 @@ class PresenceTests(unittest.TestCase):
         def install_policy(content, target, mode):
             target.parent.mkdir(exist_ok=True)
             target.write_bytes(content)
-            target.chmod(int(mode, 8))
+            if mode != "0755":
+                target.chmod(int(mode, 8))
 
         with mock.patch.dict(os.environ, {"FLEETWATCH_POLICY_FILE": str(destination)}), \
                 mock.patch.object(policy, "_system_path", return_value=destination), \
@@ -222,7 +193,7 @@ class PresenceTests(unittest.TestCase):
                 mock.patch.object(policy, "_sudo_install", side_effect=install_policy), \
                 mock.patch.object(policy, "_owned_by_root", return_value=True), \
                 mock.patch.object(policy, "_parent_problems", return_value=[]):
-            with mock.patch.object(presence.subprocess, "run", side_effect=run), \
+            with mock.patch.object(presence.runner, "run", side_effect=run), \
                     mock.patch("sys.stdout", new_callable=io.StringIO):
                 presence.setup(installed)
             loaded = policy.load()
