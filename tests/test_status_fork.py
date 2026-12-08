@@ -131,6 +131,15 @@ class StatusFork(Tree):
         self.assertEqual([u["id"] for u in doc["upcoming"]], ["bbbb2222"])
         self.assertEqual([q["id"] for q in doc["questions"]], ["aaaa1111"])
 
+    def test_fork_takeover_keeps_board_hold_fields(self):
+        doc = self.doc()
+        doc["upcoming"][0]["snoozed_until"] = "2099-01-01"
+        with open(self.target, "w") as fh:
+            json.dump(doc, fh)
+        code, _, err = self.write_cmd(self.table(), {"working_on": "next"})
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.doc()["upcoming"][0]["snoozed_until"], "2099-01-01")
+
     def test_write_status_refuses_a_non_fork(self):
         args = {**self.args, FORK_PID: "agent --resume sid-new"}
         code, _, err = self.write_cmd(self.table(args=args), {"working_on": "x"})
@@ -281,6 +290,16 @@ class StatusFork(Tree):
         self.assertEqual(code, 0, err)
         self.assertIn("(this session is its fork)", out)
         self.assertNotIn("stopped", out)
+
+    def test_moved_aside_file_carries_board_hold_fields(self):
+        doc = self.doc()
+        doc["upcoming"][0]["done_at"] = "2026-12-07T10:00:00-07:00"
+        with open(self.target, "w") as fh:
+            json.dump(doc, fh)
+        self.own_file()
+        code, _, err = self.write_cmd(self.table(), {"working_on": "next"})
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.doc()["upcoming"][0]["done_at"], "2026-12-07T10:00:00-07:00")
 
     def test_a_stopped_owner_is_still_called_stopped_on_the_aside_path(self):
         self.own_file()

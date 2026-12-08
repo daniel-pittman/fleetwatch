@@ -17,8 +17,8 @@ fleetwatch has three layers. Each one reads less than the one above it needs to 
    alive, which are stuck on a prompt, and what each one needs from you. A live background job
    linked to an interactive session appears as one row: the job supplies its activity and status,
    while the interactive process supplies the jump terminal. The board never changes Claude Code's
-   records. What it writes is the status folder (through `write-status` and `prune`) and
-   its own two files in the config folder: `state.json`, where it remembers folds, sorts and holds,
+   records. What it writes is the status folder (through `write-status`, `status`, board holds and `prune`) and
+   its own two files in the config folder: `state.json`, where it remembers folds, sorts and local fallback holds,
    and `groups.toml`, when you move a session to another group.
 2. **Session memory** reads transcripts and reference folders, scrubs them, and writes a corpus
    of Markdown files for the engine. It owns the index registry and the trust groups.
@@ -35,12 +35,13 @@ fleetwatch has three layers. Each one reads less than the one above it needs to 
   its file. Only named, interactive sessions report: the command refuses (exit 3) when the caller
   looks like a helper (a worktree or run id, a headless `-p` or SDK run, or a name Claude Code
   derived itself), so helpers do not leave status files or orphan questions. `--force` overrides it.
-- **Snooze and done** (`S` and `x` on a to-do) are the board's own memory, kept in `state.json`
-  under `holds` and keyed by the session ID plus a hash of the item's text, date and kind. The
-  board never edits a status file. The view is built with the held items removed, so every row and
-  count (the tabs, the header, Needs you) follows what is visible, and the held rows are kept
-  aside for the `u` view. A snooze ends on its date; a done hold ends when the session reports the
-  item changed or gone.
+- **Snooze and done** (`S` and `x` on a to-do) write `snoozed_until` or `done_at` on the item
+  in its owning session's status file, guarded by that file's session ID. The board never writes
+  a file it cannot attribute. A refused write keeps a local hold in `state.json` and reports
+  `local only`. Local keys use the session name and item ID, with the older session ID and content
+  hash key for items without an ID. Existing older keys still match. The status file takes priority.
+  The view removes held items from every row and count and keeps them for the `u` view. A snooze
+  ends on its date; a done hold ends when the item is removed or explicitly undone.
 - **Needs you filter** (`f`) keeps its choice in board memory for this run. It selects matching
   session rows and their matching tasks, questions or prompts before building project groups,
   so group counts and the tab count follow the visible rows. Urgent includes overdue to-dos,

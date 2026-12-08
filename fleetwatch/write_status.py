@@ -12,7 +12,7 @@ import sys
 import time
 import unicodedata
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import uuid
 
 from . import data, prune, watches
@@ -120,7 +120,7 @@ def validate_scope(value):
     return scope
 
 
-UPCOMING_KEYS = ("what", "due", "kind", "id", "done", "moved_from")
+UPCOMING_KEYS = ("what", "due", "kind", "id", "done", "moved_from", "snoozed_until", "done_at")
 DUE_REQUIRED = "every to-do needs a due date (YYYY-MM-DD or an ISO date-time with an offset)"
 # Keys sessions reach for when they mean `due`; naming the fix teaches the session at once
 DUE_SYNONYMS = ("when", "date", "by", "deadline", "due_date", "on")
@@ -150,6 +150,18 @@ def _check_upcoming_shape(x):
                           % shown(x.get("what", "?"), None))
     if x.get("done") is not None and not isinstance(x["done"], bool):
         raise StatusError("bad upcoming item: done must be a boolean")
+    if "snoozed_until" in x:
+        try:
+            if not isinstance(x["snoozed_until"], str) or date.fromisoformat(x["snoozed_until"]).isoformat() != x["snoozed_until"]:
+                raise ValueError
+        except ValueError:
+            raise StatusError("bad upcoming item: snoozed_until must be YYYY-MM-DD") from None
+    if "done_at" in x:
+        try:
+            if not isinstance(x["done_at"], str) or datetime.fromisoformat(x["done_at"]).tzinfo is None:
+                raise ValueError
+        except ValueError:
+            raise StatusError("bad upcoming item: done_at must be an ISO time with an offset") from None
     if "id" in x:
         _check_id(x["id"])
     if "moved_from" in x:
@@ -224,6 +236,9 @@ def validate(payload):
                     clean_item["done"] = True
                 if "moved_from" in x:
                     clean_item["moved_from"] = _check_moved_from(x["moved_from"])
+                for hold_field in ("snoozed_until", "done_at"):
+                    if hold_field in x:
+                        clean_item[hold_field] = x[hold_field]
                 items.append(clean_item)
             out[key] = items
         elif key == "watches":
@@ -466,6 +481,12 @@ def carry(stopped, doc):
         for entry in theirs:
             if field == "upcoming" and (not isinstance(entry, dict) or entry.get("done")):
                 continue
+            if field == "upcoming" and isinstance(entry, dict) and entry.get("id"):
+                same = [x for x in mine if isinstance(x, dict) and x.get("id") == entry["id"]]
+                if len(same) == 1:
+                    for hold_field in ("snoozed_until", "done_at"):
+                        if hold_field in entry and hold_field not in same[0]:
+                            same[0][hold_field] = entry[hold_field]
             if not isinstance(entry, (dict, str)) or present(mine, entry, text_key):
                 continue
             mine.append(entry)
@@ -831,6 +852,12 @@ def carry_ids(old, doc):
     for entry in upcoming:
         if isinstance(entry, dict) and entry.get("id") in stamps_up and "moved_from" not in entry:
             entry["moved_from"] = stamps_up[entry["id"]]
+    held_up = {x["id"]: x for x in prior_up if isinstance(x, dict) and x.get("id")} if isinstance(prior_up, list) else {}
+    for entry in upcoming:
+        if isinstance(entry, dict) and entry.get("id") in held_up:
+            for hold_field in ("snoozed_until", "done_at"):
+                if hold_field in held_up[entry["id"]]:
+                    entry[hold_field] = held_up[entry["id"]][hold_field]
     # A moved question keeps its stamp when resent without it, so it stays protected (guard_changes).
     stamps = {x["id"]: x["moved_from"] for x in prior if isinstance(x, dict) and x.get("id") and x.get("moved_from")}
     for entry in questions:

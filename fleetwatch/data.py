@@ -704,6 +704,12 @@ def build_view(sections, now, horizon_days=DEFAULT_HORIZON_DAYS, stale=(), holds
     the tasks and every count; view["held"] lists their rows, and view["item_keys"] every key reported.
     `look_ahead` (days, None for no limit) hides dated items due further out the same way, and
     view["look_ahead_hidden"] counts what it hid. `horizon_days` only places items in the text snapshot."""
+    if holds is None:
+        from .holds import Holds
+        holds = Holds()
+    holds.reported = {}
+    holds.aliases = {}
+    holds.owners = {}
     seen = {}
     for k in ("needs", "questions", "quiet", "working", "idle"):
         for r in sections[k]:
@@ -721,7 +727,16 @@ def build_view(sections, now, horizon_days=DEFAULT_HORIZON_DAYS, stale=(), holds
         for src in [r] + ([terminal_record] if terminal_record else []) + r["children"]:
             for i in session_upcoming(src["status"] or {}, label, up_warnings):
                 sid = src.get("sessionId") if src is terminal_record else r.get("sessionId")
-                i["key"] = item_key(sid or "name-" + label, i)
+                i["legacy_key"] = item_key(sid or "name-" + label, i)
+                owner_name = (src.get("status") or {}).get("session") or src.get("name") or label
+                i["key"] = hold_key(owner_name, i) if i.get("id") else i["legacy_key"]
+                holds.aliases[i["key"]] = i["legacy_key"]
+                owner_sid = reporter(src)[0]
+                if i.get("id") and owner_sid:
+                    holds.owners[i["key"]] = (owner_sid, owner_name, i["id"])
+                status_hold = status_item_hold(i, now)
+                if status_hold or i.get("snoozed_until") or i.get("done_at"):
+                    holds.reported[i["key"]] = status_hold
                 # Which row the item is shown under (the top-level session's) and who reported it
                 # (that session or one of its helpers) are two facts, kept apart.
                 i["home"], i["owner"] = ident(r), reporter(src)
@@ -730,11 +745,11 @@ def build_view(sections, now, horizon_days=DEFAULT_HORIZON_DAYS, stale=(), holds
     gone = [r for r in stale if r.get("parent") is None and not looks_generated(r)]
     for r in rows + gone:
         up_items += reported(r, clean(r["name"]))
-    item_keys = {i["key"] for i in up_items}
+    item_keys = {key for i in up_items for key in (i["key"], i["legacy_key"])}
     far = [i for i in up_items if beyond_look_ahead(i, now, look_ahead)]
     far_ids = {id(i) for i in far}
     up_items = [i for i in up_items if id(i) not in far_ids]
-    held_items = [i for i in up_items if holds and holds.status(i["key"], now)] if holds else []
+    held_items = [i for i in up_items if holds.status(i["key"], now)]
     held_ids = {id(i) for i in held_items}
     up_items = [i for i in up_items if id(i) not in held_ids]
     rows = [make_row(r, now) for r in rows]
@@ -930,7 +945,8 @@ def parse_upcoming_item(raw):
     if raw.get("due") is not None:
         due, has_time = parse_due(raw["due"])
     # Old status files can contain `yours` with any value. It has no effect on reading.
-    return {"what": what, "due": due, "has_time": has_time, "kind": upcoming_kind(raw)}
+    return {"what": what, "due": due, "has_time": has_time, "kind": upcoming_kind(raw),
+            "id": raw.get("id"), "snoozed_until": raw.get("snoozed_until"), "done_at": raw.get("done_at")}
 
 
 def session_upcoming(sf, label, warnings):
@@ -965,6 +981,28 @@ def item_key(session_id, it):
     due = it["due"].isoformat() if it["due"] else ""
     raw = "\x1f".join((" ".join(it["what"].lower().split()), due, it["kind"]))
     return "%s:%s" % (session_id, hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12])
+
+
+def hold_key(session_name, it):
+    """A local hold follows a named item's ID across content and session ID changes."""
+    return "name:%s:%s" % (session_name, it["id"])
+
+
+def status_item_hold(it, now):
+    """A status-file hold is effective until its local expiration date."""
+    if isinstance(it.get("done_at"), str) and it["done_at"]:
+        return "done", None
+    until = it.get("snoozed_until")
+    if isinstance(until, str):
+        try:
+            day = date_cls.fromisoformat(until)
+            if day.isoformat() == until:
+                epoch = datetime.combine(day, time_cls.min, tzinfo=LOCAL_TZ).timestamp()
+                if epoch > now:
+                    return "snoozed", epoch
+        except ValueError:
+            pass
+    return None
 
 
 def build_timeline(items, now, horizon_days=DEFAULT_HORIZON_DAYS):
