@@ -58,9 +58,11 @@ class ProcbindTests(unittest.TestCase):
         with mock.patch.object(procbind.sys, "platform", "darwin"), \
                 mock.patch.object(procbind, "start_time", return_value=1_700_000_100):
             self.assertFalse(procbind.bound(self.record, 600, ancestry=self.tree, environ={})[0])
-        with mock.patch.object(procbind, "start_time", return_value=None):
+        with mock.patch.object(procbind.sys, "platform", "darwin"), \
+                mock.patch.object(procbind, "start_time", return_value=None):
             self.assertIn("not live", procbind.bound(self.record, 600, ancestry=self.tree, environ={})[1])
-        with mock.patch.object(procbind, "start_time", return_value=1_700_000_000):
+        with mock.patch.object(procbind.sys, "platform", "darwin"), \
+                mock.patch.object(procbind, "start_time", return_value=1_700_000_000):
             self.assertFalse(procbind.bound(self.record, 700, ancestry=Tree({700: 1}), environ={})[0])
             self.assertFalse(procbind.bound(self.record, 600, ancestry=self.tree,
                                            environ={"CLAUDE_PID": "501"})[0])
