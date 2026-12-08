@@ -399,7 +399,7 @@ class LeakJobTests(unittest.TestCase):
         repo = Path(tmp.name) / "repo"
         (repo / "scripts").mkdir(parents=True)
         for name in ("leak_check.py", "pre-push"):
-            shutil.copy(LEAK_SCRIPT.parent / name, repo / "scripts" / name)
+            shutil.copyfile(LEAK_SCRIPT.parent / name, repo / "scripts" / name)
         env = dict(os.environ, HOME=tmp.name, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
                    GIT_AUTHOR_NAME="Dev", GIT_COMMITTER_NAME="Dev",
                    GIT_AUTHOR_EMAIL="dev" + "@" + "example.com", GIT_COMMITTER_EMAIL="dev" + "@" + "example.com")

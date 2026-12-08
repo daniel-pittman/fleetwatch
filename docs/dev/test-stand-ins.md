@@ -66,3 +66,10 @@ that the path belongs to the fixture. They restore its owner-executable mode
 when a test ends. No test rewrites or removes that module while a child runs.
 The board tests only inspect module configuration and use an in-process path
 trust response; archive, routing, and presence logic tests use runner fakes.
+
+`test_stand_in_guard.py` parses every Python test source with `ast`. It rejects
+new executable `chmod` and `os.open` creation modes, variable mode calls, and
+mode-preserving copies outside the shared fixture. Existing directory permission
+tests and variable modes known to keep regular files non-executable are pinned
+by their exact call expressions. This fails closed for new executable creation
+sites while preserving tests of directory trust and regular-file permissions.
