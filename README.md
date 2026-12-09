@@ -746,6 +746,8 @@ echo '{"working_on": "answering questions about the bylaws",
 
 `label` is unique per session and is the only text the board shows. `every` runs from `15m` to `30d` (default `1d`). `dest` and optional `text` must be absolute paths inside a docs root of an index this session owns. Fleetwatch resolves symlinks before checking them and refuses dot paths and its own config, state and data folders. For `index: false` and sensitive sources, no index may select either output. `from` and `until` set an active window, and `hours` and `days` limit when a source comes due.
 
+Source execution currently needs the `memory` extra to read the index registry. On a base install without PyYAML, the source is flagged `invalid` while the session's GitHub watches continue.
+
 **Methods.**
 
 - `curl` (the default) fetches with a User-Agent that names fleetwatch and its version, a 90-second timeout, and no tricks around a block.
