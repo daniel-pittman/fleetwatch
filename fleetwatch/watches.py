@@ -897,7 +897,8 @@ def board_rows(now=None):
                 if err:
                     rows.append(BoardRow("watch-err:%s:%s:%s" % (sid, repo, ws["kind"]), sid, owner, who, repo,
                                          error=err, kind=ws["kind"], checked=checked))
-    return rows
+    from . import source_flags
+    return rows + source_flags.board_rows(now)
 
 
 def flags(paths=None, now=None):

@@ -731,6 +731,37 @@ A lookup GitHub refused is its own row (`watch error: lookup failed (HTTP 403)`)
 
 **The safety rule.** Watch state, the report and the board hold item numbers, advisory ids, states, counts and times only. Titles, bodies, branch names, check names, logins and gh's error text are written by people outside the team, so they are never stored and never reach the board, a prompt or a session. fleetwatch never checks out or runs anything from a pull request. State lives in one file per owner session, `$XDG_STATE_HOME/fleetwatch/watches/<sessionId>.json` (default `~/.local/state/fleetwatch/watches/`). `fleetwatch prune` leaves the status file of a session that declares watches in place, since the run reads its watches from there.
 
+### Source watches
+
+A session's reference folder often holds copies of web pages and documents (bylaws, a policy PDF, a feedback sheet) that nothing refreshes, so an index answers from a stale copy. A `source` watch keeps one copy current: `fleetwatch watch run` fetches it when it is due, tests whether the readable text really changed, saves the new copy, and re-indexes that one file. It uses the same declaration, schedule, `report` and `ack` as the GitHub watches above.
+
+```
+echo '{"working_on": "answering questions about the bylaws",
+       "watches": [{"kind": "source", "label": "bylaws", "url": "https://example.edu/senate/bylaws/",
+                    "every": "1d", "method": "curl", "dest": "/Users/alex/notes/senate/bylaws.html",
+                    "text": "/Users/alex/notes/senate/text/bylaws.md", "expect": "html", "extract": "main",
+                    "ignore": ["Last updated [A-Za-z]+ \\d+, \\d{4}"], "index": true}]}' \
+  | fleetwatch write-status
+```
+
+`label` is unique per session and is the only text the board shows. `every` runs from `15m` to `30d` (default `1d`). `dest` is an absolute path inside the session's own folders; `text` is the optional second path for the extracted text, the file an index actually includes. `from` and `until` set an active window, and `hours` and `days` limit when a source comes due.
+
+**Methods.**
+
+- `curl` (the default) fetches with a User-Agent that names fleetwatch and its version, a 90-second timeout, and no tricks around a block.
+- `browser` is for a page that needs a signed-in browser. The run only records the source as due; the session fetches it in its own browser and hands the file over with `fleetwatch watch store LABEL FILE`, which runs the same checks, history and re-index as an automatic fetch. If the page asks for a sign-in, record that with `fleetwatch watch store LABEL --needs-signin`; nothing is retried until you sign in and run `fleetwatch watch store LABEL --resume`.
+- `script:NAME` runs a fetch script you registered under `[watch.fetchers]` in `settings.toml`. A session can name a registered script but never supply a path, so an unattended run starts only what you approved.
+
+**States.** A fetch ends as `unchanged`, `changed`, `new`, `gone` (404 or 410), `blocked` (403, 429 or a challenge page), `invalid` (the expected file type is missing) or `failed` (network). Only `new` and `changed` write anything; any other outcome keeps the last good copy. A browser source that nobody stored after two intervals is overdue, and after four it is stale.
+
+**History.** Each change keeps the old version in fleetwatch's state folder, outside every index. `fleetwatch watch history LABEL` lists the versions, `--show VERSION` prints one version's text, and `--diff [A] [B]` prints a diff (the last change by default).
+
+**Fetch now.** `fleetwatch watch run --now [LABEL...]` fetches this session's sources, or the ones named, at once and ignores `every`.
+
+**Sensitive and tabular sources.** `"sensitive": true` keeps a source out of every index and keeps no history copies or diffs; only hashes, counts and keys are recorded. For `csv` and `xlsx` sources, `rows_key` names the key column and `sheet` the tab, and a change is reported as a count of new rows past the last key, never as row content.
+
+**What the board shows.** The Watches section of Needs you adds the session's flagged sources by label and flag word only, for example `Senate Helper (stopped) · bylaws changed · beta sheet due · sharepoint needs sign-in`. The flag words are new, changed, gone, blocked, needs sign-in, stale and due, and they count in the watch badge. The board never shows a URL, a page title or any fetched text. Fetched content is written by people outside the team: it stays in the stored copy, which a session reads as data. A change is never a to-do; the flag stays until the owning session runs `fleetwatch watch ack`, and `fleetwatch watch report` lists each unacknowledged change with the command that reads it.
+
 ## The lessons bulletin
 
 Sessions that learn something the whole fleet should know write it to one shared Markdown file, the bulletin, and each session can read what it has not seen yet or one session can send a single pointer per batch.
