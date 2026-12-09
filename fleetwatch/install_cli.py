@@ -74,7 +74,7 @@ def uninstall(ctx):
 
 def checks(ctx):
     rows = []
-    for entry in deps.INVENTORY:
+    for entry in deps.inventory():
         rows += entry.check(ctx)
     rows += deps.duplicate_checks(ctx)
     rows += deps.archive_checks(ctx)
