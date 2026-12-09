@@ -117,7 +117,7 @@ def validate(w, sid=None):
             if not isinstance(method, str) or not re.fullmatch(r"script:[A-Za-z0-9_-]+", method):
                 raise ValueError("method must be curl, browser, or script:NAME from settings.toml [watch.fetchers]")
             fetchers = (settings.load().get("watch") or {}).get("fetchers") or {}
-            path = fetchers.get(method[7:])
+            path = fetchers.get(method[7:]) if isinstance(fetchers, dict) else None
             if not isinstance(path, str) or not os.path.isabs(path):
                 raise ValueError("script:NAME must resolve to an absolute path in settings.toml [watch.fetchers]")
         for key in ("dest", "text"):
@@ -327,6 +327,10 @@ def _atomic_bytes(path, content):
 
 
 def _history_dir(sid, label):
+    from . import watches
+    if not isinstance(sid, str) or not watches.SID.fullmatch(sid) or \
+            not isinstance(label, str) or not LABEL.fullmatch(label):
+        raise ValueError("history needs a session id and source label")
     return Path(settings.state_dir()) / "sources" / sid / label
 
 

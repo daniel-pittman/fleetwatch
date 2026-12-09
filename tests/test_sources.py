@@ -116,6 +116,8 @@ class SourceTests(unittest.TestCase):
         out = io.StringIO()
         sources.history(SID, "rules", diff=listed, out=out)
         self.assertIn("Policy B", out.getvalue())
+        with self.assertRaisesRegex(ValueError, "source label"):
+            sources.history(SID, "../outside", out=io.StringIO())
 
     def test_errors_keep_good_copy(self):
         self.routes["/rules"] = (200, b"<body>Good</body>")
