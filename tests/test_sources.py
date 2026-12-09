@@ -136,6 +136,10 @@ class SourceTests(unittest.TestCase):
     def test_html_implied_end_tags_and_inline_text(self):
         page = b"<main><p>co<strong>oper</strong>ate<p>Next<li>One<li>Two</main>Outside<noscript>Hidden</noscript>"
         self.assertEqual(sources.extract(page, self.w), "cooperate\nNext\nOne\nTwo")
+        stray = b"<main><div><p>Intro</p></div></span><p>Fee is 50 dollars</p></main>Outside"
+        self.assertEqual(sources.extract(stray, self.w), "Intro\nFee is 50 dollars")
+        hidden = b"<main><noscript><p>Enable JavaScript</noscript><p>Visible</p></main>"
+        self.assertEqual(sources.extract(hidden, self.w), "Visible")
 
     def test_failed_browser_keeps_due_and_reports_reason(self):
         w = dict(self.w, method="browser")
@@ -144,6 +148,16 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(sources.process(w, ws, SID, 2000, status=200, raw=b"bad"), "invalid")
         self.assertTrue(ws["due"])
         self.assertEqual(ws["flag"], "invalid")
+
+    def test_unchanged_store_clears_standing_flags(self):
+        for flag in ("due", "stale", "gone", "blocked"):
+            ws = watches.new_watch_state(self.w)
+            sources.process(self.w, ws, SID, 1000, raw=b"<main>Same</main>")
+            ws.update(state=flag, flag=flag, due=True, due_since=watches.iso(1500))
+            self.assertEqual(sources.process(self.w, ws, SID, 2000, raw=b"<main>Same</main>"), "unchanged")
+            self.assertIsNone(ws["flag"])
+            self.assertFalse(ws["due"])
+            self.assertNotIn("due_since", ws)
 
     def test_ack_keeps_signin_and_can_target_child_events(self):
         ws = watches.new_watch_state(self.w)
@@ -175,6 +189,24 @@ class SourceTests(unittest.TestCase):
         watches.save_state(doc)
         self.assertNotIn("last_key", watches.load_state(SID)["watches"]["source:rules"])
         self.assertNotIn("private-row-key", Path(watches.state_path(SID)).read_text())
+
+    def test_sensitive_events_keep_their_own_counts(self):
+        w = dict(self.w, expect="csv", rows_key="id", sensitive=True)
+        sources.process(w, self.ws, SID, 1000, raw=b"id,value\nprivate-a,One\nprivate-b,Two\n")
+        sources.process(w, self.ws, SID, 2000, raw=b"id,value\nprivate-a,One\nprivate-b,Two\nprivate-c,Three\n")
+        self.assertEqual([event["rows_new"] for event in self.ws["events"]], [2, 1])
+        doc = watches.empty_state(SID)
+        doc["watches"]["source:rules"] = self.ws
+        watches.save_state(doc)
+        status = self.root / "status" / "example-session.json"
+        status.write_text(json.dumps({"session": "Example Session", "sessionId": SID,
+                                      "updated": "2026-12-01T00:00:00Z", "watches": [w]}))
+        report = io.StringIO()
+        watches.print_report(SID, report)
+        self.assertIn("2 new rows since the last fetch", report.getvalue())
+        self.assertIn("1 new rows since the last fetch", report.getvalue())
+        for private in ("private-a", "private-b", "private-c"):
+            self.assertNotIn(private, report.getvalue() + json.dumps(self.ws))
 
     def test_owned_by_registry_forms_and_history_overlap(self):
         base = {"group": "general", "docs": [{"path": str(self.root / "reference")}],
@@ -414,6 +446,16 @@ class SourceTests(unittest.TestCase):
         with mock.patch("fleetwatch.memory.doc_corpus.to_markdown", return_value="capped conversion"):
             self.assertEqual(sources.process(w, self.ws, SID, 1000, raw=out.getvalue()), "new")
         self.assertEqual(self.ws["rows_new"], 502)
+
+    def test_missing_openpyxl_marks_source_invalid(self):
+        w = dict(self.w, expect="xlsx", rows_key="id")
+        self.ws.update(due=True, flag="due")
+        raw = document_fixture("xlsx")
+        with mock.patch("fleetwatch.memory.doc_corpus.to_markdown", return_value="Table text"), \
+             mock.patch.dict(sys.modules, {"openpyxl": None}):
+            self.assertEqual(sources.process(w, self.ws, SID, 1000, raw=raw), "invalid")
+        self.assertIn("openpyxl", self.ws["reason"])
+        self.assertTrue(self.ws["due"])
 
     def test_html_noise_change_history_and_mtime(self):
         self.routes["/rules"] = (200, b'<html><main data-cfemail="123">Policy A</main></html>')
