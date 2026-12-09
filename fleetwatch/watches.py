@@ -1,14 +1,19 @@
-"""`fleetwatch watch`: standing GitHub checks a session declares in its status file, run while it is away.
+"""`fleetwatch watch`: GitHub checks and source copies declared in a session status file.
 
-A session lists watches in its status file (`fleetwatch write-status`, field `watches`), each one kind from a
-fixed menu on one repo. `fleetwatch watch run` evaluates the watches of every session that is not active,
-through read-only `gh api` calls, and keeps what it finds in one state file per session under fleetwatch's
-state folder. The board reads those files and never calls GitHub. `fleetwatch watch report` and `ack` are
-how the session picks the flags up when it is back.
+A session lists watches in its status file (`fleetwatch write-status`, field `watches`).
+GitHub kinds name one repo and use read-only `gh api` calls while the session is quiet;
+source kinds name a file copy and are checked when due for every session. Results live
+in one state file per session under fleetwatch's state folder. The board reads those
+files without fetching. `fleetwatch watch report` and `ack` expose and clear flags.
 
 Safety rule: the state holds item numbers, advisory ids, states, counts and times, never a title, body,
 branch name, check name, login or message. That text is written by people outside the team and must not
 reach the board, a prompt or a session.
+
+Source entries in the per-session ``watches`` state map have a stable board-facing shape:
+``label``, ``state``, ``changed_at``, ``fetched_at``, ``due`` (bool), and ``flag``
+(new, changed, gone, blocked, needs-signin, stale, due, or null). The state contains no
+fetched page content or titles. Other bookkeeping fields are private to the watch runner.
 """
 import argparse
 import contextlib
@@ -34,6 +39,9 @@ KINDS = {
     "pr_stale": ("days",),
     "security_advisory": (),
 }
+SOURCE_KEYS = ("label", "url", "every", "method", "dest", "text", "expect", "extract", "ignore",
+               "index", "follow", "from", "until", "hours", "days", "rows_key", "sheet",
+               "sensitive", "downloads_approved")
 FORMAT = '{"kind": K, "repo": "owner/name"}'
 EXAMPLE_REPO = "example-org/widget"
 DEFAULT_DAYS = 3
@@ -92,7 +100,7 @@ def validate(value):
         raise WatchError("watches must be a list of %s objects" % FORMAT)
     if len(value) > MAX_WATCHES:
         raise WatchError("at most %d watches per session" % MAX_WATCHES)
-    menu = ", ".join(KINDS)
+    menu = ", ".join((*KINDS, "source"))
     out, seen = [], set()
     for x in value:
         if not isinstance(x, dict):
@@ -100,12 +108,24 @@ def validate(value):
         if "kind" not in x:
             raise WatchError("bad watch: no kind; each entry is %s with kind one of %s" % (FORMAT, menu))
         kind = x["kind"]
-        if not isinstance(kind, str) or kind not in KINDS:
+        if not isinstance(kind, str) or kind not in (*KINDS, "source"):
             raise WatchError("bad watch: kind %r is not one of %s" % (data.clean(str(kind))[:40], menu))
-        allowed = ("kind", "repo") + KINDS[kind]
+        allowed = ("kind",) + SOURCE_KEYS if kind == "source" else ("kind", "repo") + KINDS[kind]
         for key in sorted(set(x) - set(allowed), key=str):
             raise WatchError("bad watch: unknown key %r for %s (allowed: %s)"
                              % (data.clean(str(key))[:40], kind, ", ".join(allowed)))
+        if kind == "source":
+            from . import sources
+            try:
+                sources.validate(x)
+            except ValueError as e:
+                raise WatchError(str(e)) from None
+            ident = (kind, x["label"].lower())
+            if ident in seen:
+                raise WatchError("bad watch: source label %r is listed twice" % x["label"])
+            seen.add(ident)
+            out.append(dict(x))
+            continue
         repo = x.get("repo")
         if not valid_repo(repo):
             raise WatchError("bad watch: repo %s must be owner/name, for example %s"
@@ -123,7 +143,7 @@ def validate(value):
 
 
 def watch_key(w):
-    return "%s:%s" % (w["kind"], w["repo"])
+    return "%s:%s" % (w["kind"], w["label"] if w["kind"] == "source" else w["repo"])
 
 
 # ---------------------------------------------------------------------------- state
@@ -211,6 +231,9 @@ def _declaring(paths):
 
 
 def new_watch_state(w):
+    if w["kind"] == "source":
+        return {"kind": "source", "label": w["label"], "state": None, "changed_at": None,
+                "fetched_at": None, "due": False, "flag": None, "flags": [], "hash": None}
     return {"kind": w["kind"], "repo": w["repo"], "last_checked": None, "error": None, "available": True,
             "seen": [], "flags": []}
 
@@ -631,11 +654,11 @@ def _local(ts):
     return datetime.fromtimestamp(ts).astimezone().strftime("%Y-%m-%d %H:%M:%S")
 
 
-def run(paths=None, now=None, out=None, parked_path=None, gh=None, clock=time.time):
-    """Evaluate the watches of every session that is not active, least recently checked first. Prints one
-    line per watch: counts only. Stops starting lookups after RUN_BUDGET_S, at once when gh cannot run, and
-    after UNREACHABLE_AFTER lookups in a row that got no answer; what it did not reach keeps its state and is
-    taken first next time. The outcome goes in run.json, which the board reads."""
+def run(paths=None, now=None, out=None, parked_path=None, gh=None, clock=time.time,
+        now_labels=None, caller_sid=None, fetcher=None, indexer=None):
+    """Evaluate GitHub checks for quiet sessions and due sources for every session.
+    A --now run selects the caller's sources. The shared run budget stops new lookups;
+    pending work keeps its state for the next run. run.json records the outcome."""
     paths = paths or data.default_paths()
     out = out or sys.stdout
     with locked("run", block=False) as got:
@@ -656,6 +679,13 @@ def run(paths=None, now=None, out=None, parked_path=None, gh=None, clock=time.ti
         for sf in _status_files(paths, out):
             try:
                 wl = validate(sf.get("watches") or [])
+                from . import sources
+                for w in wl:
+                    if w["kind"] == "source":
+                        try:
+                            sources.validate(w, sf["sessionId"])
+                        except ValueError as e:
+                            raise WatchError(str(e)) from None
             except WatchError as e:
                 _say(out, "%s: watches ignored, %s" % (data.clean(sf["session"]).strip(), e))
                 wl = []
@@ -667,17 +697,57 @@ def run(paths=None, now=None, out=None, parked_path=None, gh=None, clock=time.ti
         for sf, wl, before_doc in sessions:
             sid, name = sf["sessionId"], data.clean(sf["session"]).strip()
             who = owner_state(sf, live, parked, now)
+            if now_labels is not None and sid != caller_sid:
+                continue
             before = before_doc["watches"]
             results, complete = {}, True
-            if who == "active":
+            if who == "active" and now_labels is None and not any(w["kind"] == "source" for w in wl):
                 _say(out, "%s: active, its watches are its own" % name)
             else:
                 for w in wl:
-                    if outcome != "ok" or clock() - t0 > RUN_BUDGET_S:
+                    if who == "active" and now_labels is None and w["kind"] != "source":
+                        continue
+                    if now_labels is not None and (w["kind"] != "source" or
+                                                   now_labels and w["label"] not in now_labels):
+                        continue
+                    if (outcome != "ok" and w["kind"] != "source") or clock() - t0 > RUN_BUDGET_S:
                         if outcome == "ok":
                             outcome = "budget"
                         complete = False
                         left += 1
+                        continue
+                    if w["kind"] == "source":
+                        from . import sources
+                        key = watch_key(w)
+                        with locked(sid):
+                            current = load_state(sid)
+                            ws = current["watches"].get(key) or new_watch_state(w)
+                            if not sources.due(w, ws, now, force=now_labels is not None):
+                                continue
+                            if w.get("method") == "browser":
+                                ws.setdefault("due_since", iso(now))
+                                ws["due"] = True
+                                due_age = now - (data.to_epoch(ws.get("due_since")) or now)
+                                ws["overdue"] = due_age >= 2 * sources.interval(w)
+                                stale = due_age >= 4 * sources.interval(w)
+                                ws["state"] = "stale" if stale else "due"
+                                ws["flag"] = ws["state"]
+                                state = ws["state"]
+                            else:
+                                try:
+                                    captured = []
+                                    state = sources.process(w, ws, sid, now, fetcher=fetcher, indexer=indexer,
+                                                            session_name=name, capture=captured)
+                                    if state in ("new", "changed", "unchanged") and w.get("follow"):
+                                        sources.follow(w, ws, sid, now, fetcher=fetcher, indexer=indexer,
+                                                       session_name=name, page=captured[0])
+                                except (OSError, ValueError):
+                                    state = "failed"
+                                    ws["state"] = state
+                            current["watches"][key] = ws
+                            save_state(current)
+                        done += 1
+                        _say(out, "%s · %s · %s" % (name, key, state))
                         continue
                     result, err = evaluate(gh, w, before.get(watch_key(w)) or {}, sf, now, team)
                     results[watch_key(w)] = (result, err)
@@ -934,7 +1004,7 @@ def flags(paths=None, now=None):
     return out
 
 
-def print_report(sid, out, now=None):
+def print_report(sid, out, now=None, paths=None):
     """What `fleetwatch watch report` prints for one session: each watch, its flags, errors and last check."""
     now = time.time() if now is None else now
     doc = load_state(sid)
@@ -943,8 +1013,69 @@ def print_report(sid, out, now=None):
               "(fleetwatch watch schedule status)", file=out)
         return 0
     total = 0
+    declared = {}
+    for sf in _status_files(paths or data.default_paths(), out):
+        if sf["sessionId"] == sid:
+            try:
+                declared = {watch_key(w): w for w in validate(sf.get("watches") or [])}
+            except WatchError:
+                pass
+            break
     for key in sorted(doc["watches"], key=str.casefold):
         ws = doc["watches"][key]
+        if isinstance(ws, dict) and ws.get("kind") == "source":
+            w = declared.get(key)
+            if not w:
+                continue
+            label = w["label"]
+            flag = ws.get("flag")
+            if ws.get("state") == "needs-signin":
+                print("blocked: needs sign-in; ask the owner to sign in, then run fleetwatch watch store %s --resume" % label, file=out)
+                total += 1
+            elif flag == "stale":
+                print("%s: stale; browser source has not been stored after four intervals" % label, file=out)
+                total += 1
+            elif flag == "due" or ws.get("due"):
+                if w.get("expect", "html") != "html" and not w.get("downloads_approved"):
+                    print("export needs the owner's approval (downloads_approved): %s" % label, file=out)
+                else:
+                    print("due to fetch: %s (%s)%s: open it in the browser, save the page or export the file, "
+                          "then run: fleetwatch watch store %s <file>" % (
+                              label, w["url"], " (overdue)" if ws.get("overdue") else "", label), file=out)
+                total += 1
+            for event in ws.get("events") or []:
+                if not isinstance(event, dict) or event.get("state") not in ("new", "changed") or \
+                        data.to_epoch(event.get("time")) is None:
+                    continue
+                count = ws.get("rows_new")
+                detail = ("; %d new rows past key %s" % (count, data.clean(ws.get("rows_past"))[:100])
+                          if isinstance(count, int) and not isinstance(count, bool) and count >= 0 else "")
+                command = "" if w.get("sensitive") else "; fleetwatch watch history %s --diff" % label
+                print("%s: %s at %s%s%s" % (label, event["state"], iso(data.to_epoch(event["time"])),
+                                               detail, command), file=out)
+                total += 1
+            child = ws.get("child") or {}
+            for event in child.get("events") or []:
+                if not isinstance(event, dict) or event.get("state") not in ("new", "changed") or \
+                        data.to_epoch(event.get("time")) is None:
+                    continue
+                print("%s: %s at %s; fleetwatch watch history %s --diff" % (
+                    label + "-follow", event["state"], iso(data.to_epoch(event["time"])),
+                    label + "-follow"), file=out)
+                total += 1
+            if ws.get("link_changed"):
+                print("%s: now links to a different file" % label, file=out)
+                total += 1
+            if ws.get("index_pending"):
+                print("%s: single-file index refresh pending" % label, file=out)
+                total += 1
+            if flag in ("new", "changed") and not ws.get("events"):
+                print("%s: %s; fleetwatch watch history %s --diff" % (label, flag, label), file=out)
+                total += 1
+            elif flag in ("gone", "blocked"):
+                print("%s: %s%s" % (label, flag, "; gone at source, needs a new URL" if flag == "gone" else ""), file=out)
+                total += 1
+            continue
         if not isinstance(ws, dict) or ws.get("kind") not in KINDS or not valid_repo(ws.get("repo")):
             continue
         flags = _safe_flags(ws)
@@ -972,12 +1103,21 @@ def ack(sid, repo=None, kind=None):
     with locked(sid):
         doc = load_state(sid)
         for ws in doc["watches"].values():
-            if repo and ws.get("repo", "").lower() != repo.lower():
+            if repo and (ws.get("label") if ws.get("kind") == "source" else ws.get("repo", "")).lower() != repo.lower():
                 continue
             if kind and ws.get("kind") != kind:
                 continue
             cleared += len(ws.get("flags") or [])
             ws["flags"] = []
+            if ws.get("kind") == "source":
+                cleared += max(1, len(ws.get("events") or [])) if ws.get("flag") else len(ws.get("events") or [])
+                ws["flag"] = None
+                ws["events"] = []
+                ws.pop("link_changed", None)
+                if isinstance(ws.get("child"), dict):
+                    cleared += len(ws["child"].get("events") or [])
+                    ws["child"]["events"] = []
+                    ws["child"]["flag"] = None
         if cleared:
             save_state(doc)
     return cleared
@@ -989,12 +1129,16 @@ def ack(sid, repo=None, kind=None):
 def build_parser():
     p = argparse.ArgumentParser(
         prog="fleetwatch watch",
-        description="Standing GitHub checks a session declares in its status file (`watches`), run while the "
-                    "session is away. run: check every session that is not active. report: this session's "
-                    "flags. ack: clear them. schedule: run every 15 minutes.")
+        description="GitHub and source watches declared in a session status file (`watches`). "
+                    "run: check GitHub for quiet sessions and fetch due sources for every session. "
+                    "run --now [LABEL...]: fetch this session's sources now. "
+                    "store LABEL FILE: validate a browser copy. store LABEL --needs-signin: pause prompts; "
+                    "--resume: allow them again. history LABEL [--show VERSION] [--diff [A] [B]]: "
+                    "read stored versions. report: this session's flags. ack: clear flags.")
     p.add_argument("verb", choices=("run", "report", "ack", "schedule"))
-    p.add_argument("rest", nargs="*", help="ack: an optional owner/name; schedule: install, remove or status")
+    p.add_argument("rest", nargs="*", help="run --now: source labels; ack: optional owner/name or source label")
     p.add_argument("--kind", help="ack: only this kind")
+    p.add_argument("--now", action="store_true", help="run: fetch this session's sources immediately")
     p.add_argument("--sessions-dir")
     p.add_argument("--status-dir")
     return p
@@ -1005,8 +1149,63 @@ def main(argv, out=None, err=None, ppids=None, start_pid=None):
     if argv[:1] == ["schedule"]:
         from . import schedule
         return schedule.main(argv[1:], out, schedule.WATCH)
+    if argv[:1] in (["store"], ["history"]):
+        from . import sources, write_status
+        cmd = argv[0]
+        special = argparse.ArgumentParser(prog="fleetwatch watch " + cmd)
+        special.add_argument("label")
+        if cmd == "store":
+            special.add_argument("file", nargs="?")
+            special.add_argument("--needs-signin", action="store_true")
+            special.add_argument("--resume", action="store_true")
+        else:
+            special.add_argument("--show")
+            special.add_argument("--diff", nargs="*", metavar="VERSION")
+        try:
+            a = special.parse_args(argv[1:])
+            paths = data.default_paths()
+            _name, sid = write_status.find_session(paths["sessions"], data.Ancestry(paths.get("ps")) if ppids is None
+                                                   else ppids, os.getpid() if start_pid is None else start_pid)
+            if cmd == "history":
+                return sources.history(sid, a.label, a.show, a.diff, out)
+            sf = next(sf for sf in _status_files(paths, out) if sf["sessionId"] == sid)
+            w = next(w for w in validate(sf.get("watches") or []) if w["kind"] == "source" and w["label"] == a.label)
+            sources.validate(w, sid)
+            with locked(sid):
+                doc = load_state(sid)
+                key = watch_key(w)
+                ws = doc["watches"].get(key) or new_watch_state(w)
+                if a.needs_signin:
+                    if w.get("method") != "browser":
+                        raise ValueError("--needs-signin applies to browser sources")
+                    if a.file or a.resume:
+                        raise ValueError("--needs-signin takes no file or --resume")
+                    ws.update(state="needs-signin", flag="needs-signin", due=False)
+                    state = "needs-signin"
+                elif a.resume:
+                    if w.get("method") != "browser":
+                        raise ValueError("--resume applies to browser sources")
+                    if a.file:
+                        raise ValueError("--resume takes no file")
+                    ws.update(state="due", flag="due", due=True)
+                    state = "due"
+                else:
+                    if not a.file:
+                        raise ValueError("give a file to store")
+                    with open(a.file, "rb") as fh:
+                        raw = fh.read()
+                    state = sources.process(w, ws, sid, time.time(), raw=raw, session_name=sf["session"])
+                    if state in ("new", "changed", "unchanged") and w.get("follow"):
+                        sources.follow(w, ws, sid, time.time(), session_name=sf["session"], page=raw)
+                doc["watches"][key] = ws
+                save_state(doc)
+            print("%s: %s" % (a.label, state), file=out)
+            return 0
+        except (ValueError, StopIteration, OSError, write_status.StatusError) as e:
+            print("fleetwatch watch %s: %s" % (cmd, e), file=err)
+            return 2
     try:
-        args = build_parser().parse_args(argv)
+        args = build_parser().parse_intermixed_args(argv)
     except SystemExit as e:
         return e.code if isinstance(e.code, int) else 2
     paths = dict(data.default_paths())
@@ -1014,13 +1213,34 @@ def main(argv, out=None, err=None, ppids=None, start_pid=None):
         if val:
             paths[key] = val
     if args.verb == "run":
+        if args.rest and not args.now:
+            print("fleetwatch watch run: labels require --now", file=err)
+            return 2
+        if args.now:
+            from . import write_status
+            try:
+                _name, sid = write_status.find_session(paths["sessions"], data.Ancestry(paths.get("ps")) if ppids is None
+                                                       else ppids, os.getpid() if start_pid is None else start_pid)
+            except write_status.StatusError as e:
+                print("fleetwatch watch run: %s" % e, file=err)
+                return e.code
+            if args.rest:
+                sf = next((sf for sf in _status_files(paths, out) if sf["sessionId"] == sid), None)
+                labels = {w["label"] for w in validate((sf or {}).get("watches") or [])
+                          if w["kind"] == "source"}
+                missing = set(args.rest) - labels
+                if missing:
+                    print("fleetwatch watch run: unknown source label %s" % ", ".join(sorted(missing)), file=err)
+                    return 2
+            return run(paths, out=out, now_labels=set(args.rest), caller_sid=sid)
         return run(paths, out=out)
-    if args.kind is not None and args.kind not in KINDS:
-        print("fleetwatch watch: --kind must be one of %s" % ", ".join(KINDS), file=err)
+    if args.kind is not None and args.kind not in (*KINDS, "source"):
+        print("fleetwatch watch: --kind must be one of %s" % ", ".join((*KINDS, "source")), file=err)
         return 2
     repo = args.rest[0] if args.rest else None
-    if len(args.rest) > 1 or (repo is not None and not valid_repo(repo)):
-        print("fleetwatch watch: give at most one repo, as owner/name", file=err)
+    if len(args.rest) > 1 or (repo is not None and not valid_repo(repo) and
+                             not (args.verb == "ack" and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}", repo))):
+        print("fleetwatch watch: give at most one repo as owner/name or source label", file=err)
         return 2
     from . import write_status
     try:
@@ -1030,7 +1250,7 @@ def main(argv, out=None, err=None, ppids=None, start_pid=None):
         print("fleetwatch watch %s: %s" % (args.verb, e), file=err)
         return e.code
     if args.verb == "report":
-        return print_report(sid, out)
+        return print_report(sid, out, paths=paths)
     n = ack(sid, repo, args.kind)
     print("cleared %s" % data.plural(n, "flag"), file=out)
     return 0

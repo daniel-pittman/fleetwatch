@@ -24,7 +24,7 @@ def build_parser():
                "  bulletin            add | pending | sent: the fleet lessons bulletin\n"
                "  jump [NAME]         raise a running session's iTerm2 tab; no name opens a finder\n"
                "  notify              desktop notifications when something new needs you\n"
-               "  watch               run | report | ack | schedule: GitHub watches for stopped sessions\n"
+               "  watch               run | store | history | report | ack | schedule: GitHub and source watches\n"
                "  persona             check | commit | show: person-registered module reads\n"
                "  iterm               install | status | uninstall the hotkey window\n"
                "  install [--dry-run] install and start every scheduled job, retiring older ones\n"
