@@ -744,7 +744,7 @@ echo '{"working_on": "answering questions about the bylaws",
   | fleetwatch write-status
 ```
 
-`label` is unique per session and is the only text the board shows. `every` runs from `15m` to `30d` (default `1d`). `dest` and optional `text` must be absolute paths inside a docs root of an index this session owns. Fleetwatch resolves symlinks before checking them and refuses dot paths and its own config, state and data folders. For `index: false` and sensitive sources, no index may select either output. `from` and `until` set an active window, and `hours` and `days` limit when a source comes due.
+`label` is unique per session and is the only text the board shows. `every` runs from `15m` to `30d` (default `1d`). `dest` and optional `text` must be absolute paths inside a docs root of an index this session owns. Fleetwatch resolves symlinks before checking them and refuses dot paths and its own config, state and data folders. For `index: false` and sensitive sources, no index may select either output, including through folder globs, OCR image includes and existing folder symlinks. With `index: true`, an index must include `text` if given, otherwise `dest`; add an include or set `index: false` when no index selects that file. A rejected source is flagged invalid without stopping the session's other watches. `from` and `until` set an active window, and `hours` and `days` limit when a source comes due.
 
 Source execution currently needs the `memory` extra to read the index registry. On a base install without PyYAML, the source is flagged `invalid` while the session's GitHub watches continue.
 

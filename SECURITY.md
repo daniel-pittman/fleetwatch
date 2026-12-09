@@ -30,7 +30,9 @@ Reports in any of those areas are welcome.
 Source watch destinations must resolve inside a docs root of an index owned by the calling
 session. The runner refuses fleetwatch's config, state and data trees, Claude's metadata tree,
 dot paths and any destination an index would ingest when the source is marked non-indexed or
-sensitive. Browser downloads require an exact label-to-URL approval in the owner's
+sensitive. Refusal checks account for case-insensitive file systems, OCR images, plain index
+folder globs and existing folder symlinks. An indexed source must have an included output.
+Browser downloads require an exact label-to-URL approval in the owner's
 `settings.toml` `[watch.downloads]`; a session's status file cannot approve them. Source
 history stays in fleetwatch state and is always excluded from index discovery.
 

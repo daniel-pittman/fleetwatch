@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from datetime import datetime, timezone
 from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
@@ -61,9 +62,25 @@ def _never(path):
     return doc_corpus.never_index_hit(Path(path).parts, index_cli._private_path_re())
 
 
-def _within(path, root):
+def _within(path, root, *, refusal=False):
     path, root = os.path.realpath(path), os.path.realpath(root)
+    if refusal and sys.platform in ("darwin", "win32"):
+        path, root = path.casefold(), root.casefold()
     return path == root or path.startswith(root + os.sep)
+
+
+def _listed_paths(canonical, root):
+    """Include paths listed through existing in-root folder symlinks."""
+    yield canonical
+    for folder, dirs, _files in os.walk(root, followlinks=False):
+        for name in dirs:
+            link = Path(folder) / name
+            if not link.is_symlink():
+                continue
+            target = Path(os.path.realpath(link))
+            if _within(canonical, target, refusal=True):
+                suffix = str(canonical)[len(str(target)):].lstrip(os.sep)
+                yield link / suffix
 
 
 def _selected_by(path, name, entry):
@@ -77,9 +94,10 @@ def _selected_by(path, name, entry):
             prefix = re.split(r"[*?\[]", expanded, 1)[0]
             canonical_pattern = (os.path.realpath(prefix.rstrip(os.sep)) +
                                  (os.sep if prefix.endswith(os.sep) else "") + expanded[len(prefix):])
-            match = (_within(canonical, expanded) if not glob.has_magic(expanded) else
-                     bool(doc_corpus.glob_regex(canonical_pattern, case_sensitive=True).match(
-                         str(canonical).lstrip(os.sep))))
+            match = (_within(canonical, expanded, refusal=True) if not glob.has_magic(expanded) else
+                     any(doc_corpus.glob_regex(canonical_pattern, case_sensitive=
+                                               sys.platform not in ("darwin", "win32")).match(
+                         str(candidate).lstrip(os.sep)) for candidate in (canonical, *canonical.parents)))
             if match and not any(part in entry.get("skip_dirs", []) for part in canonical.parts):
                 return name
         return None
@@ -87,17 +105,20 @@ def _selected_by(path, name, entry):
         if not isinstance(spec, dict) or not spec.get("path"):
             continue
         selection = doc_corpus._DocSelection(spec, index_cli._private_path_re())
-        if not _within(canonical, selection.root):
+        if not _within(canonical, selection.root, refusal=True):
             continue
-        rel = canonical.relative_to(selection.root)
-        if (selection.never_hit(rel, canonical) or
-                any(part in doc_corpus.SKIP_DIRS or part.startswith(".") for part in rel.parts) or
-                doc_corpus.excluded_by(rel, selection.exclude_res)):
+        opts = dict(doc_corpus.DEFAULT_OPTS, **(entry.get("doc_options") or {}))
+        if canonical.suffix.lower() not in doc_corpus.supported_exts(opts):
             continue
-        if (canonical.suffix.lower() in doc_corpus.supported_exts(doc_corpus.DEFAULT_OPTS) and
-                any(doc_corpus.glob_regex(g, case_sensitive=True).match(rel.as_posix())
-                    for g in selection.file_includes)):
-            return name
+        for listed in _listed_paths(canonical, selection.root):
+            rel = Path(str(listed)[len(str(selection.root)) + 1:])
+            if (selection.never_hit(rel, canonical) or
+                    any(part in doc_corpus.SKIP_DIRS or part.startswith(".") for part in rel.parts) or
+                    doc_corpus.excluded_by(rel, selection.exclude_res)):
+                continue
+            if any(doc_corpus.glob_regex(g, case_sensitive=sys.platform not in ("darwin", "win32")).match(
+                    rel.as_posix()) for g in selection.file_includes):
+                return name
     return None
 
 
@@ -132,22 +153,30 @@ def _registry_check(w, sid=None, session_name=None):
         docs = [os.path.realpath(os.path.expanduser(d.get("path", ""))) for d in entry.get("docs", [])
                 if isinstance(d, dict) and d.get("path")]
         history_root = os.path.realpath(os.path.join(settings.state_dir(), "sources"))
-        if any(_within(history_root, root) or _within(root, history_root) for root in docs):
+        if any(_within(history_root, root, refusal=True) or _within(root, history_root, refusal=True)
+               for root in docs):
             raise ValueError("source history state folder overlaps an index folder")
         plain_roots = []
         for pattern in entry.get("sources") or []:
             expanded = os.path.expanduser(pattern)
             prefix = re.split(r"[*?\[]", expanded, 1)[0]
             plain_roots.append(os.path.dirname(prefix) if prefix != expanded else prefix)
-        if any(_within(history_root, root) or _within(root, history_root) for root in plain_roots):
+        if any(_within(history_root, root, refusal=True) or _within(root, history_root, refusal=True)
+               for root in plain_roots):
             raise ValueError("source history state folder overlaps a plain index source")
-        in_docs = any(_within(p, root) for p in dests for root in docs)
+        in_docs = (any(_within(p, root, refusal=True) for p in dests for root in docs) or
+                   entry.get("kind") == "plain" and any(_selected_by(p, name, entry) for p in dests))
         if in_docs and indexes.is_protected(entry.get("group"), protected):
             raise ValueError("source files cannot be in a protected group's index folders")
         if in_docs and sid and name not in owned:
             raise ValueError("source files must be in this session's own folders")
         if (w.get("index") is False or w.get("sensitive")) and any(_selected_by(p, name, entry) for p in dests):
             raise ValueError("source path would be indexed by %s" % name)
+    if w.get("index", True):
+        target = w.get("text") or w["dest"]
+        if not any(_selected_by(target, name, entry) for name, entry in entries.items()
+                   if isinstance(entry, dict)):
+            raise ValueError("no index includes %s; set index: false or add an include" % target)
 
 
 def validate(w, sid=None, session_name=None):

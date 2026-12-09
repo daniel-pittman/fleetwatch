@@ -151,6 +151,34 @@ def validate(value):
     return out
 
 
+def validate_for_run(value):
+    """Keep a bad source from preventing the other declared watches from running."""
+    try:
+        return validate(value)
+    except WatchError:
+        if not isinstance(value, list) or len(value) > MAX_WATCHES:
+            raise
+    out, seen = [], set()
+    for number, item in enumerate(value, 1):
+        if isinstance(item, dict) and item.get("kind") == "source":
+            try:
+                watch = validate([item])[0]
+            except WatchError as error:
+                from . import sources
+                label = item.get("label")
+                if not isinstance(label, str) or not sources.LABEL.fullmatch(label):
+                    label = "invalid-%d" % number
+                watch = {"kind": "source", "label": label, "_invalid_reason": str(error)}
+        else:
+            watch = validate([item])[0]
+        ident = watch_key(watch).lower()
+        if ident in seen:
+            raise WatchError("bad watch: %s is listed twice" % ident)
+        seen.add(ident)
+        out.append(watch)
+    return out
+
+
 def watch_key(w):
     return "%s:%s" % (w["kind"], w["label"] if w["kind"] == "source" else w["repo"])
 
@@ -712,7 +740,7 @@ def run(paths=None, now=None, out=None, parked_path=None, gh=None, clock=time.ti
         sessions = []
         for sf in _status_files(paths, out):
             try:
-                wl = validate(sf.get("watches") or [])
+                wl = validate_for_run(sf.get("watches") or [])
             except WatchError as e:
                 _say(out, "%s: watches ignored, %s" % (data.clean(sf.get("session", "")).strip(), e))
                 continue
@@ -786,6 +814,8 @@ def run(paths=None, now=None, out=None, parked_path=None, gh=None, clock=time.ti
                     source_left += 1
                     continue
                 try:
+                    if w.get("_invalid_reason"):
+                        raise ValueError(w["_invalid_reason"])
                     sources.validate(w, sid, name)
                 except Exception as e:
                     with locked(sid):

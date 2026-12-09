@@ -235,13 +235,109 @@ class SourceTests(unittest.TestCase):
                 sources.validate(self.w, SID)
 
     def test_plain_index_selection_refuses_nonindexed_path(self):
-        plain = {"kind": "plain", "group": "general", "sources": [str(self.root / "reference" / "*.txt")]}
+        plain = {"kind": "plain", "group": "general", "owner_session_id": SID,
+                 "sources": [str(self.root / "reference" / "*.txt")]}
         owned = {"group": "general", "owner_session_id": SID,
                  "docs": [{"path": str(self.root / "reference")}]}
         reg = {"indexes": {"owned": owned, "plain": plain}, "groups": {}}
         with mock.patch.object(indexes, "load_registry", return_value=reg):
             with self.assertRaisesRegex(ValueError, "indexed by plain"):
                 sources.validate(dict(self.w, expect="text", dest=str(self.root / "reference" / "copy.txt")), SID)
+
+    def test_case_insensitive_refusals_keep_own_folder_exact(self):
+        root = self.root / "reference"
+        (root / "reports").mkdir(parents=True)
+        owned = {"group": "general", "owner_session_id": SID,
+                 "docs": [{"path": str(root), "include": ["reports/*.csv"]}]}
+        other = {"group": "general", "owner_session_id": "cccc0001-0000-4000-8000-000000000001",
+                 "docs": [{"path": str(root / "shared"), "include": ["**/*.md"]}]}
+        protected = {"group": "ferpa", "owner_session_id": other["owner_session_id"],
+                     "docs": [{"path": str(root / "private"), "include": ["**/*.md"]}]}
+        reg = {"indexes": {"owned": owned, "other": other, "protected": protected}, "groups": {}}
+        with mock.patch.object(indexes, "load_registry", return_value=reg), mock.patch.object(sources.sys, "platform", "darwin"):
+            with self.assertRaisesRegex(ValueError, "indexed by owned"):
+                sources.validate(dict(self.w, dest=str(root / "Reports" / "feed.csv"), sensitive=True), SID)
+            with self.assertRaisesRegex(ValueError, "own folders"):
+                sources.validate(dict(self.w, dest=str(root / "Shared" / "page.md"), index=True), SID)
+            with self.assertRaisesRegex(ValueError, "protected"):
+                sources.validate(dict(self.w, dest=str(root / "PRIVATE" / "page.md")), SID)
+            with self.assertRaisesRegex(ValueError, "own folders"):
+                sources.validate(dict(self.w, dest=str(self.root / "REFERENCE" / "page.html")), SID)
+            allowed = dict(self.w, dest=str(root / "reports" / "feed.html"))
+            self.assertEqual(sources.process(allowed, watches.new_watch_state(allowed), SID, 1000,
+                                             raw=b"<main>Allowed</main>", session_name="Example Session"), "new")
+            self.assertTrue((root / "reports" / "feed.html").exists())
+            history = str(Path(sources.settings.state_dir()) / "SOURCES")
+            reg["indexes"]["history"] = {"group": "general", "owner_session_id": other["owner_session_id"],
+                                         "docs": [{"path": history}]}
+            with self.assertRaisesRegex(ValueError, "history state folder overlaps"):
+                sources.validate(allowed, SID)
+
+    def test_ocr_index_selects_sensitive_image(self):
+        reg = {"indexes": {"reference": {"group": "general", "owner_session_id": SID,
+               "doc_options": {"ocr": True}, "docs": [{"path": str(self.root / "reference"),
+               "include": ["scans/*.png"]}]}}, "groups": {}}
+        with mock.patch.object(indexes, "load_registry", return_value=reg):
+            with self.assertRaisesRegex(ValueError, "indexed by reference"):
+                sources.validate(dict(self.w, dest=str(self.root / "reference" / "scans" / "page.png"),
+                                      sensitive=True), SID)
+
+    def test_plain_folder_glob_selects_nested_file(self):
+        reg = {"indexes": {"reference": {"group": "general", "owner_session_id": SID,
+               "docs": [{"path": str(self.root / "reference"), "include": ["**/*.md"]}]},
+               "feed": {"kind": "plain", "group": "general", "owner_session_id": SID,
+               "sources": [str(self.root / "reference" / "feeds" / "*")]}}, "groups": {}}
+        with mock.patch.object(indexes, "load_registry", return_value=reg):
+            with self.assertRaisesRegex(ValueError, "indexed by feed"):
+                sources.validate(dict(self.w, dest=str(self.root / "reference" / "feeds" / "sub" / "feed.csv"),
+                                      sensitive=True), SID)
+
+    def test_symlinked_folder_alias_selects_canonical_file(self):
+        root = self.root / "reference"
+        target = root / "archive" / "2026"
+        target.mkdir(parents=True)
+        (root / "latest").symlink_to(target, target_is_directory=True)
+        reg = {"indexes": {"reference": {"group": "general", "owner_session_id": SID,
+               "docs": [{"path": str(root), "include": ["latest/*.md"]}]}}, "groups": {}}
+        with mock.patch.object(indexes, "load_registry", return_value=reg):
+            with self.assertRaisesRegex(ValueError, "indexed by reference"):
+                sources.validate(dict(self.w, dest=str(target / "page.md")), SID)
+
+    def test_plain_protected_and_unowned_sources_refuse_indexed_write(self):
+        root = self.root / "reference"
+        owned = {"group": "general", "owner_session_id": SID,
+                 "docs": [{"path": str(root), "include": ["**/*.html"]}]}
+        other_id = "cccc0001-0000-4000-8000-000000000001"
+        protected = {"kind": "plain", "group": "ferpa", "owner_session_id": other_id,
+                     "sources": [str(root / "private")]}
+        unowned = {"kind": "plain", "group": "general", "owner_session_id": other_id,
+                   "sources": [str(root / "team" / "*")]}
+        reg = {"indexes": {"owned": owned, "protected": protected, "unowned": unowned}, "groups": {}}
+        with mock.patch.object(indexes, "load_registry", return_value=reg):
+            with self.assertRaisesRegex(ValueError, "protected"):
+                sources.validate(dict(self.w, dest=str(root / "private" / "page.html"), index=True), SID)
+            with self.assertRaisesRegex(ValueError, "own folders"):
+                sources.validate(dict(self.w, dest=str(root / "team" / "sub" / "page.html"), index=True), SID)
+
+    def test_index_true_requires_a_selecting_include(self):
+        w = dict(self.w, dest=str(self.root / "reference" / "page.html"), index=True)
+        from fleetwatch import write_status
+        with self.assertRaisesRegex(write_status.StatusError, "no index includes .*page.html; set index: false or add an include"):
+            write_status.validate({"watches": [w]}, SID, "Example Session")
+        with self.assertRaisesRegex(ValueError, "no index includes .*page.html; set index: false or add an include"):
+            sources.validate(w, SID, "Example Session")
+        paths = {k: str(self.root / k) for k in ("sessions", "status", "jobs", "projects")}
+        for folder in paths.values():
+            Path(folder).mkdir(exist_ok=True)
+        (Path(paths["status"]) / "example-session.json").write_text(json.dumps({
+            "session": "Example Session", "sessionId": SID, "updated": "1970-01-01T00:00:00Z",
+            "watches": [w]}))
+        out = io.StringIO()
+        watches.run(paths, now=100000, out=out, parked_path=str(self.root / "parked.json"),
+                    fetcher=lambda _url: (200, b"<main>Copy</main>"))
+        self.assertEqual(watches.load_state(SID)["watches"]["source:rules"]["state"], "invalid")
+        self.assertIn("no index includes", watches.load_state(SID)["watches"]["source:rules"]["reason"])
+        self.assertFalse(Path(w["dest"]).exists())
 
     def test_index_discovery_excludes_source_history_tree(self):
         from fleetwatch.memory import doc_corpus, refresh
@@ -410,6 +506,28 @@ class SourceTests(unittest.TestCase):
         self.assertIn("external_activity:example-org/widget", state)
         self.assertEqual(state["source:rules"]["state"], "invalid")
         self.assertIn("fetcher unavailable", state["source:rules"]["reason"])
+
+    def test_bad_source_does_not_skip_other_watches(self):
+        paths = {k: str(self.root / k) for k in ("sessions", "status", "jobs", "projects")}
+        for path in paths.values():
+            Path(path).mkdir(exist_ok=True)
+        bad = dict(self.w, label="bad", dest=str(self.root / "reference" / ".hidden" / "copy.html"))
+        good = dict(self.w, label="good", dest=str(self.root / "reference" / "good.html"))
+        github = {"kind": "external_activity", "repo": "example-org/widget"}
+        (Path(paths["status"]) / "example-session.json").write_text(json.dumps({
+            "session": "Example Session", "sessionId": SID, "updated": "1970-01-01T00:00:00Z",
+            "watches": [bad, good, github]}))
+        with mock.patch.object(watches, "owner_state", return_value="quiet"), \
+             mock.patch.object(watches, "evaluate", return_value=({}, None)) as evaluate, \
+             mock.patch.object(watches, "merge", return_value=0):
+            out = io.StringIO()
+            watches.run(paths, now=100000, out=out, parked_path=str(self.root / "parked.json"),
+                        fetcher=lambda _url: (200, b"<main>Copy</main>"))
+        state = watches.load_state(SID)["watches"]
+        self.assertEqual(state["source:bad"]["state"], "invalid")
+        self.assertIn("dotfile", state["source:bad"]["reason"])
+        self.assertEqual(state["source:good"]["state"], "new")
+        self.assertTrue(evaluate.called)
 
     def test_pair_publish_failure_rolls_back_raw(self):
         w = dict(self.w, text=str(self.root / "reference" / "page.txt"))
