@@ -13,8 +13,9 @@ from . import data
 
 # flag word as stored -> words on the board; an unknown flag is ignored, never shown
 FLAG_WORDS = {"new": "new", "changed": "changed", "gone": "gone", "blocked": "blocked",
-              "needs-signin": "needs sign-in", "stale": "stale", "due": "due"}
-LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,39}")
+              "needs-signin": "needs sign-in", "stale": "stale", "due": "due",
+              "failed": "failed", "invalid": "invalid"}
+LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,99}")
 OWNER_STATES = ("stopped", "quiet", "parked", "active")
 
 
@@ -32,6 +33,11 @@ def source_parts(doc):
         label, word = src.get("label"), FLAG_WORDS.get(src.get("flag")) if isinstance(src.get("flag"), str) else None
         if word and isinstance(label, str) and LABEL.fullmatch(label):
             parts.append("%s %s" % (label, word))
+        child = src.get("child")
+        if isinstance(child, dict):
+            child_word = FLAG_WORDS.get(child.get("flag")) if isinstance(child.get("flag"), str) else None
+            if child_word and isinstance(label, str) and LABEL.fullmatch(label):
+                parts.append("%s linked file %s" % (label, child_word))
     return parts
 
 

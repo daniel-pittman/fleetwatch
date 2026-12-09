@@ -43,7 +43,7 @@ class Fixture(unittest.TestCase):
                 entries["source:%s" % s.get("label", i)] = dict(s, kind="source")
             else:
                 entries["source:odd-%d" % i] = s
-        base = {"version": 1, "sessionId": sid, "session": "Senate Helper", "owner_state": "stopped",
+        base = {"version": 1, "sessionId": sid, "session": "Example Session", "owner_state": "stopped",
                 "checked": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "watches": entries}
         base.update(doc)
         Path(watches.state_path(sid)).write_text(json.dumps(base))
@@ -64,10 +64,16 @@ class Fixture(unittest.TestCase):
         return self.board(size, script)
 
     def senate_row(self, text):
-        return [line for line in text.splitlines() if "Senate Helper" in line]
+        return [line for line in text.splitlines() if "Example Session" in line]
 
 
 class FlagTests(Fixture):
+    def test_long_label_child_and_failure_flags(self):
+        label = "a" * 100
+        self.write_state({"sources": [src(label, "failed", child={"flag": "blocked"})]})
+        parts = source_flags.source_parts(watches.load_state(SID))
+        self.assertEqual(parts, [label + " failed", label + " linked file blocked"])
+
     def test_each_flag_shows_with_its_label(self):
         self.write_state({"sources": [
             src("bylaws", "changed"), src("beta sheet", "due"), src("catalog", "gone"), src("minutes", "new"),
@@ -79,7 +85,7 @@ class FlagTests(Fixture):
                      "sharepoint needs sign-in", "roster stale"):
             self.assertIn(want, row)
         self.assertNotIn("quiet page", row)
-        self.assertIn("Senate Helper (stopped)", row)
+        self.assertIn("Example Session (stopped)", row)
 
     def test_a_narrow_board_shows_the_row(self):
         self.write_state({"sources": [src("bylaws", "changed")]})
@@ -129,7 +135,7 @@ class TolerantTests(Fixture):
         self.write_state({"sources": [src("bylaws", "changed")]})
         group = views.watch_group(source_flags.board_rows(), time.time(), ())
         node = group.children[0]
-        self.assertEqual(node.watch, (SID, "Senate Helper"))
+        self.assertEqual(node.watch, (SID, "Example Session"))
 
 
 if __name__ == "__main__":

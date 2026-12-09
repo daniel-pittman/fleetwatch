@@ -19,10 +19,13 @@ import argparse
 import contextlib
 import fcntl
 import glob
+import io
 import json
 import os
+from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -41,7 +44,7 @@ KINDS = {
 }
 SOURCE_KEYS = ("label", "url", "every", "method", "dest", "text", "expect", "extract", "ignore",
                "index", "follow", "from", "until", "hours", "days", "rows_key", "sheet",
-               "sensitive", "downloads_approved")
+               "sensitive")
 FORMAT = '{"kind": K, "repo": "owner/name"}'
 EXAMPLE_REPO = "example-org/widget"
 DEFAULT_DAYS = 3
@@ -116,6 +119,8 @@ def validate(value):
                              % (data.clean(str(key))[:40], kind, ", ".join(allowed)))
         if kind == "source":
             from . import sources
+            if "downloads_approved" in x:
+                raise WatchError("bad watch: downloads_approved belongs in settings.toml [watch.downloads]")
             try:
                 sources.validate(x)
             except ValueError as e:
@@ -174,6 +179,18 @@ def load_state(sid):
         return empty_state(sid)
     if not isinstance(doc, dict) or not isinstance(doc.get("watches"), dict):
         return empty_state(sid)
+    migrated = False
+    for ws in doc["watches"].values():
+        if isinstance(ws, dict) and ws.get("kind") == "source":
+            migrated |= "last_key" in ws or "rows_past" in ws
+            ws.pop("last_key", None)
+            ws.pop("rows_past", None)
+            if isinstance(ws.get("child"), dict):
+                migrated |= "last_key" in ws["child"] or "rows_past" in ws["child"]
+                ws["child"].pop("last_key", None)
+                ws["child"].pop("rows_past", None)
+    if migrated:
+        save_state(doc)
     return doc
 
 
@@ -213,8 +230,20 @@ def move_state(old_sid, new_sid):
             return False
         if not isinstance(doc, dict):
             return False
+        old_history = Path(settings.state_dir()) / "sources" / old_sid
+        new_history = Path(settings.state_dir()) / "sources" / new_sid
+        if new_history.exists():
+            return False
+        if old_history.exists():
+            new_history.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(old_history), str(new_history))
         doc["sessionId"] = new_sid
-        save_state(doc)
+        try:
+            save_state(doc)
+        except Exception:
+            if new_history.exists():
+                shutil.move(str(new_history), str(old_history))
+            raise
         os.unlink(src)
     return True
 
@@ -660,9 +689,8 @@ def _local(ts):
 
 def run(paths=None, now=None, out=None, parked_path=None, gh=None, clock=time.time,
         now_labels=None, caller_sid=None, fetcher=None, indexer=None):
-    """Evaluate GitHub checks for quiet sessions and due sources for every session.
-    A --now run selects the caller's sources. The shared run budget stops new lookups;
-    pending work keeps its state for the next run. run.json records the outcome."""
+    """Check GitHub first, then fetch sources without holding a session lock."""
+    from . import sources
     paths = paths or data.default_paths()
     out = out or sys.stdout
     with locked("run", block=False) as got:
@@ -671,11 +699,13 @@ def run(paths=None, now=None, out=None, parked_path=None, gh=None, clock=time.ti
             return 0
         t0 = clock()
         now = t0 if now is None else now
+        scheduled = now_labels is None
         prev = load_run() or {}
-        record = {"version": 1, "started": iso(now), "ended": None, "last_ended": prev.get("ended") or
-                  prev.get("last_ended"), "outcome": prev.get("outcome"), "reason": prev.get("reason"),
-                  "since": prev.get("since")}
-        _save_run(record)
+        record = {"version": 1, "started": iso(now), "ended": None,
+                  "last_ended": prev.get("ended") or prev.get("last_ended"),
+                  "outcome": prev.get("outcome"), "reason": prev.get("reason"), "since": prev.get("since")}
+        if scheduled:
+            _save_run(record)
         _say(out, "watch run started %s" % _local(now))
         live, parked = live_sids(paths["sessions"]), _parked(parked_path, out)
         gh, team, declared = gh or Gh(), {}, set()
@@ -683,132 +713,174 @@ def run(paths=None, now=None, out=None, parked_path=None, gh=None, clock=time.ti
         for sf in _status_files(paths, out):
             try:
                 wl = validate(sf.get("watches") or [])
-                from . import sources
-                for w in wl:
-                    if w["kind"] == "source":
-                        try:
-                            sources.validate(w, sf["sessionId"])
-                        except ValueError as e:
-                            raise WatchError(str(e)) from None
             except WatchError as e:
-                _say(out, "%s: watches ignored, %s" % (data.clean(sf["session"]).strip(), e))
-                wl = []
+                _say(out, "%s: watches ignored, %s" % (data.clean(sf.get("session", "")).strip(), e))
+                continue
             if wl:
                 declared.add(sf["sessionId"])
                 sessions.append((sf, wl, load_state(sf["sessionId"])))
         sessions.sort(key=lambda t: data.to_epoch(t[2].get("checked")) or 0)
-        outcome, reason, misses, done, left = "ok", None, 0, 0, 0
-        for sf, wl, before_doc in sessions:
-            sid, name = sf["sessionId"], data.clean(sf["session"]).strip()
-            who = owner_state(sf, live, parked, now)
-            if now_labels is not None and sid != caller_sid:
-                continue
-            before = before_doc["watches"]
-            results, complete = {}, True
-            if who == "active" and now_labels is None and not any(w["kind"] == "source" for w in wl):
-                _say(out, "%s: active, its watches are its own" % name)
-            else:
+        outcome, reason, misses, done, left, source_left = "ok", None, 0, 0, 0, 0
+        # GitHub gets the existing budget before any source can use time.
+        if scheduled:
+            for sf, wl, before_doc in sessions:
+                sid, name = sf["sessionId"], data.clean(sf["session"]).strip()
+                who = owner_state(sf, live, parked, now)
+                if who == "active" and not any(w["kind"] == "source" for w in wl):
+                    _say(out, "%s: active, its watches are its own" % name)
+                results, complete = {}, True
                 for w in wl:
-                    if who == "active" and now_labels is None and w["kind"] != "source":
+                    if w["kind"] == "source" or who == "active":
                         continue
-                    if now_labels is not None and (w["kind"] != "source" or
-                                                   now_labels and w["label"] not in now_labels):
-                        continue
-                    if (outcome != "ok" and w["kind"] != "source") or clock() - t0 > RUN_BUDGET_S:
+                    if outcome != "ok" or clock() - t0 > RUN_BUDGET_S:
                         if outcome == "ok":
                             outcome = "budget"
                         complete = False
                         left += 1
                         continue
-                    if w["kind"] == "source":
-                        from . import sources
-                        key = watch_key(w)
-                        with locked(sid):
-                            current = load_state(sid)
-                            ws = current["watches"].get(key) or new_watch_state(w)
-                            if not sources.due(w, ws, now, force=now_labels is not None):
-                                continue
-                            if w.get("method") == "browser":
-                                ws.setdefault("due_since", iso(now))
-                                ws["due"] = True
-                                due_age = now - (data.to_epoch(ws.get("due_since")) or now)
-                                ws["overdue"] = due_age >= 2 * sources.interval(w)
-                                stale = due_age >= 4 * sources.interval(w)
-                                ws["state"] = "stale" if stale else "due"
-                                ws["flag"] = ws["state"]
-                                state = ws["state"]
-                            else:
-                                try:
-                                    captured = []
-                                    state = sources.process(w, ws, sid, now, fetcher=fetcher, indexer=indexer,
-                                                            session_name=name, capture=captured)
-                                    if state in ("new", "changed", "unchanged") and w.get("follow"):
-                                        sources.follow(w, ws, sid, now, fetcher=fetcher, indexer=indexer,
-                                                       session_name=name, page=captured[0])
-                                except (OSError, ValueError):
-                                    state = "failed"
-                                    ws["state"] = state
-                            current["watches"][key] = ws
-                            save_state(current)
-                        done += 1
-                        _say(out, "%s · %s · %s" % (name, key, state))
-                        continue
-                    result, err = evaluate(gh, w, before.get(watch_key(w)) or {}, sf, now, team)
-                    results[watch_key(w)] = (result, err)
+                    result, error = evaluate(gh, w, before_doc["watches"].get(watch_key(w)) or {}, sf, now, team)
+                    results[watch_key(w)] = (result, error)
                     done += 1
-                    if err is None or err.scope == "watch":
+                    if error is None or error.scope == "watch":
                         misses = 0
-                    elif err.scope == "gh":
-                        outcome, reason = "gh", err.reason
+                    elif error.scope == "gh":
+                        outcome, reason = "gh", error.reason
                     else:
                         misses += 1
                         if misses >= UNREACHABLE_AFTER:
-                            outcome, reason = "unreachable", err.reason
-            # merged into a fresh read under the lock, so an ack made while the lookups ran is kept
-            with locked(sid):
-                doc = load_state(sid)
-                doc.update(session=name, owner_state=who)
-                if complete:
-                    doc["checked"] = iso(now)
-                doc["watches"] = {watch_key(w): doc["watches"].get(watch_key(w)) or new_watch_state(w) for w in wl}
-                for key, (result, err) in results.items():
-                    ws = doc["watches"][key]
-                    if err is None:
-                        n_new = merge(ws, result, now)
-                        state = "not available" if not ws["available"] else "%d open, %d new" % (len(ws["flags"]), n_new)
-                        _say(out, "%s · %s · %s" % (name, key, state))
-                    elif err.scope == "gh":
-                        continue                    # the run's record says it, once
-                    elif err.scope == "watch":
-                        ws["error"] = "lookup failed (%s)" % err.reason
-                        _say(out, "%s · %s · watch error: %s" % (name, key, ws["error"]))
-                    else:
-                        # no answer: the flags stay, and the board shows it only if it lasts (see board_rows)
-                        ws["retrying"] = "lookup failed (%s)" % err.reason
-                        ws.setdefault("failing_since", iso(now))
-                        _say(out, "%s · %s · no answer, will retry: %s" % (name, key, ws["retrying"]))
-                save_state(doc)
-        # a session that no longer declares watches keeps no flags on the board
-        for path in sorted(glob.glob(os.path.join(glob.escape(state_dir()), "*.json"))):
-            sid = os.path.basename(path)[:-5]
-            if sid not in declared and SID.fullmatch(sid) and path != run_path():
+                            outcome, reason = "unreachable", error.reason
                 with locked(sid):
                     doc = load_state(sid)
-                    # Read the status files again under the lock: a takeover during this run may
-                    # have written a file for this session and moved its state here (move_state).
-                    if doc["watches"] and sid not in _declaring(paths):
-                        doc.update(watches={}, checked=iso(now))
+                    doc.update(session=name, owner_state=who)
+                    if complete:
+                        doc["checked"] = iso(now)
+                    doc["watches"] = {watch_key(w): doc["watches"].get(watch_key(w)) or new_watch_state(w)
+                                      for w in wl}
+                    for key, (result, error) in results.items():
+                        ws = doc["watches"][key]
+                        if error is None:
+                            n_new = merge(ws, result, now)
+                            state = "not available" if not ws["available"] else "%d open, %d new" % (len(ws["flags"]), n_new)
+                            _say(out, "%s · %s · %s" % (name, key, state))
+                        elif error.scope == "gh":
+                            continue
+                        elif error.scope == "watch":
+                            ws["error"] = "lookup failed (%s)" % error.reason
+                            _say(out, "%s · %s · watch error: %s" % (name, key, ws["error"]))
+                        else:
+                            ws["retrying"] = "lookup failed (%s)" % error.reason
+                            ws.setdefault("failing_since", iso(now))
+                            _say(out, "%s · %s · no answer, will retry: %s" % (name, key, ws["retrying"]))
+                    save_state(doc)
+        source_start = clock()
+        for sf, wl, _before_doc in sessions:
+            sid, name = sf["sessionId"], data.clean(sf["session"]).strip()
+            if not scheduled and sid != caller_sid:
+                continue
+            who = owner_state(sf, live, parked, now)
+            for w in wl:
+                if w["kind"] != "source" or not scheduled and now_labels and w["label"] not in now_labels:
+                    continue
+                key = watch_key(w)
+                if clock() - source_start > 300:
+                    source_left += 1
+                    continue
+                try:
+                    sources.validate(w, sid, name)
+                except Exception as e:
+                    with locked(sid):
+                        doc = load_state(sid)
+                        ws = doc["watches"].get(key) or new_watch_state(w)
+                        ws.update(state="invalid", flag="invalid", reason=str(e),
+                                  retry_at=iso(now + min(sources.interval(w), 3600)))
+                        doc["watches"][key] = ws
+                        doc.update(session=name, owner_state=who)
                         save_state(doc)
-        ended = now + (clock() - t0)
-        problem = outcome in ("gh", "unreachable")
-        same = problem and prev.get("outcome") == outcome and prev.get("since")
-        record.update(ended=iso(ended), outcome=outcome, reason=reason, checked=done, left=left,
-                      since=(prev["since"] if same else iso(now)) if problem else None)
-        _save_run(record)
+                    _say(out, "%s · %s · invalid" % (name, key))
+                    done += 1
+                    continue
+                before = load_state(sid)["watches"].get(key) or new_watch_state(w)
+                if not sources.due(w, before, now, force=not scheduled):
+                    continue
+                payload = None
+                child_payload = None
+                child_reason = None
+                source_error = None
+                if w.get("method", "curl") != "browser":
+                    try:
+                        payload = sources.fetch(w, fetcher)
+                        if w.get("follow") and payload[0] == 200:
+                            link = sources.follow_candidate(w, payload[1])
+                            if link:
+                                child_w = sources.child_watch(dict(w, _follow_host=sources.urlparse(w["url"]).netloc), link)
+                                try:
+                                    child_payload = sources.fetch(child_w, fetcher)
+                                except sources.RedirectedOffHost:
+                                    child_payload = (403, b"")
+                                    child_reason = "redirected off host"
+                                except Exception as e:
+                                    child_payload = (0, b"")
+                                    child_reason = str(e) or "fetch failed"
+                    except Exception as e:
+                        source_error = str(e) or "fetch failed"
+                        payload = (0, b"")
+                with locked(sid):
+                    doc = load_state(sid)
+                    ws = doc["watches"].get(key) or new_watch_state(w)
+                    if (data.to_epoch(ws.get("fetched_at")) or 0) > (data.to_epoch(before.get("fetched_at")) or 0):
+                        continue
+                    if w.get("method", "curl") == "browser":
+                        ws.setdefault("due_since", iso(now))
+                        ws["due"] = True
+                        due_age = now - (data.to_epoch(ws.get("due_since")) or now)
+                        ws["overdue"] = due_age >= 2 * sources.interval(w)
+                        stale = due_age >= 4 * sources.interval(w)
+                        ws["state"] = "stale" if stale else "due"
+                        ws["flag"] = ws["state"]
+                        state = ws["state"]
+                    else:
+                        status, raw = payload or (0, b"")
+                        try:
+                            state = sources.process(w, ws, sid, now, raw=raw, status=status,
+                                                    indexer=indexer, session_name=name)
+                            if source_error:
+                                ws["reason"] = source_error
+                            if state in ("new", "changed", "unchanged") and w.get("follow"):
+                                sources.follow(w, ws, sid, now, indexer=indexer, session_name=name,
+                                               page=raw, child_payload=child_payload, child_reason=child_reason)
+                        except Exception as e:
+                            state = "invalid"
+                            ws.update(state=state, flag=state, reason=str(e))
+                    doc["watches"][key] = ws
+                    doc.update(session=name, owner_state=who)
+                    save_state(doc)
+                done += 1
+                _say(out, "%s · %s · %s" % (name, key, state))
+        if scheduled:
+            for path in sorted(glob.glob(os.path.join(glob.escape(state_dir()), "*.json"))):
+                sid = os.path.basename(path)[:-5]
+                if sid not in declared and SID.fullmatch(sid) and path != run_path():
+                    with locked(sid):
+                        doc = load_state(sid)
+                        if doc["watches"] and sid not in _declaring(paths):
+                            doc.update(watches={}, checked=iso(now))
+                            save_state(doc)
+            ended = now + (clock() - t0)
+            problem = outcome in ("gh", "unreachable")
+            same = problem and prev.get("outcome") == outcome and prev.get("since")
+            record.update(ended=iso(ended), outcome=outcome, reason=reason, checked=done, left=left,
+                          source_left=source_left,
+                          since=(prev["since"] if same else iso(now)) if problem else None)
+            _save_run(record)
+        else:
+            ended = now + (clock() - t0)
         tail = {"ok": "", "budget": "; stopped at the time limit, %d left for the next run" % left,
                 "gh": "; stopped, gh cannot run (%s)" % reason,
                 "unreachable": "; stopped, GitHub unreachable (%s), %d left" % (reason, left)}[outcome]
-        _say(out, "watch run ended %s: %s checked%s" % (_local(ended), data.plural(done, "watch", "watches"), tail))
+        if source_left:
+            tail += "; %d sources left for the next run" % source_left
+        _say(out, "watch run ended %s: %s checked%s" % (
+            _local(ended), data.plural(done, "watch", "watches"), tail))
     return 0
 
 
@@ -1019,7 +1091,7 @@ def print_report(sid, out, now=None, paths=None):
         return 0
     total = 0
     declared = {}
-    for sf in _status_files(paths or data.default_paths(), out):
+    for sf in _status_files(paths or data.default_paths(), io.StringIO()):
         if sf["sessionId"] == sid:
             try:
                 declared = {watch_key(w): w for w in validate(sf.get("watches") or [])}
@@ -1041,8 +1113,9 @@ def print_report(sid, out, now=None, paths=None):
                 print("%s: stale; browser source has not been stored after four intervals" % label, file=out)
                 total += 1
             elif flag == "due" or ws.get("due"):
-                if w.get("expect", "html") != "html" and not w.get("downloads_approved"):
-                    print("export needs the owner's approval (downloads_approved): %s" % label, file=out)
+                from . import sources
+                if not sources.download_approved(w):
+                    print("export needs the owner's approval in settings.toml [watch.downloads]: %s" % label, file=out)
                 else:
                     print("due to fetch: %s (%s)%s: open it in the browser, save the page or export the file, "
                           "then run: fleetwatch watch store %s <file>" % (
@@ -1052,8 +1125,8 @@ def print_report(sid, out, now=None, paths=None):
                 if not isinstance(event, dict) or event.get("state") not in ("new", "changed") or \
                         data.to_epoch(event.get("time")) is None:
                     continue
-                count = ws.get("rows_new")
-                detail = ("; %d new rows past key %s" % (count, data.clean(ws.get("rows_past"))[:100])
+                count = event.get("rows_new")
+                detail = ("; %d new rows since the last fetch" % count
                           if isinstance(count, int) and not isinstance(count, bool) and count >= 0 else "")
                 command = "" if w.get("sensitive") else "; fleetwatch watch history %s --diff" % label
                 print("%s: %s at %s%s%s" % (label, event["state"], iso(data.to_epoch(event["time"])),
@@ -1068,9 +1141,14 @@ def print_report(sid, out, now=None, paths=None):
                     total += 1
                 elif child.get("due"):
                     from . import sources
-                    child_w = sources.child_watch(w)
-                    if child_w["expect"] != "html" and not w.get("downloads_approved"):
-                        print("export needs the owner's approval (downloads_approved): %s" % child_label, file=out)
+                    try:
+                        sources.validate(w, sid, doc.get("session"))
+                        link = sources.follow_candidate(w, Path(w["dest"]).read_bytes())
+                        child_w = sources.child_watch(w, link) if link else None
+                    except (ValueError, OSError):
+                        child_w = None
+                    if child_w is None or not sources.download_approved(child_w):
+                        print("export needs the owner's approval in settings.toml [watch.downloads]: %s" % child_label, file=out)
                     else:
                         print("due to fetch: %s (linked from %s): open the linked file in the browser, "
                               "save or export it, then run: fleetwatch watch store %s <file>" % (
@@ -1084,6 +1162,10 @@ def print_report(sid, out, now=None, paths=None):
                     label[:92] + "-follow", event["state"], iso(data.to_epoch(event["time"])),
                     label[:92] + "-follow"), file=out)
                 total += 1
+            if w.get("follow") and child.get("flag") in ("gone", "blocked", "failed", "invalid", "index_pending"):
+                print("%s: %s%s" % (child_label, child["flag"],
+                                     "; %s" % child.get("reason") if child.get("reason") else ""), file=out)
+                total += 1
             if ws.get("link_changed"):
                 print("%s: now links to a different file" % label, file=out)
                 total += 1
@@ -1093,8 +1175,9 @@ def print_report(sid, out, now=None, paths=None):
             if flag in ("new", "changed") and not ws.get("events"):
                 print("%s: %s; fleetwatch watch history %s --diff" % (label, flag, label), file=out)
                 total += 1
-            elif flag in ("gone", "blocked"):
-                print("%s: %s%s" % (label, flag, "; gone at source, needs a new URL" if flag == "gone" else ""), file=out)
+            elif flag in ("gone", "blocked", "failed", "invalid"):
+                print("%s: %s%s" % (label, flag, "; gone at source, needs a new URL" if flag == "gone"
+                                          else "; %s" % ws.get("reason") if ws.get("reason") else ""), file=out)
                 total += 1
             continue
         if not isinstance(ws, dict) or ws.get("kind") not in KINDS or not valid_repo(ws.get("repo")):
@@ -1124,21 +1207,34 @@ def ack(sid, repo=None, kind=None):
     with locked(sid):
         doc = load_state(sid)
         for ws in doc["watches"].values():
-            if repo and (ws.get("label") if ws.get("kind") == "source" else ws.get("repo", "")).lower() != repo.lower():
+            child_only = (ws.get("kind") == "source" and repo and isinstance(ws.get("label"), str)
+                          and repo.lower() == (ws["label"][:92] + "-follow").lower())
+            if repo and not child_only and (ws.get("label") if ws.get("kind") == "source"
+                                            else ws.get("repo", "")).lower() != repo.lower():
                 continue
             if kind and ws.get("kind") != kind:
+                continue
+            if child_only:
+                child = ws.get("child")
+                if isinstance(child, dict):
+                    cleared += len(child.get("events") or [])
+                    child["events"] = []
+                    if child.get("flag") in ("new", "changed"):
+                        child["flag"] = None
                 continue
             cleared += len(ws.get("flags") or [])
             ws["flags"] = []
             if ws.get("kind") == "source":
-                cleared += max(1, len(ws.get("events") or [])) if ws.get("flag") else len(ws.get("events") or [])
-                ws["flag"] = None
+                cleared += len(ws.get("events") or [])
+                if ws.get("flag") in ("new", "changed"):
+                    ws["flag"] = None
                 ws["events"] = []
                 ws.pop("link_changed", None)
                 if isinstance(ws.get("child"), dict):
                     cleared += len(ws["child"].get("events") or [])
                     ws["child"]["events"] = []
-                    ws["child"]["flag"] = None
+                    if ws["child"].get("flag") in ("new", "changed"):
+                        ws["child"]["flag"] = None
         if cleared:
             save_state(doc)
     return cleared
@@ -1156,10 +1252,14 @@ def build_parser():
                     "store LABEL FILE: validate a browser copy. store LABEL --needs-signin: pause prompts; "
                     "--resume: allow them again. history LABEL [--show VERSION] [--diff [A] [B]]: "
                     "read stored versions. report: this session's flags. ack: clear flags.")
-    p.add_argument("verb", choices=("run", "report", "ack", "schedule"))
+    p.add_argument("verb", choices=("run", "report", "ack", "schedule", "store", "history"))
     p.add_argument("rest", nargs="*", help="run --now: source labels; ack: optional owner/name or source label")
     p.add_argument("--kind", help="ack: only this kind")
     p.add_argument("--now", action="store_true", help="run: fetch this session's sources immediately")
+    p.add_argument("--needs-signin", action="store_true")
+    p.add_argument("--resume", action="store_true")
+    p.add_argument("--show")
+    p.add_argument("--diff", nargs="*", metavar="VERSION")
     p.add_argument("--sessions-dir")
     p.add_argument("--status-dir")
     return p
@@ -1170,70 +1270,6 @@ def main(argv, out=None, err=None, ppids=None, start_pid=None):
     if argv[:1] == ["schedule"]:
         from . import schedule
         return schedule.main(argv[1:], out, schedule.WATCH)
-    if argv[:1] in (["store"], ["history"]):
-        from . import sources, write_status
-        cmd = argv[0]
-        special = argparse.ArgumentParser(prog="fleetwatch watch " + cmd)
-        special.add_argument("label")
-        if cmd == "store":
-            special.add_argument("file", nargs="?")
-            special.add_argument("--needs-signin", action="store_true")
-            special.add_argument("--resume", action="store_true")
-        else:
-            special.add_argument("--show")
-            special.add_argument("--diff", nargs="*", metavar="VERSION")
-        try:
-            a = special.parse_args(argv[1:])
-            paths = data.default_paths()
-            _name, sid = write_status.find_session(paths["sessions"], data.Ancestry(paths.get("ps")) if ppids is None
-                                                   else ppids, os.getpid() if start_pid is None else start_pid)
-            if cmd == "history":
-                return sources.history(sid, a.label, a.show, a.diff, out)
-            sf = next(sf for sf in _status_files(paths, out) if sf["sessionId"] == sid)
-            declared = [w for w in validate(sf.get("watches") or []) if w["kind"] == "source"]
-            parent = next((w for w in declared if w.get("follow") and
-                           sources.child_watch(w)["label"] == a.label), None)
-            child = not any(w["label"] == a.label for w in declared) and parent is not None
-            w = sources.child_watch(parent) if child else next(w for w in declared if w["label"] == a.label)
-            sources.validate(w, sid)
-            with locked(sid):
-                doc = load_state(sid)
-                key = watch_key(parent if child else w)
-                parent_state = doc["watches"].get(key) or new_watch_state(parent if child else w)
-                ws = (parent_state.get("child") or new_watch_state(w)) if child else parent_state
-                if a.needs_signin:
-                    if w.get("method") != "browser":
-                        raise ValueError("--needs-signin applies to browser sources")
-                    if a.file or a.resume:
-                        raise ValueError("--needs-signin takes no file or --resume")
-                    ws.update(state="needs-signin", flag="needs-signin", due=False)
-                    state = "needs-signin"
-                elif a.resume:
-                    if w.get("method") != "browser":
-                        raise ValueError("--resume applies to browser sources")
-                    if a.file:
-                        raise ValueError("--resume takes no file")
-                    ws.update(state="due", flag="due", due=True)
-                    state = "due"
-                else:
-                    if not a.file:
-                        raise ValueError("give a file to store")
-                    with open(a.file, "rb") as fh:
-                        raw = fh.read()
-                    state = sources.process(w, ws, sid, time.time(), raw=raw, session_name=sf["session"])
-                    if state in ("new", "changed", "unchanged") and w.get("follow"):
-                        sources.follow(w, ws, sid, time.time(), session_name=sf["session"], page=raw)
-                if child:
-                    parent_state["child"] = ws
-                    doc["watches"][key] = parent_state
-                else:
-                    doc["watches"][key] = ws
-                save_state(doc)
-            print("%s: %s" % (a.label, state), file=out)
-            return 0
-        except (ValueError, StopIteration, OSError, write_status.StatusError) as e:
-            print("fleetwatch watch %s: %s" % (cmd, e), file=err)
-            return 2
     try:
         args = build_parser().parse_intermixed_args(argv)
     except SystemExit as e:
@@ -1242,6 +1278,90 @@ def main(argv, out=None, err=None, ppids=None, start_pid=None):
     for key, val in (("sessions", args.sessions_dir), ("status", args.status_dir)):
         if val:
             paths[key] = val
+    if args.verb in ("store", "history"):
+        from . import sources, write_status
+        cmd = args.verb
+        if not args.rest or len(args.rest) > (2 if cmd == "store" else 1):
+            print("fleetwatch watch %s: give a source label%s" %
+                  (cmd, " and optional file" if cmd == "store" else ""), file=err)
+            return 2
+        label = args.rest[0]
+        try:
+            name, sid = write_status.find_session(
+                paths["sessions"], data.Ancestry(paths.get("ps")) if ppids is None else ppids,
+                os.getpid() if start_pid is None else start_pid)
+            if cmd == "history":
+                return sources.history(sid, label, args.show, args.diff, out, paths)
+            sf = next((sf for sf in _status_files(paths, io.StringIO()) if sf["sessionId"] == sid), None)
+            if sf is None:
+                raise ValueError("no status file for this session")
+            declared = [w for w in validate(sf.get("watches") or []) if w["kind"] == "source"]
+            parent = next((w for w in declared if w.get("follow") and
+                           sources.child_watch(w)["label"] == label), None)
+            child = not any(w["label"] == label for w in declared) and parent is not None
+            if child:
+                sources.validate(parent, sid, name)
+                link = sources.follow_candidate(parent, Path(parent["dest"]).read_bytes())
+                if not link:
+                    raise ValueError("linked source URL is unavailable")
+                w = sources.child_watch(parent, link)
+            else:
+                w = next((w for w in declared if w["label"] == label), None)
+            if w is None:
+                raise ValueError("unknown source label %s for this session" % label)
+            sources.validate(w, sid, name)
+            file = args.rest[1] if len(args.rest) > 1 else None
+            if cmd == "store" and not (file or args.needs_signin or args.resume):
+                raise ValueError("give a file to store")
+            if file and (args.needs_signin or args.resume):
+                raise ValueError("--needs-signin and --resume take no file")
+            if args.needs_signin and args.resume:
+                raise ValueError("choose --needs-signin or --resume")
+            if (args.needs_signin or args.resume) and w.get("method") != "browser":
+                raise ValueError("sign-in controls apply to browser sources")
+            if file and w.get("method") == "browser" and not sources.download_approved(w):
+                raise ValueError("export needs the owner's approval in settings.toml [watch.downloads]")
+            raw = Path(file).read_bytes() if file else None
+            child_payload = None
+            child_reason = None
+            if raw is not None and w.get("follow") and w.get("method", "curl") != "browser":
+                link = sources.follow_candidate(w, raw)
+                if link:
+                    child_w = sources.child_watch(dict(w, _follow_host=sources.urlparse(w["url"]).netloc), link)
+                    try:
+                        child_payload = sources.fetch(child_w)
+                    except sources.RedirectedOffHost:
+                        child_payload, child_reason = (403, b""), "redirected off host"
+                    except Exception as e:
+                        child_payload, child_reason = (0, b""), str(e) or "fetch failed"
+            with locked(sid):
+                doc = load_state(sid)
+                key = watch_key(parent if child else w)
+                parent_state = doc["watches"].get(key) or new_watch_state(parent if child else w)
+                ws = (parent_state.get("child") or new_watch_state(w)) if child else parent_state
+                if args.needs_signin:
+                    ws.update(state="needs-signin", flag="needs-signin", due=False)
+                    state = "needs-signin"
+                elif args.resume:
+                    ws.update(state="due", flag="due", due=True, due_since=iso(time.time()))
+                    state = "due"
+                else:
+                    state = sources.process(w, ws, sid, time.time(), raw=raw, session_name=name)
+                    if state in ("new", "changed", "unchanged") and w.get("follow"):
+                        sources.follow(w, ws, sid, time.time(), session_name=name, page=raw,
+                                       child_payload=child_payload, child_reason=child_reason)
+                if child:
+                    parent_state["child"] = ws
+                    doc["watches"][key] = parent_state
+                else:
+                    doc["watches"][key] = ws
+                doc.update(session=name, owner_state=doc.get("owner_state") or "stopped")
+                save_state(doc)
+            print("%s: %s" % (label, state), file=out)
+            return 0
+        except (ValueError, OSError, WatchError, write_status.StatusError) as e:
+            print("fleetwatch watch %s: %s" % (cmd, e), file=err)
+            return 2
     if args.verb == "run":
         if args.rest and not args.now:
             print("fleetwatch watch run: labels require --now", file=err)
@@ -1256,8 +1376,12 @@ def main(argv, out=None, err=None, ppids=None, start_pid=None):
                 return e.code
             if args.rest:
                 sf = next((sf for sf in _status_files(paths, out) if sf["sessionId"] == sid), None)
-                labels = {w["label"] for w in validate((sf or {}).get("watches") or [])
-                          if w["kind"] == "source"}
+                try:
+                    labels = {w["label"] for w in validate((sf or {}).get("watches") or [])
+                              if w["kind"] == "source"}
+                except WatchError as e:
+                    print("fleetwatch watch run: %s" % e, file=err)
+                    return 2
                 missing = set(args.rest) - labels
                 if missing:
                     print("fleetwatch watch run: unknown source label %s" % ", ".join(sorted(missing)), file=err)

@@ -179,7 +179,7 @@ def _check_upcoming_shape(x):
                           % (data.clean(str(kind)), ", ".join(sorted(data.KINDS))))
 
 
-def validate(payload):
+def validate(payload, sid=None, session_name=None):
     """The cleaned fields of a status payload. Malformed input raises StatusError."""
     if not isinstance(payload, dict):
         raise StatusError("the payload must be a JSON object")
@@ -253,7 +253,12 @@ def validate(payload):
         elif key == "watches":
             try:
                 out[key] = watches.validate(val)
-            except watches.WatchError as exc:
+                if sid:
+                    from . import sources
+                    for watch in out[key]:
+                        if watch["kind"] == "source":
+                            sources.validate(watch, sid, session_name)
+            except (watches.WatchError, ValueError) as exc:
                 raise StatusError(str(exc)) from None
         elif key == "scope":
             out[key] = validate_scope(val)
@@ -463,7 +468,9 @@ def current(folder, name, sid, sessions_dir=None, taken=None, aside=None, caller
 
 
 def _watch_ident(w):
-    return (w.get("kind"), w.get("repo").lower() if isinstance(w.get("repo"), str) else w.get("repo"))
+    if not isinstance(w, dict):
+        return None
+    return watches.watch_key(w) if w.get("kind") == "source" or isinstance(w.get("repo"), str) else None
 
 
 def carry(stopped, doc):
@@ -1073,7 +1080,7 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
             payload = json.loads(raw)
         except ValueError as exc:
             raise StatusError("stdin is not valid JSON (%s)" % data.clean(exc)[:60]) from None
-        doc = build_document(validate(payload), name, sid, now)
+        doc = build_document(validate(payload, sid, name), name, sid, now)
         with locked(paths["status"]):
             taken, aside = [], []
             old = current(paths["status"], name, sid, paths["sessions"], taken, aside,

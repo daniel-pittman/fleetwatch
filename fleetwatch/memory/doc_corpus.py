@@ -1029,6 +1029,9 @@ def discover(spec, opts=None, skipped=None, private_path_re=None, never=None, ex
         for p in sorted(base.glob(pattern)):
             if not p.is_file() or p in seen:
                 continue
+            from fleetwatch import settings as fleet_settings
+            if p.resolve().is_relative_to(Path(fleet_settings.state_dir()).resolve()):
+                continue
             rel = p.relative_to(base)
             if any(part in SKIP_DIRS or part.startswith(".") for part in rel.parts):
                 continue
