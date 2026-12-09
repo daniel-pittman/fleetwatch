@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from datetime import datetime
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -66,10 +67,16 @@ class SourceTests(unittest.TestCase):
         folder.mkdir()
         (folder / "settings.toml").write_text('[watch.fetchers]\nother = "/opt/example/fetch"\n')
         watches.validate([bad])
+        from fleetwatch import dependencies
+        self.assertIn("/opt/example/fetch", {tool.name for tool in dependencies.inventory()})
         with self.assertRaisesRegex(watches.WatchError, "absolute"):
             watches.validate([dict(self.w, dest="relative.html")])
         with self.assertRaisesRegex(watches.WatchError, "never-index"):
             watches.validate([dict(self.w, dest=str(self.root / "roster" / "page.html"), index=True)])
+        with self.assertRaisesRegex(watches.WatchError, "unknown key 'repo'"):
+            watches.validate([dict(self.w, repo="example-org/widget")])
+        with self.assertRaisesRegex(watches.WatchError, "omit text"):
+            watches.validate([dict(self.w, sensitive=True, text=str(self.root / "reference" / "copy.txt"))])
 
     def test_curl_and_wget_command_shapes(self):
         with mock.patch.object(sources.shutil, "which", return_value="/usr/bin/curl"), \
@@ -127,6 +134,11 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(sources.process(w, self.ws, SID, 1000, raw=first), "new")
         self.assertEqual(sources.process(w, self.ws, SID, 2000, raw=second), "unchanged")
 
+    def test_html_region_fallback_and_id(self):
+        page = b'<html><body><script>noise</script><article id="content">Rule<br>Second</article></body></html>'
+        self.assertEqual(sources.extract(page, self.w), "Rule Second")
+        self.assertEqual(sources.extract(page, dict(self.w, extract="#content")), "Rule Second")
+
     def test_csv_rows_and_sensitive(self):
         w = dict(self.w, expect="csv", rows_key="id", sensitive=True)
         self.routes["/rules"] = (200, b"id,value\n1,A\n2,B\n")
@@ -177,12 +189,47 @@ class SourceTests(unittest.TestCase):
             sources.follow(w, self.ws, SID, 2000, fetcher=self.fetcher, page=captured[0])
         self.assertTrue(self.ws["link_changed"])
 
+    def test_browser_follow_is_manual_and_child_can_be_stored(self):
+        from fleetwatch import write_status
+        w = dict(self.w, method="browser", follow={"link": r"current\.pdf",
+                                                  "dest": str(self.root / "reference" / "current.pdf")})
+        page = b'<body><a href="/current.pdf">Current</a></body>'
+        sources.process(w, self.ws, SID, 1000, raw=page)
+        forbidden = mock.Mock(side_effect=AssertionError("browser child must not fetch"))
+        self.assertEqual(sources.follow(w, self.ws, SID, 1000, fetcher=forbidden, page=page), "due")
+        forbidden.assert_not_called()
+        paths = {k: str(self.root / k) for k in ("sessions", "status", "jobs", "projects")}
+        for path in paths.values():
+            Path(path).mkdir(exist_ok=True)
+        (Path(paths["status"]) / "example-session.json").write_text(json.dumps({
+            "session": "Example Session", "sessionId": SID, "updated": "2026-12-01T00:00:00Z", "watches": [w]}))
+        doc = watches.empty_state(SID)
+        doc["watches"]["source:rules"] = self.ws
+        watches.save_state(doc)
+        report = io.StringIO()
+        watches.print_report(SID, report, paths=paths)
+        self.assertIn("export needs the owner's approval (downloads_approved): rules-follow", report.getvalue())
+        saved = self.root / "saved.pdf"
+        saved.write_bytes(document_fixture("pdf"))
+        with mock.patch.object(data, "default_paths", return_value=paths), \
+             mock.patch.object(write_status, "find_session", return_value=("Example Session", SID)), \
+             mock.patch("fleetwatch.memory.doc_corpus.to_markdown", return_value="PDF text"):
+            out = io.StringIO()
+            self.assertEqual(watches.main(["store", "rules-follow", str(saved)], out=out), 0)
+            self.assertIn("rules-follow: new", out.getvalue())
+        self.assertEqual((self.root / "reference" / "current.pdf").read_bytes(), saved.read_bytes())
+
     def test_due_windows_and_signin(self):
         self.assertTrue(sources.due(self.w, self.ws, 100000))
         self.ws["state"] = "needs-signin"
         self.assertFalse(sources.due(self.w, self.ws, 100000, force=True))
         self.ws["state"] = "due"
         self.assertTrue(sources.due(self.w, self.ws, 100000, force=True))
+        window = dict(self.w, **{"from": "2026-12-08", "until": "2026-12-09",
+                                 "hours": "08:00-18:00", "days": "mon-fri"})
+        self.assertTrue(sources.due(window, self.ws, datetime(2026, 12, 8, 9).timestamp()))
+        self.assertFalse(sources.due(window, self.ws, datetime(2026, 12, 8, 19).timestamp()))
+        self.assertFalse(sources.due(window, self.ws, datetime(2026, 12, 10, 9).timestamp()))
 
     def test_index_failure_retries_without_overwriting(self):
         w = dict(self.w, index=True)
@@ -286,6 +333,10 @@ class SourceTests(unittest.TestCase):
                 self.assertEqual(watches.main(["run", "--now", "rules"], out=output), 0)
                 self.assertIn("source:rules · changed", output.getvalue())
         self.assertEqual(Path(browser["dest"]).read_text(), "<main>Exported</main>")
+        self.assertGreater(watches.ack(SID, "rules"), 0)
+        report = io.StringIO()
+        watches.print_report(SID, report, paths=paths)
+        self.assertNotIn("rules: changed at", report.getvalue())
 
 
 if __name__ == "__main__":

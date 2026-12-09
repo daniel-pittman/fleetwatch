@@ -357,7 +357,10 @@ def _rows(raw, w):
         key = head[col] if col < len(head) else key
     if key not in head:
         raise ValueError("rows_key column is missing")
-    return [str(row.get(key, "")) for row in rows if row.get(key) not in (None, "")]
+    keys = [str(row.get(key, "")) for row in rows if row.get(key) not in (None, "")]
+    if len(keys) != len(set(keys)):
+        raise ValueError("rows_key values must be unique")
+    return keys
 
 
 def _refresh_file(target, sid, indexer, session_name=None):
@@ -385,7 +388,8 @@ def process(w, ws, sid, now, raw=None, status=200, fetcher=None, indexer=None, s
     if capture is not None:
         capture.append(raw)
     outcome = "gone" if status in (404, 410) else "blocked" if status in (403, 429) else "failed" if status != 200 else None
-    if outcome is None and CHALLENGE.search(raw.decode("utf-8", "replace")):
+    if outcome is None and (w.get("expect", "html") in ("html", "text") or raw.lstrip().startswith(b"<")) \
+            and CHALLENGE.search(raw.decode("utf-8", "replace")):
         outcome = "blocked"
     try:
         if outcome is None:
@@ -477,6 +481,20 @@ def process(w, ws, sid, now, raw=None, status=200, fetcher=None, indexer=None, s
     return state
 
 
+def child_watch(parent, url=None):
+    """The fixed destination and inherited method for a landing page's linked child."""
+    spec = parent["follow"]
+    ext = Path(urlparse(url or spec["dest"]).path).suffix.lower().lstrip(".") or \
+        Path(spec["dest"]).suffix.lower().lstrip(".")
+    child = {"kind": "source", "label": parent["label"][:92] + "-follow",
+             "url": url or parent["url"], "dest": spec["dest"],
+             "expect": ext if ext in EXPECT else "text", "index": parent.get("index", True),
+             "method": parent.get("method", "curl"), "sensitive": parent.get("sensitive", False)}
+    if spec.get("text"):
+        child["text"] = spec["text"]
+    return child
+
+
 def follow(w, ws, sid, now, fetcher=None, indexer=None, session_name=None, page=None):
     """Fetch the first same-host link matching the declared expression into a fixed child path."""
     spec = w.get("follow")
@@ -491,18 +509,23 @@ def follow(w, ws, sid, now, fetcher=None, indexer=None, session_name=None, page=
                  and urlparse(urljoin(w["url"], href)).scheme in ("http", "https")), None)
     if not link:
         return None
-    ext = Path(urlparse(link).path).suffix.lower().lstrip(".")
-    child = {"kind": "source", "label": (w["label"][:92] + "-follow"), "url": link, "dest": spec["dest"],
-             "expect": ext if ext in EXPECT else "text", "index": w.get("index", True),
-             "sensitive": w.get("sensitive", False)}
-    if spec.get("text"):
-        child["text"] = spec["text"]
+    child = child_watch(w, link)
     link_hash = hashlib.sha256(link.encode()).hexdigest()
     prior = ws.get("follow_link_hash")
-    outcome = process(child, ws.setdefault("child", {"label": child["label"], "state": None,
-                                                 "changed_at": None, "fetched_at": None, "due": False,
-                                                 "flag": None, "hash": None}), sid, now,
-                      fetcher=fetcher, indexer=indexer, session_name=session_name)
+    child_state = ws.setdefault("child", {"label": child["label"], "state": None,
+                                         "changed_at": None, "fetched_at": None, "due": False,
+                                         "flag": None, "hash": None})
+    if child["method"] == "browser":
+        if child_state.get("state") == "needs-signin":
+            outcome = "needs-signin"
+        elif prior != link_hash or child_state.get("fetched_at") is None:
+            child_state.update(state="due", flag="due", due=True)
+            outcome = "due"
+        else:
+            outcome = child_state.get("state") or "unchanged"
+    else:
+        outcome = process(child, child_state, sid, now, fetcher=fetcher, indexer=indexer,
+                          session_name=session_name)
     ws["follow_link_hash"] = link_hash
     if prior and prior != link_hash:
         ws["link_changed"] = True
@@ -514,9 +537,19 @@ def history(sid, label, show=None, diff=None, out=None):
     from . import watches
     folder = _history_dir(sid, label)
     versions = sorted(p.stem for p in folder.glob("*.txt") if not p.stem.endswith(".raw"))
-    declared = next((w for sf in watches._status_files(data.default_paths(), io.StringIO())
-                     if sf["sessionId"] == sid for w in sf.get("watches") or []
-                     if w.get("kind") == "source" and w.get("label") == label), None)
+    declared = None
+    for sf in watches._status_files(data.default_paths(), io.StringIO()):
+        if sf["sessionId"] != sid:
+            continue
+        for w in sf.get("watches") or []:
+            if w.get("kind") != "source":
+                continue
+            if w.get("label") == label:
+                declared = w
+                break
+            if w.get("follow") and child_watch(w)["label"] == label:
+                declared = child_watch(w)
+                break
     if declared and declared.get("sensitive"):
         raise ValueError("sensitive sources have no history")
     if declared and declared.get("rows_key") and diff is not None:

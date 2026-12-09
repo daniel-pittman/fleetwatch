@@ -139,6 +139,10 @@ def validate(value):
             raise WatchError("bad watch: %s on %s is listed twice" % ident)
         seen.add(ident)
         out.append(dict(x))
+    labels = {w["label"].lower() for w in out if w["kind"] == "source"}
+    for w in out:
+        if w["kind"] == "source" and w.get("follow") and w["label"][:92].lower() + "-follow" in labels:
+            raise WatchError("bad watch: follow child label collides with another source label")
     return out
 
 
@@ -1055,13 +1059,29 @@ def print_report(sid, out, now=None, paths=None):
                                                detail, command), file=out)
                 total += 1
             child = ws.get("child") or {}
+            if w.get("follow") and isinstance(child, dict):
+                child_label = label[:92] + "-follow"
+                if child.get("state") == "needs-signin":
+                    print("blocked: needs sign-in; ask the owner to sign in, then run "
+                          "fleetwatch watch store %s --resume" % child_label, file=out)
+                    total += 1
+                elif child.get("due"):
+                    from . import sources
+                    child_w = sources.child_watch(w)
+                    if child_w["expect"] != "html" and not w.get("downloads_approved"):
+                        print("export needs the owner's approval (downloads_approved): %s" % child_label, file=out)
+                    else:
+                        print("due to fetch: %s (linked from %s): open the linked file in the browser, "
+                              "save or export it, then run: fleetwatch watch store %s <file>" % (
+                                  child_label, w["url"], child_label), file=out)
+                    total += 1
             for event in child.get("events") or []:
                 if not isinstance(event, dict) or event.get("state") not in ("new", "changed") or \
                         data.to_epoch(event.get("time")) is None:
                     continue
                 print("%s: %s at %s; fleetwatch watch history %s --diff" % (
-                    label + "-follow", event["state"], iso(data.to_epoch(event["time"])),
-                    label + "-follow"), file=out)
+                    label[:92] + "-follow", event["state"], iso(data.to_epoch(event["time"])),
+                    label[:92] + "-follow"), file=out)
                 total += 1
             if ws.get("link_changed"):
                 print("%s: now links to a different file" % label, file=out)
@@ -1169,12 +1189,17 @@ def main(argv, out=None, err=None, ppids=None, start_pid=None):
             if cmd == "history":
                 return sources.history(sid, a.label, a.show, a.diff, out)
             sf = next(sf for sf in _status_files(paths, out) if sf["sessionId"] == sid)
-            w = next(w for w in validate(sf.get("watches") or []) if w["kind"] == "source" and w["label"] == a.label)
+            declared = [w for w in validate(sf.get("watches") or []) if w["kind"] == "source"]
+            parent = next((w for w in declared if w.get("follow") and
+                           sources.child_watch(w)["label"] == a.label), None)
+            child = not any(w["label"] == a.label for w in declared) and parent is not None
+            w = sources.child_watch(parent) if child else next(w for w in declared if w["label"] == a.label)
             sources.validate(w, sid)
             with locked(sid):
                 doc = load_state(sid)
-                key = watch_key(w)
-                ws = doc["watches"].get(key) or new_watch_state(w)
+                key = watch_key(parent if child else w)
+                parent_state = doc["watches"].get(key) or new_watch_state(parent if child else w)
+                ws = (parent_state.get("child") or new_watch_state(w)) if child else parent_state
                 if a.needs_signin:
                     if w.get("method") != "browser":
                         raise ValueError("--needs-signin applies to browser sources")
@@ -1197,7 +1222,11 @@ def main(argv, out=None, err=None, ppids=None, start_pid=None):
                     state = sources.process(w, ws, sid, time.time(), raw=raw, session_name=sf["session"])
                     if state in ("new", "changed", "unchanged") and w.get("follow"):
                         sources.follow(w, ws, sid, time.time(), session_name=sf["session"], page=raw)
-                doc["watches"][key] = ws
+                if child:
+                    parent_state["child"] = ws
+                    doc["watches"][key] = parent_state
+                else:
+                    doc["watches"][key] = ws
                 save_state(doc)
             print("%s: %s" % (a.label, state), file=out)
             return 0
