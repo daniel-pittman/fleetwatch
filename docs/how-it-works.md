@@ -19,7 +19,8 @@ fleetwatch has three layers. Each one reads less than the one above it needs to 
    while the interactive process supplies the jump terminal. This link works on macOS only because
    the process start time needed to verify it is unavailable on other platforms. The board never changes Claude Code's
    records. What it writes is the status folder (through `write-status`, `status`, board holds and `prune`) and
-   its own two files in the config folder: `state.json`, where it remembers folds, sorts and local fallback holds,
+   its own two files in the config folder: `state.json`, where it remembers folds, sorts, local fallback holds
+   and hidden Resume session IDs,
    and `groups.toml`, when you move a session to another group.
 2. **Session memory** reads transcripts and reference folders, scrubs them, and writes a corpus
    of Markdown files for the engine. It owns the index registry and the trust groups.
@@ -44,11 +45,23 @@ fleetwatch has three layers. Each one reads less than the one above it needs to 
   The view removes held items from every row and count and keeps them for the `u` view. A snooze
   ends on its date; a done hold ends when the item is removed or explicitly undone. The board's
   presets, Monday-first calendar and `status todo edit --snooze` use the same local date rules.
-- **Needs you filter** (`f`) keeps its choice in board memory for this run. It selects matching
-  session rows and their matching tasks, questions or prompts before building project groups,
-  so group counts and the tab count follow the visible rows. Urgent includes overdue to-dos,
-  waiting prompts and sessions in the blocked or waiting states. The all choice also shows
-  Indexes, Watches and Personas; those sections have no matching filter field.
+- **Convert** (`v` on Needs you or Your to-dos) moves a question to a dated to-do after the
+  date picker, or raises a to-do as a question immediately. The owning status file is locked and
+  checked by session ID and name, as for `x`, and the item is found there by its ID (or, for a
+  question without one, its text and time) at its place in the raw list. A Needs-you task row carries
+  the keys its own sessions reported, so it converts only that session's copy; a merged Your to-dos
+  row, a held row, and a to-do of a session Needs you lists as not running (its question would not
+  show) are refused before anything is written. The ID, text, `since` and `moved_from` travel with the item,
+  which gets `converted_at`; a later full write that resends the old form keeps the converted one.
+  The owner's `updated` is not touched. Upcoming items may hold the same optional ISO 8601 `since`
+  as questions.
+- **Tab filters** (`f`) keep one choice per tab in board memory for this run. A restart resets
+  them to all. The board selects source rows before sorting and grouping, so empty groups are
+  omitted and sort, fold and cursor state compose with the filter. The picker counts each option
+  from the current source rows. Tab badges and warnings keep their full counts. Needs you also
+  filters matching tasks, questions or prompts within each session row. Its urgent choice includes
+  overdue to-dos, waiting prompts and sessions in the blocked or waiting states; its all choice
+  includes Indexes, Watches and Personas.
 - **The Settings tab** writes `settings.toml` only when you change an option there, and only the
   options its registry lists (`fleetwatch/settings_edit.py`); paths, trust and protected groups and
   other guard settings are never among them. It edits the one key on the file's text, so comments

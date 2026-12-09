@@ -1,6 +1,7 @@
 """`fleetwatch write-status`: a session writes its own status file, keyed by its stable sessionId."""
 import argparse
 import contextlib
+import copy
 import fcntl
 import glob
 import hashlib
@@ -121,7 +122,8 @@ def validate_scope(value):
     return scope
 
 
-UPCOMING_KEYS = ("what", "due", "kind", "id", "done", "moved_from", "snoozed_until", "done_at")
+UPCOMING_KEYS = ("what", "due", "kind", "id", "since", "done", "moved_from", "snoozed_until", "done_at",
+                 "converted_at")
 DUE_REQUIRED = "every to-do needs a due date (YYYY-MM-DD or an ISO date-time with an offset)"
 # Keys sessions reach for when they mean `due`; naming the fix teaches the session at once
 DUE_SYNONYMS = ("when", "date", "by", "deadline", "due_date", "on")
@@ -204,8 +206,8 @@ def validate(payload):
             qs = []
             for x in val:
                 if isinstance(x, dict):
-                    if set(x) - {"q", "since", "id", "moved_from"}:
-                        raise StatusError("a question object takes only q, since, id and moved_from")
+                    if set(x) - {"q", "since", "id", "moved_from", "converted_at"}:
+                        raise StatusError("a question object takes only q, since, id, moved_from and converted_at")
                     q = {"q": _text(x.get("q"), "question")}
                     if x.get("since") is not None:
                         q["since"] = _when(x["since"], "since")
@@ -213,6 +215,8 @@ def validate(payload):
                         q["id"] = _check_id(x["id"])
                     if "moved_from" in x:
                         q["moved_from"] = _check_moved_from(x["moved_from"])
+                    if "converted_at" in x:
+                        q["converted_at"] = _when(x["converted_at"], "converted_at")
                     qs.append(q)
                 else:
                     qs.append(_text(x, "question"))
@@ -233,10 +237,14 @@ def validate(payload):
                     clean_item["due"] = x["due"]
                 if "id" in x:
                     clean_item["id"] = x["id"]
+                if x.get("since") is not None:
+                    clean_item["since"] = _when(x["since"], "since")
                 if x.get("done"):
                     clean_item["done"] = True
                 if "moved_from" in x:
                     clean_item["moved_from"] = _check_moved_from(x["moved_from"])
+                if "converted_at" in x:
+                    clean_item["converted_at"] = _when(x["converted_at"], "converted_at")
                 for hold_field in ("snoozed_until", "done_at"):
                     if hold_field in x:
                         clean_item[hold_field] = x[hold_field]
@@ -856,6 +864,8 @@ def carry_ids(old, doc):
     held_up = {x["id"]: x for x in prior_up if isinstance(x, dict) and x.get("id")} if isinstance(prior_up, list) else {}
     for entry in upcoming:
         if isinstance(entry, dict) and entry.get("id") in held_up:
+            if "since" not in entry and "since" in held_up[entry["id"]]:
+                entry["since"] = held_up[entry["id"]]["since"]
             for hold_field in ("snoozed_until", "done_at"):
                 stored = held_up[entry["id"]]
                 if hold_field in stored and (hold_field != "snoozed_until" or
@@ -867,6 +877,52 @@ def carry_ids(old, doc):
     for entry in questions:
         if isinstance(entry, dict) and entry.get("id") in stamps and "moved_from" not in entry:
             entry["moved_from"] = stamps[entry["id"]]
+
+
+def _text_of(entry, text_key):
+    raw = entry.get(text_key) if isinstance(entry, dict) else entry
+    return data.clean(raw).strip().casefold() if isinstance(raw, str) else ""
+
+
+def keep_conversions(old, doc, drops):
+    """Keep each item another writer converted (it carries `converted_at`) in its converted form when
+    a full write resends it in its old form: the same ID, or the same text when the resent entry has
+    no ID. The resent entry is left out and the stored item kept, as snooze and done survive a full
+    write. A `--drop` that names the converted item lets the write through unchanged. Returns (the
+    selectors no converted question consumed, one note per kept item)."""
+    rest, notes = list(drops), []
+    if not isinstance(old, dict):
+        return rest, notes
+    for field, other, noun, text_key, other_key, verb in (
+            ("questions", "upcoming", "question", "q", "what", "answer it"),
+            ("upcoming", "questions", "to-do", "what", "q", "finish it")):
+        stored = old.get(field)
+        for item in stored if isinstance(stored, list) else []:
+            if not isinstance(item, dict) or not item.get("converted_at") or not item.get("id"):
+                continue
+            ident, text = item["id"], _text_of(item, text_key)
+            named = [s for s in drops if s == ident or s.casefold() == text]
+            if named:
+                # A converted to-do's --drop is for guard_changes; a moved question's for _guard_moved_questions.
+                if field == "questions" and not item.get("moved_from"):
+                    rest = [s for s in rest if s not in named]
+                continue
+            resent = doc.get(other)
+            if not isinstance(resent, list):
+                continue
+            stale = [i for i, x in enumerate(resent) if (isinstance(x, dict) and x.get("id") == ident) or
+                     (not (isinstance(x, dict) and x.get("id")) and _text_of(x, other_key) == text)]
+            if not stale:
+                continue
+            for i in reversed(stale):
+                del resent[i]
+            kept = doc.setdefault(field, [])
+            if not any((isinstance(x, dict) and x.get("id") == ident) or
+                       (not (isinstance(x, dict) and x.get("id")) and _text_of(x, text_key) == text) for x in kept):
+                kept.append(copy.deepcopy(item))
+            notes.append("kept %s as a %s (converted %s); %s or convert it back with fleetwatch status"
+                         % (shown(ident), noun, shown(item["converted_at"][:10]), verb))
+    return rest, notes
 
 
 def _holds(entries, entry):
@@ -1038,12 +1094,13 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
             dropped = max(0, dropped_watches(old, doc) - len(carried.get("watches", [])))
             for field, entries in carried.items():
                 doc[field] = list(doc.get(field, [])) + [x for x in entries if not _holds(doc.get(field, []), x)]
+            drops, kept_notes = keep_conversions(old, doc, args.drop)
             carry_ids(old, doc)
             removed_q = removed_questions(old, doc)
-            removed, warnings = guard_changes(old, doc, args.drop, args.change,
+            removed, warnings = guard_changes(old, doc, drops, args.change,
                                               len(payload.get("upcoming", [])), "remind" in payload)
             doc["upcoming"] = [x for x in doc.get("upcoming", []) if not x.get("done")] if "upcoming" in doc else doc.get("upcoming", [])
-            if "upcoming" not in payload and not taken and not carried.get("upcoming"):
+            if "upcoming" not in payload and not taken and not carried.get("upcoming") and not doc["upcoming"]:
                 doc.pop("upcoming", None)
             waiting_warning = "working_on" in payload and settings.untracked_wait(doc)
             dropped_scope = "scope" not in doc and isinstance(old, dict) and bool(old.get("scope"))
@@ -1054,6 +1111,8 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
                       file=err)
             for warning in warnings:
                 print("fleetwatch write-status: warning: " + warning, file=err)
+            for note in kept_notes:
+                print("fleetwatch write-status: note: " + note, file=err)
             if args.dry_run:
                 print(_document_json(doc), file=out)
                 return 0

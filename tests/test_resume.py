@@ -1,5 +1,6 @@
 """fleetwatch resume and fleetwatch park: the transcript index, the gate, the command line and the Resume tab."""
 import asyncio
+import hashlib
 import io
 import json
 import os
@@ -245,6 +246,232 @@ class MatchTests(unittest.TestCase):
         rows = self.rows("Grant", "Roadmap Writing")
         self.assertEqual(self.names("GRANT", rows), ["Grant"])
         self.assertEqual(self.names("abcdef12-1", rows), ["Roadmap Writing"])
+
+    def test_id_queries_never_fall_through_to_fuzzy_names(self):
+        rows = [{"sid": "abcdef12-0000-dead-beef-000000000001", "name": "abcdef12-0000-dead-beef-000000000001",
+                 "persona": None},
+                {"sid": "abcdef12-0000-dead-beef-000000000002", "name": "abcdef12-0000-dead-beef-000000000002",
+                 "persona": None}]
+        self.assertEqual(resume.match("deadbeef", rows), [])
+        self.assertEqual(len(resume.match("abcdef12", rows)), 2)
+
+    def test_hyphen_ended_id_prefix_beats_a_title_and_matches_case_insensitively(self):
+        wanted = "abcdef12-0000-4000-8000-000000000001"
+        rows = [{"sid": wanted, "name": "Owner", "persona": None},
+                {"sid": "12345678-0000-4000-8000-000000000002",
+                 "name": "abcdef12-planning", "persona": None}]
+        self.assertEqual([e["sid"] for e in resume.match("ABCDEF12-", rows)], [wanted])
+
+    def test_id_query_searches_entries_outside_the_name_pool(self):
+        wanted = {"sid": "abcdef12-0000-4000-8000-000000000001", "name": "Hidden", "persona": None}
+        title = {"sid": "12345678-0000-4000-8000-000000000002", "name": "abcdef12-planning",
+                 "persona": None}
+        self.assertEqual(resume.match("abcdef12-", [title], [wanted, title]), [wanted])
+
+    def test_unmatched_hex_query_finds_only_an_exact_custom_title(self):
+        rows = [{"sid": "12345678-0000-4000-8000-000000000001", "name": "deadbeef",
+                 "source_named": True, "persona": None},
+                {"sid": "23456789-0000-4000-8000-000000000002", "name": "deadbeef planning",
+                 "source_named": True, "persona": None}]
+        self.assertEqual(resume.match("DEADBEEF", rows), rows[:1])
+        self.assertEqual(resume.match("deadbeee", rows), [])
+
+
+class HideSelectionTests(Tree):
+    def test_bulk_preview_skips_startup_migration(self):
+        from fleetwatch import __main__ as cli
+        self.assertTrue(cli._dry_run(["resume", "hide", "--older-than", "30d", "--dry-run"]))
+
+    def test_bulk_preview_does_not_create_config_or_move_legacy_config(self):
+        from fleetwatch import __main__ as cli
+        self.transcript("Old Atlas", mtime=time.time() - 40 * 86400)
+        for i, args in enumerate((("hide", "--older-than", "30d", "--dry-run"),
+                                  ("--dry-run", "hide", "--older-than", "30d"))):
+            home = self.mkdir("preview-home-%d" % i)
+            legacy = os.path.join(home, ".config", "fleet")
+            os.makedirs(legacy)
+            with open(os.path.join(legacy, "settings.toml"), "w") as fh:
+                fh.write("# existing settings\n")
+            new = os.path.join(home, ".config", "fleetwatch")
+            env = dict(os.environ, HOME=home, FLEETWATCH_NO_MIGRATE="")
+            env.pop("FLEETWATCH_CONFIG_DIR", None)
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(data, "default_paths", return_value=self.paths), \
+                    mock.patch.object(data, "build_records", return_value=[]), \
+                    mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
+                code = cli.main(["resume", *args])
+            self.assertEqual(code, 0, err.getvalue())
+            self.assertTrue(os.path.isdir(legacy))
+            self.assertFalse(os.path.lexists(new), args)
+
+    def call(self, *args, held=None):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(data, "default_paths", return_value=self.paths), \
+                mock.patch.object(resume, "load", return_value=resume.load(self.paths)), \
+                mock.patch.object(data, "build_records", return_value=[]), \
+                mock.patch.object(resume, "held_map", return_value=held or {}), \
+                mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
+            code = resume.main(list(args))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_unnamed_hidden_session_unhides_by_id(self):
+        session, _ = self.transcript(None)
+        config.change_resume_hidden([session], True)
+        code, out, err = self.call("unhide", session)
+        self.assertEqual(code, 0, err)
+        self.assertIn("1 session", out)
+        self.assertNotIn(session, config.load_state()[0]["resume_hidden"])
+
+    def test_nonmatching_id_cannot_launch_an_unnamed_session(self):
+        self.transcript(None, session="abcdef12-0000-dead-beef-000000000001")
+        self.transcript(None, session="abcdef12-0000-dead-beef-000000000002", slug="-b")
+        with mock.patch.object(resume, "go", side_effect=AssertionError("launcher reached")):
+            code, _out, err = self.call("deadbeef")
+        self.assertEqual(code, 1)
+        self.assertIn("no custom-named session matches", err)
+
+    def test_board_save_preserves_hidden_ids(self):
+        session, _ = self.transcript("Atlas")
+        config.change_resume_hidden([session], True)
+        state = config.default_state()
+        state["sort"] = {"3": "name"}
+        self.assertTrue(config.save_state(state))
+        self.assertEqual(config.load_state()[0]["resume_hidden"], [session])
+        self.assertEqual(os.listdir(self.cfg), ["state.json"])
+
+    def test_parked_name_is_named_but_bulk_requires_source_title(self):
+        session, _ = self.transcript(None, mtime=time.time() - 3 * 86400)
+        park.park(session, "Parked Atlas", "later")
+        entry = next(e for e in resume.load(self.paths).entries() if e["sid"] == session)
+        self.assertTrue(views.filter_row(views.RESUME_TAB, "named", entry, time.time()))
+        code, out, err = self.call("hide", "--older-than", "1d", "--dry-run")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("Parked Atlas", out)
+
+    def test_bulk_hide_skips_running_and_matches_dry_run(self):
+        old = time.time() - 40 * 86400
+        running, _ = self.transcript("Running Atlas", mtime=old)
+        stopped, _ = self.transcript("Stopped Beacon", slug="-b", mtime=old)
+        background, _ = self.transcript("Background Cedar", slug="-c", mtime=old)
+        held = {running: {"live": True, "job_id": None},
+                background: {"live": False, "job_id": "example-job"}}
+        code, preview, err = self.call("hide", "--older-than", "30d", "--dry-run", held=held)
+        self.assertEqual(code, 0, err)
+        self.assertIn("Stopped Beacon", preview)
+        self.assertIn("skipped running or background sessions:", preview)
+        self.assertIn("Running Atlas", preview)
+        self.assertIn("[running]", preview)
+        self.assertIn("[background session]", preview)
+        self.assertIn("would change 1 session", preview)
+        code, actual, err = self.call("hide", "--older-than", "30d", held=held)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(set(config.load_state()[0]["resume_hidden"]), {stopped})
+        self.assertIn("Stopped Beacon", actual)
+        self.assertNotIn("Running Atlas", actual)
+        self.assertNotIn("Background Cedar", actual)
+
+    def test_bulk_hide_refuses_when_liveness_cannot_be_checked(self):
+        session, _ = self.transcript("Old Atlas", mtime=time.time() - 40 * 86400)
+
+        def unavailable(paths, now, warnings, failed=None):
+            if failed is not None:
+                failed.append("agents")
+            return []
+
+        for args in (("hide", "--older-than", "30d", "--dry-run"),
+                     ("hide", "--older-than", "30d")):
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.object(data, "default_paths", return_value=self.paths), \
+                    mock.patch.object(data, "build_records", side_effect=unavailable), \
+                    mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
+                code = resume.main(list(args))
+            self.assertEqual(code, 1)
+            self.assertIn("liveness could not be checked", out.getvalue() + err.getvalue())
+            self.assertNotIn(session, config.load_state()[0]["resume_hidden"])
+
+    def test_ambiguous_id_prefix_lists_candidates(self):
+        self.transcript("Atlas", session="abcdef12-0000-0000-0000-000000000001")
+        self.transcript("Beacon", session="abcdef12-0000-0000-0000-000000000002", slug="-b")
+        code, _out, err = self.call("hide", "abcdef12")
+        self.assertEqual(code, 2)
+        self.assertIn("Atlas", err)
+        self.assertIn("Beacon", err)
+        self.assertEqual(config.load_state()[0]["resume_hidden"], [])
+
+    def test_hyphen_ended_id_selects_id_for_resume_hide_and_unhide(self):
+        wanted = "abcdef12-0000-4000-8000-000000000001"
+        self.transcript("Owner", session=wanted)
+        twin, _ = self.transcript("abcdef12-planning", slug="-b")
+        with mock.patch.object(resume, "go", return_value=0) as launch:
+            code, _out, err = self.call("ABCDEF12-")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(launch.call_args.args[0]["sid"], wanted)
+        self.assertEqual(self.call("hide", "abcdef12-")[0], 0)
+        self.assertEqual(config.load_state()[0]["resume_hidden"], [wanted])
+        self.assertEqual(self.call("unhide", "abcdef12-")[0], 0)
+        self.assertEqual(config.load_state()[0]["resume_hidden"], [])
+        self.assertNotEqual(twin, wanted)
+
+    def test_id_query_reaches_worktree_entries_but_never_helpers(self):
+        # Helper runs (-p, SDK, sidechains) are left out of scan() for every caller, restore included.
+        worktree = "abcdef12-0000-4000-8000-000000000001"
+        helper = "fedcba98-0000-4000-8000-000000000002"
+        self.transcript("Lane", session=worktree, cwd="/repo/.claude/worktrees/lane")
+        self.transcript("Helper", session=helper, entry="sdk-cli", slug="-b")
+        self.assertEqual(self.call("hide", "abcdef12-")[0], 0)
+        self.assertNotEqual(self.call("hide", "FEDCBA98-")[0], 0)
+        self.assertEqual(config.load_state()[0]["resume_hidden"], [worktree])
+        self.assertNotIn(helper, resume.scan(self.paths))
+
+    def test_park_and_unpark_use_the_id_before_a_similar_title(self):
+        wanted = "abcdef12-0000-4000-8000-000000000001"
+        self.transcript("Owner", session=wanted)
+        twin, _ = self.transcript("abcdef12-planning", slug="-b")
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(data, "default_paths", return_value=self.paths), \
+                mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
+            self.assertEqual(park.main(["abcdef12-", "--note", "waiting"]), 0, err.getvalue())
+        self.assertIn(wanted, park.load())
+        self.assertNotIn(twin, park.load())
+        with mock.patch.object(data, "default_paths", return_value=self.paths), \
+                mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
+            self.assertEqual(park.unpark_main(["ABCDEF12-"]), 0, err.getvalue())
+        self.assertEqual(park.load(), {})
+
+    def test_park_can_select_a_worktree_id(self):
+        wanted = "abcdef12-0000-4000-8000-000000000001"
+        self.transcript("Lane", session=wanted, cwd="/repo/.claude/worktrees/lane")
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(data, "default_paths", return_value=self.paths), \
+                mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
+            code = park.main(["abcdef12-", "--note", "waiting"])
+        self.assertEqual(code, 0, err.getvalue())
+        self.assertIn(wanted, park.load())
+
+    def test_hex_title_resolves_for_resume_hide_and_park(self):
+        wanted, _ = self.transcript("deadbeef")
+        self.transcript("deadbeef planning", slug="-b")
+        with mock.patch.object(resume, "go", return_value=0) as launch:
+            code, _out, err = self.call("DEADBEEF")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(launch.call_args.args[0]["sid"], wanted)
+        self.assertEqual(self.call("hide", "deadbeef")[0], 0)
+        self.assertEqual(config.load_state()[0]["resume_hidden"], [wanted])
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(data, "default_paths", return_value=self.paths), \
+                mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
+            code = park.main(["deadbeef", "--note", "waiting"])
+        self.assertEqual(code, 0, err.getvalue())
+        self.assertIn(wanted, park.load())
+
+    def test_repeated_hide_reports_zero_changed(self):
+        session, _ = self.transcript("Atlas")
+        self.assertEqual(self.call("hide", session)[0], 0)
+        code, out, err = self.call("hide", session)
+        self.assertEqual(code, 0, err)
+        self.assertIn("[hidden]", out)
+        self.assertIn("0 sessions changed; already hidden", out)
 
 
 class GateTests(Tree):
@@ -767,6 +994,66 @@ class StandIns(Tree):
 
 
 class CommandLine(StandIns):
+    def test_hide_unhide_and_hidden_id_resume(self):
+        session, _ = self.transcript("Atlas Plan")
+        self.assertEqual(self.fleetwatch("resume", "hide", "Atlas Plan").returncode, 0)
+        self.assertNotIn("Atlas Plan", self.fleetwatch("resume").stdout)
+        self.assertIn("Atlas Plan", self.fleetwatch("resume", "--hidden").stdout)
+        result = self.fleetwatch("resume", session, "--here")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("is hidden in fleetwatch; resuming it.", result.stdout)
+        self.assertIn(session, config.load_state()[0]["resume_hidden"])
+        self.assertEqual(self.fleetwatch("resume", "unhide", "Atlas Plan").returncode, 0)
+        self.assertIn("Atlas Plan", self.fleetwatch("resume").stdout)
+
+    def test_bulk_dry_run_and_unnamed(self):
+        old, _ = self.transcript("Old Atlas", mtime=time.time() - 40 * 86400)
+        unnamed, _ = self.transcript(None, slug="-b", mtime=time.time() - 40 * 86400)
+        fresh, _ = self.transcript("New Atlas", slug="-c")
+        result = self.fleetwatch("resume", "hide", "--older-than", "30d", "--dry-run")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Old Atlas", result.stdout)
+        self.assertNotIn(unnamed, result.stdout)
+        self.assertEqual(config.load_state()[0]["resume_hidden"], [])
+        result = self.fleetwatch("resume", "hide", "--older-than", "30d", "--unnamed")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(unnamed, result.stdout)
+        self.assertEqual(set(config.load_state()[0]["resume_hidden"]), {old, unnamed})
+        self.assertIn(unnamed, self.fleetwatch("resume", "--hidden").stdout)
+        self.assertNotIn(fresh, config.load_state()[0]["resume_hidden"])
+
+    def test_ambiguous_hide_refuses_and_preserves_files(self):
+        first, path = self.transcript("Same Atlas")
+        second, _ = self.transcript("Same Atlas", slug="-b")
+        folder = os.path.dirname(path)
+        archive_folder = os.path.join(self.paths["archive"], "-proj")
+        os.makedirs(archive_folder)
+        archive_path = os.path.join(archive_folder, first + ".jsonl")
+        with open(path, "rb") as source, open(archive_path, "wb") as target:
+            target.write(source.read())
+        with open(os.path.join(folder, "side-note.txt"), "wb") as fh:
+            fh.write(b"fictional session note\n")
+        def digest(item):
+            with open(item, "rb") as fh:
+                return hashlib.sha256(fh.read()).hexdigest()
+        def folder_digest():
+            h = hashlib.sha256()
+            for name in sorted(os.listdir(folder)):
+                h.update(name.encode())
+                with open(os.path.join(folder, name), "rb") as fh:
+                    h.update(fh.read())
+            return h.hexdigest()
+        before = (digest(path), digest(archive_path), folder_digest())
+        result = self.fleetwatch("resume", "hide", "Same Atlas")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("candidates", result.stderr)
+        self.assertEqual(config.load_state()[0]["resume_hidden"], [])
+        for verb in ("hide", "unhide"):
+            result = self.fleetwatch("resume", verb, first)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((digest(path), digest(archive_path), folder_digest()), before)
+        self.assertNotIn(second, config.load_state()[0]["resume_hidden"])
+
     def test_no_name_lists_newest_first_with_folder_and_date(self):
         self.transcript("Older One", mtime=1000000)
         self.transcript("Newer One", mtime=1700000000, slug="-b")
@@ -843,7 +1130,7 @@ class CommandLine(StandIns):
 
     def test_a_new_window_leaves_parking_to_the_fleetwatch_that_execs(self):
         s, _ = self.transcript(None)                     # listed only because it is parked
-        self.assertEqual(self.fleetwatch("park", s, "--note", "later").returncode, 1)  # not named: no match
+        self.assertEqual(self.fleetwatch("park", s, "--note", "later").returncode, 0)
         park.park(s, "derived-name", "later")
         self.assertEqual(self.fleetwatch("resume", s).returncode, 0)
         self.assertIn(s, park.load())
@@ -949,6 +1236,59 @@ class AppWorld(Tree):
 
 
 class AppTests(AppWorld):
+    def test_hidden_owner_id_does_not_resolve_to_same_named_twin(self):
+        owner, _ = self.transcript("Shared Atlas")
+        twin, _ = self.transcript("Shared Atlas", slug="-b")
+        config.change_resume_hidden([owner], True)
+
+        async def body(app, pilot):
+            self.assertNotIn(owner, app.resume_rows)
+            self.assertEqual(app.owner_of(owner, "Shared Atlas"), ("resume", owner, "Shared Atlas"))
+            self.assertIsNone(app.owner_of("ffffffff-ffff-ffff-ffff-ffffffffffff", "Shared Atlas"))
+            self.assertIn(twin, app.resume_rows)
+        self.drive(body)
+
+    def test_empty_resume_filter_has_guidance(self):
+        self.transcript("Visible Atlas")
+
+        async def body(app, pilot):
+            await pilot.press("f", "x")
+            self.assertEqual(app.lists[views.RESUME_TAB].empty, "Nothing matches; f changes the filter.")
+            self.assertEqual(app.filter_count(views.RESUME_TAB, "hidden"), 0)
+        self.drive(body)
+
+    def test_hide_persists_across_board_restart_and_show_unhide(self):
+        session, _ = self.transcript("Atlas Board")
+
+        async def first(app, pilot):
+            self.assertIn("Atlas Board", self.rows(app))
+            await pilot.press("H")
+            await settle(pilot, lambda: "Atlas Board" not in self.rows(app))
+            self.assertEqual(app.status_text, "hidden; U shows hidden sessions")
+        self.drive(first)
+
+        async def second(app, pilot):
+            self.assertNotIn("Atlas Board", self.rows(app))
+            await pilot.press("U")
+            await settle(pilot, lambda: "Atlas Board" in self.rows(app))
+            self.assertIn("hidden", self.rows(app))
+            await pilot.press("H")
+            await settle(pilot, lambda: "hidden" not in self.rows(app))
+            self.assertIn("Atlas Board", self.rows(app))
+        self.drive(second)
+        self.assertNotIn(session, config.load_state()[0]["resume_hidden"])
+
+    def test_show_hidden_includes_unnamed_bulk_session(self):
+        session, _ = self.transcript(None)
+        config.change_resume_hidden([session], True)
+
+        async def body(app, pilot):
+            self.assertNotIn(session, self.rows(app))
+            await pilot.press("U")
+            await settle(pilot, lambda: session in self.rows(app))
+            self.assertIn("hidden", self.rows(app))
+        self.drive(body)
+
     def test_tab_shows_parked_first_with_notes_and_hides_running(self):
         a, _ = self.transcript("Plain Stopped", mtime=3000000)
         b, _ = self.transcript("Parked Earlier", mtime=1000000, slug="-b")

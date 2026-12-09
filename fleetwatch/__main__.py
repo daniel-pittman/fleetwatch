@@ -10,7 +10,7 @@ def build_parser():
         description="One screen of every Claude session. Live by default on a terminal;\n"
                     "--once prints one snapshot.",
         epilog="commands (run `fleetwatch COMMAND --help` for each):\n"
-               "  resume [NAME]       resume a named session in its folder\n"
+               "  resume [NAME]       resume, hide, unhide or list hidden sessions\n"
                "  restore [NAME|ID]   copy an archive-only transcript back, without starting it\n"
                "  archive             run | install | uninstall | status: the transcript archive\n"
                "  park [NAME]         mark a session finished for now, with a note\n"
@@ -70,11 +70,13 @@ def _indexes(verb, rest):
 
 
 def _dry_run(argv):
-    """A dry run of `handover` promises to change nothing, so the
-    startup migration (which can rename folders) must not run for it either."""
+    """A dry run must not trigger startup migration."""
     if "--dry-run" not in argv:
         return False
-    # `status ... move|pull` has no --dry-run (it fails parsing), so only `handover` and `presence` count.
+    if argv[:1] == ["resume"]:
+        from . import resume
+        args = resume.build_parser().parse_args(argv[1:])
+        return args.dry_run and args.older_than is not None and args.name[:1] == ["hide"]
     return argv[:1] in (["handover"], ["presence"])
 
 

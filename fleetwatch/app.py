@@ -25,7 +25,7 @@ from textual.widgets.option_list import Option
 
 from . import __version__
 from . import (config, data, find, hangup, holds, index_health, iterm, park, persona, prune, radar, resume,
-               send, settings, settings_edit, views, watches, write_status)
+               send, settings, settings_edit, status, views, watches, write_status)
 
 STATUS_SECONDS = 10.0
 RESCAN_SECONDS = 60.0
@@ -66,8 +66,9 @@ HELP_KEYS = [
     ("y", "on the Indexes tab (5): copy the highlighted index's next command, or a search command for a "
           "healthy one"),
     ("s", "change the sort order of this tab (remembered)"),
-    ("f", "on Needs you: u urgent, o overdue, d due today, b blocked (stuck on a prompt), h health, "
-          "q questions, t to-dos, a all; on other tabs, points to Needs you"),
+    ("f", "filter the current tab; a picker shows every option and its current row count. "
+          "Needs you: u urgent, o overdue, d due today, b blocked (stuck on a prompt), h health, "
+          "q questions, t to-dos, a all"),
     ("G", "group every tab by project folder, or ungroup; on To-dos, cycle by day, by project folder and "
           "no groups"),
     ("m", "move the highlighted session to another group"),
@@ -75,6 +76,8 @@ HELP_KEYS = [
           "date; it comes back by itself; writes to its status file when the item has an owner"),
     ("x", "mark the highlighted to-do done; it stays hidden until cleared; writes to its status file "
           "when the item has an owner"),
+    ("v", "convert the highlighted question to a dated to-do with the date picker, or raise a to-do "
+          "as a question; writes to its owning status file"),
     ("u", "on To-dos or a to-do row: show or hide the snoozed and done items (S or x on one puts it back); "
           "elsewhere, unpark the highlighted session"),
     ("P", "prune unnamed finished sessions' status files (y moves them, n adds the named ones, Esc cancels)"),
@@ -107,6 +110,8 @@ HELP_RESUME = [
     ("o", "resume in a new iTerm window (Ctrl-O in the find box)"),
     ("/", "find by part of a name or folder; Enter resumes"),
     ("i", "details: session ID, full folder, transcript"),
+    ("H", "hide or unhide the highlighted session"),
+    ("U", "show or hide hidden sessions"),
 ]
 HELP_SETTINGS = [
     ("Enter", "edit the highlighted option in a box that checks the value as you type and never saves an "
@@ -172,34 +177,34 @@ TODO_GROUP_NOTE = {
 }
 # ⌃K finds a live session from any tab and ⌃T asks the row's session to review, then jumps. Past this list
 # the hint line says `?`, and the help names every key.
-HINTS = [("⏎", "jump"), ("⌃K", "find session"), ("⌃T", "review"), ("t", "tell"), ("/", "find"), ("␣", "fold"),
-         ("z", "fold all"), ("s", "sort"), ("G", "groups"), ("m", "move"),
+HINTS = [("⏎", "jump"), ("⌃K", "find"), ("⌃T", "review"), ("t", "tell"), ("/", "find"), ("␣", "fold"),
+         ("z", "fold all"), ("s", "sort"), ("f", "filter"), ("G", "groups"), ("m", "move"),
          ("r", "refresh"), ("?", "help"), ("q", "quit"), ("⌃⇧F", "hide")]
 CORE_HINTS = ("⏎", "␣", "?", "q")
-DROP_ORDER = ("⌃⇧F", "r", "G", "z", "s", "m", "⌃T", "⌃K", "t")     # least important first; keys that act on the row last
-# Needs you and Your to-dos carry to-do rows, which S snoozes and x marks done.
-TODO_HINTS = HINTS[:4] + [("S", "snooze"), ("x", "done")] + HINTS[4:]
-TODO_DROP = ("⌃⇧F", "r", "G", "m", "z", "s", "S", "x", "⌃T", "⌃K", "t")
-NEEDS_HINTS = TODO_HINTS[:6] + [("f", "filter Needs")] + TODO_HINTS[6:]
-NEEDS_DROP = TODO_DROP[:6] + ("f",) + TODO_DROP[6:]
+DROP_ORDER = ("⌃⇧F", "r", "G", "z", "s", "m", "⌃T", "⌃K", "f", "t")
+# Needs you and Your to-dos carry items that can be converted with v.
+TODO_HINTS = HINTS[:4] + [("S", "snooze"), ("x", "done"), ("v", "convert")] + HINTS[4:]
+TODO_DROP = ("⌃⇧F", "r", "G", "m", "z", "s", "␣", "v", "S", "x", "⌃T", "⌃K", "t")
+NEEDS_HINTS = [(key, "filter Needs" if key == "f" else label) for key, label in TODO_HINTS]
+NEEDS_DROP = TODO_DROP + ("f",)
 # While something is held, `u` (show held items) joins the hints so the key stays visible when the held
 # note does not fit. It drops after the secondary hints (Space, S, x) and before ⌃T, ⌃K, t and `?`.
-TODO_HINTS_HELD = TODO_HINTS[:6] + [("u", "held")] + TODO_HINTS[6:]
-TODO_DROP_HELD = ("⌃⇧F", "r", "G", "m", "z", "s", "␣", "S", "x", "u", "⌃T", "⌃K", "t")
-NEEDS_HINTS_HELD = TODO_HINTS_HELD[:7] + [("f", "filter Needs")] + TODO_HINTS_HELD[7:]
-NEEDS_DROP_HELD = TODO_DROP_HELD[:7] + ("f",) + TODO_DROP_HELD[7:]
-RESUME_HINTS = [("⏎", "resume here"), ("o", "new window"), ("/", "find"), ("⌃K", "find session"),
-                ("p", "park"), ("u", "unpark"),
+TODO_HINTS_HELD = TODO_HINTS[:7] + [("u", "held")] + TODO_HINTS[7:]
+TODO_DROP_HELD = ("⌃⇧F", "r", "G", "m", "z", "s", "␣", "v", "S", "x", "u", "⌃T", "⌃K", "t")
+NEEDS_HINTS_HELD = TODO_HINTS_HELD
+NEEDS_DROP_HELD = TODO_DROP_HELD + ("f",)
+RESUME_HINTS = [("⏎", "resume here"), ("o", "new window"), ("/", "find"), ("⌃K", "find"), ("f", "filter"),
+                ("p", "park"), ("u", "unpark"), ("H", "hide"), ("U", "hidden"),
                 ("i", "details"), ("␣", "fold"), ("z", "fold all"), ("s", "sort"), ("?", "help"), ("q", "quit"),
                 ("⌃⇧F", "hide")]
 HOTKEY_RESUME_HINTS = [("⏎", "new window")] + RESUME_HINTS[2:]
-RESUME_DROP = ("⌃⇧F", "s", "z", "␣", "u", "i", "p", "⌃K")
-INDEX_HINTS = [("⏎", "go to owner"), ("y", "copy"), ("⌃K", "find session"), ("␣", "details"), ("z", "fold all"),
+RESUME_DROP = ("⌃⇧F", "s", "z", "␣", "u", "i", "p", "H", "U", "⌃K", "o")
+INDEX_HINTS = [("⏎", "go to owner"), ("y", "copy"), ("⌃K", "find"), ("f", "filter"), ("␣", "details"), ("z", "fold all"),
                ("s", "sort"), ("?", "help"), ("q", "quit"), ("⌃⇧F", "hide")]
-INDEX_DROP = ("⌃⇧F", "s", "z", "␣", "⌃K")
-SETTINGS_HINTS = [("⏎", "edit"), ("r", "reset"), ("R", "reset all"), ("p", "preview"), ("⌃K", "find session"), ("?", "help"),
+INDEX_DROP = ("⌃⇧F", "s", "z", "␣", "⌃K", "y")
+SETTINGS_HINTS = [("⏎", "edit"), ("r", "reset"), ("R", "reset all"), ("p", "preview"), ("⌃K", "find"), ("f", "filter"), ("?", "help"),
                   ("q", "quit"), ("⌃⇧F", "hide")]
-SETTINGS_DROP = ("⌃⇧F", "⌃K")
+SETTINGS_DROP = ("⌃⇧F", "⌃K", "R", "p")
 
 
 def footer_text(width, show_move, hints=HINTS, drop_order=DROP_ORDER):
@@ -815,7 +820,7 @@ class CalendarDays(Static):
 
     can_focus = True
 
-    def show_month(self, month, today, selected, due):
+    def show_month(self, month, first, selected, due):
         weeks = calendar.Calendar(firstweekday=0).monthdatescalendar(month.year, month.month)
         self.days = []
         lines = Text()
@@ -825,7 +830,7 @@ class CalendarDays(Static):
                 in_month = day.month == month.month
                 cells.append(day if in_month else None)
                 label = ("%2d%s " % (day.day, "*" if day == due else " ")) if in_month else "    "
-                style = "reverse" if day == selected else "dim" if day <= today else ""
+                style = "reverse" if day == selected else "dim" if day < first else ""
                 lines.append(label, style=style)
             self.days.append(cells)
             lines.append("\n")
@@ -851,20 +856,29 @@ class SnoozeScreen(ModalScreen):
     """
     BINDINGS = [Binding("escape", "cancel", show=False)]
 
-    def __init__(self, what, now, due=None, clock=None):
+    def __init__(self, what, now, due=None, clock=None, title="Snooze", allow_today=False):
         super().__init__()
         self.what, self.now, self.due = what, now, due
+        self.title, self.allow_today = title, allow_today
         self.clock = clock or time.time
         self.today = datetime.fromtimestamp(now, holds.LOCAL_TZ).date()
-        self.selected = self.today + timedelta(days=1)
+        self.selected = self.earliest()
         self.month = self.selected.replace(day=1)
         self.mode = "list"
         self.options = self._options()
 
+    def earliest(self):
+        """The first day the picker accepts: tomorrow for a snooze, today for a due date."""
+        return self.today + timedelta(days=0 if self.allow_today else 1)
+
+    def choose(self):
+        return "Choose today or a later date" if self.allow_today else "Choose a date after today"
+
     def _options(self):
+        today = (("0", "today", 0),) if self.allow_today else ()
         self.options = tuple((key, label, self.today + timedelta(days=days))
-                             for key, label, days in (("1", "1 day", 1), ("2", "2 days", 2),
-                                                      ("3", "3 days", 3), ("w", "1 week", 7))) + (
+                             for key, label, days in today + (("1", "1 day", 1), ("2", "2 days", 2),
+                                                              ("3", "3 days", 3), ("w", "1 week", 7))) + (
             ("m", "next Monday", holds.next_monday(self.now)),)
         return self.options
 
@@ -875,7 +889,7 @@ class SnoozeScreen(ModalScreen):
 
     def compose(self):
         with VerticalScroll(id="picker"):
-            yield Static(Text("Snooze: %s" % self.what, style="bold", no_wrap=True, overflow="ellipsis"))
+            yield Static(Text("%s: %s" % (self.title, self.what), style="bold", no_wrap=True, overflow="ellipsis"))
             yield OptionList(*self._choice_options(), id="choices")
             with Vertical(id="calendar"):
                 yield Static("", id="month")
@@ -918,11 +932,11 @@ class SnoozeScreen(ModalScreen):
         elif self.mode == "calendar":
             moves = {"left": -1, "right": 1, "up": -7, "down": 7}
             if event.key in moves:
-                self.selected = max(self.today + timedelta(days=1), self.selected + timedelta(days=moves[event.key]))
+                self.selected = max(self.earliest(), self.selected + timedelta(days=moves[event.key]))
             elif event.key in ("pageup", "pagedown"):
                 delta = -1 if event.key == "pageup" else 1
                 year, month = divmod(self.selected.year * 12 + self.selected.month - 1 + delta, 12)
-                self.selected = max(self.today + timedelta(days=1), date(
+                self.selected = max(self.earliest(), date(
                     year, month + 1, min(self.selected.day, calendar.monthrange(year, month + 1)[1])))
             elif event.key == "t":
                 self.selected = self.today + timedelta(days=1)
@@ -946,7 +960,7 @@ class SnoozeScreen(ModalScreen):
 
     def draw_calendar(self):
         self.query_one("#month", Static).update(self.month.strftime("%B %Y"))
-        self.query_one("#days", CalendarDays).show_month(self.month, self.today, self.selected, self.due)
+        self.query_one("#days", CalendarDays).show_month(self.month, self.earliest(), self.selected, self.due)
         self.query_one("#days").scroll_visible()
 
     def calendar_pick(self, day):
@@ -962,14 +976,14 @@ class SnoozeScreen(ModalScreen):
             choices = self.query_one("#choices", OptionList)
             choices.clear_options()
             choices.add_options(self._choice_options())
-            self.selected = max(self.selected, today + timedelta(days=1))
+            self.selected = max(self.selected, self.earliest())
             self.month = self.selected.replace(day=1)
             self.draw_calendar()
-            self.query_one("#notice", Static).update("The day changed. Choose a date after today.")
+            self.query_one("#notice", Static).update("The day changed. %s." % self.choose())
             self.query_one("#notice").display = True
             return
-        if day <= today:
-            self.query_one("#notice", Static).update("Choose a date after today.")
+        if day < self.earliest():
+            self.query_one("#notice", Static).update(self.choose() + ".")
             self.query_one("#notice").display = True
             return
         self.dismiss(holds.day_start(day))
@@ -1394,7 +1408,7 @@ class ReopenScreen(ModalScreen):
 
 
 class NeedsFilterScreen(ModalScreen):
-    """Choose one Needs you filter; Escape leaves the current choice in place."""
+    """Choose a filter for one tab; Escape leaves the current choice in place."""
 
     DEFAULT_CSS = """
     NeedsFilterScreen { align: center middle; }
@@ -1403,30 +1417,36 @@ class NeedsFilterScreen(ModalScreen):
     NeedsFilterScreen OptionList { height: auto; max-height: 10; border: none; padding: 0; }
     """
     BINDINGS = [Binding("escape", "cancel", show=False, priority=True)] + [
-        Binding(key, "choose('%s')" % label, show=False, priority=True)
-        for label, key in views.NEEDS_FILTERS]
+        Binding(key, "choose_key('%s')" % key, show=False, priority=True)
+        for key in sorted({key for options in views.FILTERS for _label, key, _predicate in options})]
 
-    def __init__(self, counts, current):
+    def __init__(self, counts, current, tab=0):
         super().__init__()
-        self.counts, self.current = counts, current
+        self.counts, self.current, self.tab = counts, current, tab
+        self.options = views.FILTERS[tab]
 
     def compose(self):
         with Vertical(id="picker"):
-            yield Static(Text("Show on Needs you", style="bold"))
+            yield Static(Text("Show on " + views.TAB_TITLES[self.tab], style="bold"))
             yield OptionList(*[Option("%s %s (%d)%s" % (key, "blocked (stuck on a prompt)" if label == "blocked"
                                                        else label, self.counts[label],
                                                        " (current)" if label == self.current else ""), id=key)
-                               for label, key in views.NEEDS_FILTERS], id="choices")
+                               for label, key, _predicate in self.options], id="choices")
             yield Static("A letter or Enter applies, Esc cancels")
 
     def on_mount(self):
         choices = self.query_one("#choices", OptionList)
-        choices.highlighted = [label for label, _key in views.NEEDS_FILTERS].index(self.current)
+        choices.highlighted = [label for label, _key, _predicate in self.options].index(self.current)
         choices.focus()
 
     def on_option_list_option_selected(self, event):
         event.stop()
-        self.dismiss(next(label for label, key in views.NEEDS_FILTERS if key == event.option.id))
+        self.dismiss(next(label for label, key, _predicate in self.options if key == event.option.id))
+
+    def action_choose_key(self, key):
+        label = next((label for label, letter, _predicate in self.options if letter == key), None)
+        if label is not None:
+            self.dismiss(label)
 
     def action_choose(self, label):
         self.dismiss(label)
@@ -1847,8 +1867,11 @@ class FleetwatchApp(ReviewGate, App):
         Binding("P", "prune", show=False),
         Binding("p", "park", show=False),
         Binding("u", "unpark", show=False),
+        Binding("H", "hide_resume", show=False),
+        Binding("U", "toggle_resume_hidden", show=False),
         Binding("S", "snooze", show=False),
         Binding("x", "done", show=False),
+        Binding("v", "convert", show=False),
         Binding("i", "details", show=False),
         Binding("o", "new_window", show=False),
         Binding("r", "refresh_now", show=False),
@@ -1868,6 +1891,8 @@ class FleetwatchApp(ReviewGate, App):
         self.paths = paths                    # None: no transcript scan, and the Resume tab stays empty
         self.resume_data = None               # resume.Loaded from the latest scan
         self.resume_rows = {}                 # sessionId -> entry shown on the Resume tab
+        self.resume_owner_rows = {}           # all scanned sessions, regardless of Resume visibility
+        self.show_resume_hidden = False
         self.scanning = False
         self.scanned_at = 0.0
         self.resuming = False
@@ -1892,6 +1917,7 @@ class FleetwatchApp(ReviewGate, App):
         self.todo_group = self.state["todo_group"]
         self.holds = holds.Holds(self.state.get("holds"))
         self.show_held = False
+        self.filters = ["all"] * len(views.TAB_TITLES)
         self.needs_filter = "all"
         self.needs_seen = []
         self.sortline_plain = []
@@ -1979,9 +2005,12 @@ class FleetwatchApp(ReviewGate, App):
             if held:
                 hints, drop = (NEEDS_HINTS_HELD, NEEDS_DROP_HELD) if self.active == 0 else (
                     TODO_HINTS_HELD, TODO_DROP_HELD)
+            if self.active == 0 and width <= 80:
+                hints = [(key, "filter" if key == "f" else label) for key, label in hints]
             text = footer_text(width, show_move, hints, drop)
             if held:
                 # The count may displace secondary hints, but keep the action keys and `u` that fit without it.
+                # `v` (convert) is secondary: it gives way to the full count and stays listed in `?` help.
                 visible = {hint.split()[0] for hint in text.plain.split("  ")}
                 protected = visible & {"S", "x", "u", "⌃T", "⌃K", "t"}
                 limit = next((i for i, key in enumerate(drop) if key in protected), len(drop))
@@ -2086,6 +2115,14 @@ class FleetwatchApp(ReviewGate, App):
                 warnings = len({data.clean(w) for w in snap.warnings})
                 if warnings:
                     shown.append(" · " + data.plural(warnings, "warning"), style="yellow")
+            elif self.active == views.SETTINGS_TAB:
+                choice = self.filters[views.SETTINGS_TAB]
+                shown = Text("sorted by: listed order · showing: %s (%d of %d)" % (
+                    choice, self.filter_count(views.SETTINGS_TAB, choice), len(settings_edit.OPTIONS)),
+                    style="bold", no_wrap=True, overflow="ellipsis")
+                warnings = len({data.clean(w) for w in snap.warnings})
+                if warnings:
+                    shown.append(" · " + data.plural(warnings, "warning"), style="yellow")
             self.query_one("#top", Static).update(shown)
 
     def apply(self, snap):
@@ -2099,8 +2136,8 @@ class FleetwatchApp(ReviewGate, App):
             self.state["holds"] = self.holds.as_dict()
             self._save_state()
             snap.derive(self.holds)
-        self.update_sortlines()
         self.rebuild()
+        self.update_sortlines()
         self.show_header()
         self.show_radar()
         if type(self.screen) is FindScreen:
@@ -2129,14 +2166,21 @@ class FleetwatchApp(ReviewGate, App):
             snap.view, snap.stale, snap.now, self.sorts, snap.grouping if self.grouped else None,
             self.needs_seen, len(snap.prune_plan.candidates), snap.indexes.rows, owners, snap.watches, snap.held,
             todo_group=self.todo_group, folders=snap.grouping, holds=self.holds, show_held=self.show_held,
-            personas=snap.persona_flags, needs_filter=self.needs_filter)
+            personas=snap.persona_flags, needs_filter=self.needs_filter, filters=self.filters)
         for lst, nodes in zip(self.lists, tabs):
-            if lst is self.lists[0]:
-                lst.empty = "Nothing matches; f changes the filter." if self.needs_filter != "all" else views.EMPTY[0]
+            tab = self.lists.index(lst)
+            lst.empty = ("Nothing matches; f changes the filter." if self.filters[tab] != "all"
+                         else views.EMPTY[tab])
             lst.set_nodes(nodes)
         index_list = self.lists[views.INDEXES_TAB]
-        index_list.empty = snap.indexes.note or views.EMPTY[views.INDEXES_TAB]
-        index_list.set_nodes(views.index_nodes(snap.indexes.rows, snap.now, self.sorts[views.INDEXES_TAB], owners))
+        index_list.empty = ((snap.indexes.note if snap.indexes.note != index_health.NO_INDEXES else None)
+                            or "Nothing matches; f changes the filter."
+                            if self.filters[views.INDEXES_TAB] != "all"
+                            else snap.indexes.note or views.EMPTY[views.INDEXES_TAB])
+        index_list.set_nodes(views.index_nodes(
+            [h for h in snap.indexes.rows if views.filter_row(views.INDEXES_TAB,
+                                                               self.filters[views.INDEXES_TAB], h, snap.now)],
+            snap.now, self.sorts[views.INDEXES_TAB], owners))
 
     def tab_counts(self):
         counts = list(self.snapshot.counts) if self.snapshot else [0] * views.RESUME_TAB
@@ -2144,6 +2188,8 @@ class FleetwatchApp(ReviewGate, App):
             counts[0] += len(index_health.problem_rows(self.snapshot.indexes.rows, self.snapshot.now))
             counts[0] += len(self.snapshot.watches)
             counts[0] += len(self.snapshot.persona_flags)
+            if self.filters[views.TODO_TAB] in ("all", "held") and (self.show_held or self.filters[views.TODO_TAB] == "held"):
+                counts[views.TODO_TAB] += self._held_count()
         return counts + [len(self.resume_rows), len(self.snapshot.indexes.rows) if self.snapshot else 0, None]
 
     def needs_filter_summary(self):
@@ -2164,6 +2210,41 @@ class FleetwatchApp(ReviewGate, App):
                     + len(snap.watches) + len(snap.persona_flags))
         return len(views.filtered_needs(snap.view, choice)["for_you"])
 
+    def filter_count(self, tab, choice):
+        snap = self.snapshot
+        if snap is None:
+            return 0
+        if tab == 0:
+            return self.needs_filter_count(choice)
+        if tab == views.TODO_TAB:
+            if choice == "held":
+                return self._held_count()
+            count = sum(views.filter_row(tab, choice, r, snap.now)
+                        for r in data.timeline_rows(snap.view["timeline"]))
+            return count + (self._held_count() if choice == "all" and self.show_held else 0)
+        if tab == views.SESSIONS_TAB:
+            return (sum(views.filter_row(tab, choice, r, snap.now) for r in snap.view["rows"])
+                    + (len(snap.view["orphans"]) if choice in ("all", "helpers") else 0)
+                    + (len(snap.stale) if choice in ("all", "not running") else 0))
+        if tab == views.RESUME_TAB:
+            now = time.time()
+            return sum(views.filter_row(tab, choice, r, now) for r in self.resume_rows.values())
+        if tab == views.INDEXES_TAB:
+            return sum(views.filter_row(tab, choice, r, snap.now) for r in snap.indexes.rows)
+        return sum(views.filter_row(tab, choice, r, snap.now)
+                   for r in self.settings_rows())
+
+    def _held_count(self):
+        if self.snapshot is None:
+            return 0
+        group = views.held_group(self.snapshot.view, self.holds, self.snapshot.now)
+        return len(group.children) if group else 0
+
+    def settings_rows(self):
+        path = settings.settings_path()
+        raw, _error = settings_edit.read(path)
+        return views.settings_nodes(raw, settings_edit.inline_options(path))
+
     def needs_filter_summary_total(self):
         snap = self.snapshot
         if snap is None:
@@ -2176,13 +2257,15 @@ class FleetwatchApp(ReviewGate, App):
 
     def owner_of(self, owner_id, owner):
         """(kind, sessionId, name) for an owner session: kind is "running" (held by a process or the daemon)
-        or "resume" (offered on the Resume tab), else None. The session id wins over the name, and a name
-        that matches several sessions matches none."""
+        or "resume" (found in the transcript scan), else None. A recorded id must resolve by id;
+        a name that matches several sessions matches none."""
         held = self.snapshot.held if self.snapshot else {}
-        pools = (("running", held), ("resume", self.resume_rows))
+        pools = (("running", held), ("resume", self.resume_owner_rows))
         for kind, rows in pools:
             if owner_id and owner_id in rows:
                 return kind, owner_id, data.clean(rows[owner_id]["name"])
+        if owner_id:
+            return None
         for kind, rows in pools:
             named = [sid for sid, r in rows.items() if owner and data.clean(r["name"]) == owner]
             if len(named) == 1:
@@ -2200,11 +2283,27 @@ class FleetwatchApp(ReviewGate, App):
             lst._layout()      # shows "Loading…" until the first scan lands
             lst._repaint()
             return
+        current_state, warning = config.load_state(self.state_path)
+        if not warning:
+            self.state["resume_hidden"] = current_state["resume_hidden"]
         snap = self.snapshot
-        entries = resume.offered(resume.mark_held(self.resume_data.entries(), snap.held if snap else {}))
+        self.resume_owner_rows = {e["sid"]: e for e in resume.mark_held(
+            self.resume_data.entries(include_unnamed=True), snap.held if snap else {})}
+        entries = self.resume_data.entries()
+        if self.show_resume_hidden:
+            base_ids = {e["sid"] for e in entries}
+            entries = [e for e in self.resume_data.entries(include_unnamed=True)
+                       if e["sid"] in base_ids or resume.is_hidden(e, self.state["resume_hidden"])]
+        entries = resume.offered(resume.mark_held(entries, snap.held if snap else {}))
+        entries = resume.visible_entries(entries, self.state["resume_hidden"], self.show_resume_hidden)
         self.resume_rows = {e["sid"]: e for e in entries}
         first = not lst.loaded
-        lst.set_nodes(views.resume_nodes(entries, time.time(), self.sorts[views.RESUME_TAB],
+        now = time.time()
+        shown = [e for e in entries if views.filter_row(views.RESUME_TAB,
+                                                        self.filters[views.RESUME_TAB], e, now)]
+        lst.empty = ("Nothing matches; f changes the filter." if self.filters[views.RESUME_TAB] != "all"
+                     else views.EMPTY[views.RESUME_TAB])
+        lst.set_nodes(views.resume_nodes(shown, now, self.sorts[views.RESUME_TAB],
                                          snap.groups if snap and self.grouped else None))
         if first:
             # Land on a session, so that the first Enter resumes rather than folds a section.
@@ -2242,6 +2341,7 @@ class FleetwatchApp(ReviewGate, App):
         self.scanned_at = time.monotonic()
         self.resume_data = loaded
         self.rebuild_resume()
+        self.update_sortlines()
         self.query_one(TabBar).update_tabs(self.tab_counts(), self.active)
         if warning:
             self.say(warning)
@@ -2251,9 +2351,21 @@ class FleetwatchApp(ReviewGate, App):
         for i in range(len(views.TAB_TITLES)):
             if i == views.SETTINGS_TAB:
                 self.sortline_plain.append(self.settings_note)
+                self.query_one("#sort%d" % i, Static).update(Text(self.settings_note))
                 continue
-            t = Text("sorted by: %s" % views.sort_label(i, self.sorts[i]), no_wrap=True, overflow="ellipsis")
-            t.append("  (s changes)", style="dim")
+            sort = "sorted by: %s" % views.sort_label(i, self.sorts[i])
+            choice = self.filters[i]
+            total = self.tab_counts()[i]
+            if total is None:
+                total = len(settings_edit.OPTIONS)
+            showing = "showing: %s (%d of %d)" % (choice, self.filter_count(i, choice), total)
+            room = max(self.size.width - 2, 20)
+            lead = sort + " · " + showing
+            if len(lead) > room:
+                lead = "sort: %s · %s" % (views.sort_label(i, self.sorts[i]), showing)
+            if len(lead) > room:
+                lead = showing
+            t = Text(lead, no_wrap=True, overflow="ellipsis")
             if i == views.TODO_TAB:
                 hidden = self.snapshot.view["look_ahead_hidden"] if self.snapshot is not None else 0
                 if hidden:
@@ -2289,7 +2401,11 @@ class FleetwatchApp(ReviewGate, App):
         self.query_one("#sort%d" % views.SETTINGS_TAB, Static).update(note)
         lst = self.lists[views.SETTINGS_TAB] if getattr(self, "lists", None) else None
         if lst is not None:
-            lst.set_nodes(views.settings_nodes(raw, settings_edit.inline_options(path)))
+            rows = views.settings_nodes(raw, settings_edit.inline_options(path))
+            lst.empty = ("Nothing matches; f changes the filter." if self.filters[views.SETTINGS_TAB] != "all"
+                         else views.EMPTY[views.SETTINGS_TAB])
+            lst.set_nodes([r for r in rows if views.filter_row(views.SETTINGS_TAB,
+                                                               self.filters[views.SETTINGS_TAB], r, time.time())])
 
     def setting_row(self, verb):
         """(option, parsed file) for the highlighted Settings row, else None after saying why."""
@@ -2434,6 +2550,34 @@ class FleetwatchApp(ReviewGate, App):
         if not config.save_state(self.state, self.state_path):
             self.say("could not save %s" % os.path.basename(self.state_path))
 
+    def action_hide_resume(self):
+        if self.active != views.RESUME_TAB:
+            return
+        node = self.current.current()
+        entry = self.resume_rows.get(node.resume) if node and node.resume else None
+        if entry is None:
+            self.say("no session is highlighted")
+            return
+        hidden = not entry["hidden"]
+        try:
+            self.state["resume_hidden"] = config.change_resume_hidden([entry["sid"]], hidden, self.state_path)
+        except (OSError, ValueError) as exc:
+            self.say("could not change hidden sessions: %s" % (data.clean(exc)[:80] or type(exc).__name__))
+            return
+        self.rebuild_resume()
+        self.update_sortlines()
+        self.query_one(TabBar).update_tabs(self.tab_counts(), self.active)
+        self.say("hidden; U shows hidden sessions" if hidden else "unhidden")
+
+    def action_toggle_resume_hidden(self):
+        if self.active != views.RESUME_TAB:
+            return
+        self.show_resume_hidden = not self.show_resume_hidden
+        self.rebuild_resume()
+        self.update_sortlines()
+        self.query_one(TabBar).update_tabs(self.tab_counts(), self.active)
+        self.say("showing hidden sessions" if self.show_resume_hidden else "hidden sessions are concealed")
+
     def save_folds(self):
         folds = {}
         for lst in self.lists:
@@ -2526,24 +2670,28 @@ class FleetwatchApp(ReviewGate, App):
         self.push_screen(HelpScreen())
 
     def action_filter(self):
-        if self.active != 0:
-            self.say("f filters Needs you (tab 1)")
-            return
         if self.snapshot is None:
             return
-        counts = {label: self.needs_filter_count(label) for label, _key in views.NEEDS_FILTERS}
+        tab = self.active
+        counts = {label: self.filter_count(tab, label) for label, _key, _predicate in views.FILTERS[tab]}
 
         def selected(label):
             if label is None:
                 return
-            self.needs_filter = label
+            old = self.current.current()
+            key = old.key if old is not None else None
+            self.filters[tab] = label
+            if tab == 0:
+                self.needs_filter = label
             self.rebuild()
+            if key not in self.lists[tab]._by_key and self.lists[tab]._order:
+                self.lists[tab].move_to(self.lists[tab]._order[0])
             self.update_sortlines()
             self.show_header()
             self.query_one(TabBar).update_tabs(self.tab_counts(), self.active)
             self.update_footer()
 
-        self.push_screen(NeedsFilterScreen(counts, self.needs_filter), selected)
+        self.push_screen(NeedsFilterScreen(counts, self.filters[tab], tab), selected)
 
     def action_sort(self):
         if self.active == views.SETTINGS_TAB:
@@ -2552,8 +2700,8 @@ class FleetwatchApp(ReviewGate, App):
         self.sorts[self.active] = views.next_sort(self.active, self.sorts[self.active])
         self.state["sort"][str(self.active)] = self.sorts[self.active]
         self._save_state()
-        self.update_sortlines()
         self.rebuild()
+        self.update_sortlines()
 
     def action_groups(self):
         if self.active == views.TODO_TAB:
@@ -2640,7 +2788,10 @@ class FleetwatchApp(ReviewGate, App):
     def index_find_entries(self):
         """Indexes match on the name, group and owner the row shows, never on what is inside the index."""
         out = []
+        shown = {n.index for group in self.current.nodes for n in group.children if n.index}
         for h in self.snapshot.indexes.rows:
+            if h.name not in shown:
+                continue
             out.append({"key": "idx:" + h.name, "name": h.name, "persona": "", "status": "", "updated": 0,
                         "group": "%s%s" % (h.group, "  owner: " + h.owner if h.owner else ""),
                         "fields": [h.name, h.group, h.owner]})
@@ -2669,7 +2820,15 @@ class FleetwatchApp(ReviewGate, App):
 
     def resume_find_entries(self):
         now, out = time.time(), []
+        def row_ids(nodes):
+            for node in nodes:
+                if node.resume:
+                    yield node.resume
+                yield from row_ids(node.children)
+        shown = set(row_ids(self.current.nodes))
         for e in self.resume_rows.values():
+            if e["sid"] not in shown:
+                continue
             status = " ".join((["parked"] if e["parked"] else []) + resume.tags(e))
             date = data.date_label(e["last"], now)
             # Rows end in an ellipsis when they overflow, so the folder takes only what is left.
@@ -2995,7 +3154,11 @@ class FleetwatchApp(ReviewGate, App):
             else:
                 self.run_worker(lambda: self._do_jump(owner, tty, True), thread=True, group="jump")
         else:
-            self.start_resume(sid, True)
+            entry = self.resume_owner_rows.get(sid)
+            if entry is None:
+                self.say("owner %s has no session entry to resume" % owner)
+                return
+            self.start_resume(sid, True, entry=entry)
 
     def _do_jump(self, name, tty, close_find=False):
         self.jump_calls.append(tty)
@@ -3028,10 +3191,13 @@ class FleetwatchApp(ReviewGate, App):
         else:
             self.start_resume(node.resume, False)
 
-    def start_resume(self, sid, here):
+    def start_resume(self, sid, here, entry=None):
         """Enter or o on a row. The gate and any archive copy run off the UI thread."""
-        e = self.resume_rows.get(sid)
-        if e is None or self.resuming:
+        e = entry if entry is not None else self.resume_rows.get(sid)
+        if e is None:
+            self.say("session %s has no entry to resume" % sid)
+            return
+        if self.resuming:
             return
         here = here and not resume.in_hotkey_window()
         opened = self.opened_at.get(sid)
@@ -3100,6 +3266,7 @@ class FleetwatchApp(ReviewGate, App):
             self.say(str(exc))
             return
         self.rebuild_resume()
+        self.update_sortlines()
         self.query_one(TabBar).update_tabs(self.tab_counts(), self.active)
 
     def _row_session(self):
@@ -3164,24 +3331,38 @@ class FleetwatchApp(ReviewGate, App):
 
     # ---- snooze and done
 
+    def _owned_status_item(self, owner, source):
+        """Find one item by its recorded owner while the status lock is held."""
+        sid, name, identity = owner
+        matches = []
+        for path in glob.glob(os.path.join(self.paths["status"], "*.json")):
+            try:
+                doc = data.load_json(path)
+            except (OSError, ValueError):
+                continue
+            if not isinstance(doc, dict) or doc.get("sessionId") != sid or doc.get("session") != name:
+                continue
+            entries = doc.get("questions" if source == "question" else "upcoming")
+            if not isinstance(entries, list):
+                continue
+            if source == "question":
+                # Each entry's identity on its own, so the index is the raw list's: questions_of skips blanks.
+                indices = [i for i, entry in enumerate(entries)
+                           if any(key == identity for _text, _since, key in data.questions_of([entry]))]
+            else:
+                indices = [i for i, item in enumerate(entries)
+                           if isinstance(item, dict) and item.get("id") == identity]
+            matches.extend((path, doc, i) for i in indices)
+        return matches[0] if len(matches) == 1 else None
+
     def _write_hold_file(self, owner, field, value):
-        sid, name, item_id = owner
+        sid = owner[0]
         with write_status.locked(self.paths["status"]):
-            matches = []
-            for path in glob.glob(os.path.join(self.paths["status"], "*.json")):
-                try:
-                    doc = data.load_json(path)
-                except (OSError, ValueError):
-                    continue
-                if not isinstance(doc, dict) or doc.get("sessionId") != sid or doc.get("session") != name:
-                    continue
-                items = doc.get("upcoming")
-                if isinstance(items, list):
-                    matches += [(path, doc, item) for item in items
-                                if isinstance(item, dict) and item.get("id") == item_id]
-            if len(matches) != 1:
+            found = self._owned_status_item(owner, "todo")
+            if found is None:
                 return False
-            path, doc, item = matches[0]
+            path, doc, index = found
+            item = doc["upcoming"][index]
             item.pop("snoozed_until", None)
             item.pop("done_at", None)
             if field:
@@ -3229,6 +3410,8 @@ class FleetwatchApp(ReviewGate, App):
         """u on a to-do: show or hide the snoozed and done items."""
         self.show_held = not self.show_held
         self.rebuild()
+        self.update_sortlines()
+        self.query_one(TabBar).update_tabs(self.tab_counts(), self.active)
         self.update_footer()
         if not self.snapshot or not self.snapshot.view["held"]:
             self.say("nothing is snoozed or done")
@@ -3239,6 +3422,7 @@ class FleetwatchApp(ReviewGate, App):
         snap = self.snapshot
         snap.derive(self.holds)
         self.rebuild()
+        self.update_sortlines()
         self.show_header()
         self.show_radar()
         self.query_one(TabBar).update_tabs(self.tab_counts(), self.active)
@@ -3251,6 +3435,115 @@ class FleetwatchApp(ReviewGate, App):
             self.say("%s works on a to-do: highlight one on Your to-dos or a task on Needs you" % verb)
             return None
         return node
+
+    def _question_owner(self, node):
+        if not node.question or not node.tell or not node.tell[0][0]:
+            return None
+        sid = node.tell[0][0]
+        pending = [rec for group in self.snapshot.sections.values() for rec in group] + list(self.snapshot.stale)
+        seen = set()
+        while pending:
+            rec = pending.pop()
+            if id(rec) in seen:
+                continue
+            seen.add(id(rec))
+            pending.extend(rec.get("children", ()))
+            if rec.get("terminal_record"):
+                pending.append(rec["terminal_record"])
+            sf = rec.get("status") or {}
+            if data.ident(rec) == node.question[0] and sf.get("sessionId") == sid and sf.get("session"):
+                matching = [text for text, _since, key in data.questions_of(sf.get("questions"))
+                            if key == node.question[1]]
+                if len(matching) == 1:
+                    return (sid, sf["session"], node.question[1]), matching[0]
+        return None
+
+    def _write_conversion_file(self, owner, source, due=None):
+        """Convert the one item `owner` names in place. `updated` is the owner's own promise under
+        cadence_min, so this write leaves it alone, as _write_hold_file does."""
+        sid = owner[0]
+        with write_status.locked(self.paths["status"]):
+            found = self._owned_status_item(owner, source)
+            if found is None:
+                raise write_status.StatusError("item no longer has one owning status file", 2)
+            path, doc, index = found
+            # ensure_ids keeps every entry in its place, so the index still names the found item.
+            write_status.ensure_ids(doc)
+            message = status.convert_at(doc, source, index, due)
+            write_status.write_document_at(path, doc, sid)
+            return message
+
+    def _shows_questions(self, owner):
+        """Whether a question in the owner's file would show on Needs you: its file is read by a
+        session row (data.make_row), not only by a row for a session that is not running."""
+        sid, name, _item = owner
+        for key in ("needs", "questions", "quiet", "working", "idle"):
+            for rec in self.snapshot.sections.get(key, ()):
+                if rec.get("parent") is not None or data.looks_generated(rec):
+                    continue
+                for src in [rec] + ([rec["terminal_record"]] if rec.get("terminal_record") else []) + rec.get("children", []):
+                    sf = src.get("status") or {}
+                    if not src.get("file_only") and sf.get("sessionId") == sid and sf.get("session") == name:
+                        return True
+        return False
+
+    def action_convert(self):
+        node = self.current.current()
+        if self.active not in (0, views.TODO_TAB) or node is None or (not node.question and not node.todo):
+            self.say("v works on a question or to-do on Needs you or Your to-dos")
+            return
+        if not self.paths or not self.paths.get("status"):
+            self.say("no status folder is known; convert with fleetwatch status")
+            return
+        if node.held:
+            self.say("unsnooze or un-done it first (u shows held items)")
+            return
+        if node.question:
+            question = self._question_owner(node)
+            if question is None:
+                self.say("could not identify the question's owning status file")
+                return
+            owner, what = question
+
+            def chosen(until):
+                if until is None:
+                    return
+                due = datetime.fromtimestamp(until, data.LOCAL_TZ).date().isoformat()
+                try:
+                    message = self._write_conversion_file(owner, "question", due)
+                except (write_status.StatusError, OSError, ValueError) as exc:
+                    self.say("could not convert: %s" % data.clean(str(exc))[:80])
+                    return
+                self.refresh_now()
+                self.say(message)
+
+            self.push_screen(SnoozeScreen(what, time.time(), title="Due date for", allow_today=True), chosen)
+            return
+        # A Needs-you task converts only what its own row's sessions reported; Your to-dos merges every
+        # session's copy of an item into one row, so that row may name several.
+        keys = node.own_keys if node.own_keys is not None else node.todo[0]
+        owners = [self.holds.owners.get(key) for key in keys]
+        sessions = {owner[:2] if owner else ("key", key) for key, owner in zip(keys, owners)}
+        if len(sessions) > 1:
+            self.say("this row combines %d sessions' items; convert from that session or with "
+                     "fleetwatch status" % len(sessions))
+            return
+        if len(keys) > 1:
+            self.say("this row combines %d items; convert one with fleetwatch status" % len(keys))
+            return
+        if not keys or owners[0] is None:
+            self.say("could not identify the to-do's owning status file")
+            return
+        if not self._shows_questions(owners[0]):
+            self.say("its session is not running; its questions would not show")
+            return
+        try:
+            message = self._write_conversion_file(owners[0], "todo")
+        except (write_status.StatusError, OSError, ValueError) as exc:
+            self.say("could not convert: %s" % data.clean(str(exc))[:80])
+            return
+        self.refresh_now()
+        self.say(message)
 
     def action_snooze(self):
         node = self._todo_row("S")

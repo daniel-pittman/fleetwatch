@@ -103,14 +103,19 @@ def _calling_session(paths):
     return sid, name
 
 
-def _named_session(query, pool):
+def _named_session(query, pool, id_pool=None):
     """(sessionId, name) for a loose name; (None, None) when it finds no one session, after saying so."""
     from . import resume
-    matches = resume.match(query, pool)
+    matches = resume.match(query, pool, id_pool)
     if not matches:
         print("no session matches %r" % query, file=sys.stderr)
         return None, None
     if len(matches) > 1:
+        if resume.SID_QUERY.fullmatch(query) and any(e["sid"].casefold().startswith(query.casefold())
+                                                 for e in matches):
+            print("ambiguous %r; candidates:\n%s" % (query, resume.listing(matches, time.time())),
+                  file=sys.stderr)
+            return None, None
         chosen = resume.choose(matches, sys.stdout)
         if chosen is None:
             return None, None
@@ -125,8 +130,8 @@ def main(argv):
     try:
         if args.name:
             from . import resume
-            entries = resume.load(paths).entries()
-            sid, name = _named_session(" ".join(args.name), entries)
+            loaded = resume.load(paths)
+            sid, name = _named_session(" ".join(args.name), loaded.entries(), loaded.entries(include_all=True))
             if sid is None:
                 return 1
         else:
@@ -149,8 +154,9 @@ def unpark_main(argv):
     try:
         if args.name:
             from . import resume
-            parked = [e for e in resume.load(paths).entries() if e["parked"]]
-            sid, name = _named_session(" ".join(args.name), parked)
+            loaded = resume.load(paths)
+            parked = [e for e in loaded.entries() if e["parked"]]
+            sid, name = _named_session(" ".join(args.name), parked, loaded.entries(include_all=True))
             if sid is None:
                 return 1
         else:

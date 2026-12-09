@@ -22,7 +22,8 @@ from . import config, data, find, iterm, park, prune, runner
 SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 SESSION_FILE = re.compile(SESSION_ID.pattern + r"\.jsonl")
 WORKTREE = re.compile(r"/(\.claude/)?worktrees?/|-worktrees?(/|$)|/wt-[^/]*(/|$)")
-SID_QUERY = re.compile(r"^[0-9a-f-]{8,36}$")
+SID_QUERY = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{0,4}(?:-[0-9a-f]{0,4}(?:-[0-9a-f]{0,4}"
+                       r"(?:-[0-9a-f]{0,12})?)?)?)?", re.IGNORECASE)
 TITLE_MARK = b'"type":"custom-title"'
 CHUNK = 1 << 20
 HEAD_LINES = 2000
@@ -165,7 +166,7 @@ def _cache_entry_ok(v):
             and all(isinstance(v.get(k), (str, type(None))) for k in ("cwd", "title")))
 
 
-def scan(paths, cache_path=None):
+def scan(paths, cache_path=None, write_cache=True):
     """{sessionId: {path, archived, mtime, cwd, title}} for every main session, helpers left out.
 
     The archive mirrors the projects folder, so a transcript counts from it only when the projects
@@ -190,7 +191,7 @@ def scan(paths, cache_path=None):
             sessions[sid] = dict(info, path=path, archived=archived)
     for s in sessions.values():
         s["folder_ok"] = bool(s.get("cwd")) and os.path.isdir(s["cwd"])
-    if new != old:
+    if write_cache and new != old:
         try:
             config.atomic_write(cache_path, json.dumps({"version": CACHE_VERSION, "files": new}))
         except OSError:
@@ -259,16 +260,16 @@ class Loaded:
     def __init__(self, sessions, personas, parked):
         self.sessions, self.personas, self.parked = sessions, personas, parked
 
-    def entries(self):
-        return build_entries(self.sessions, self.parked, self.personas)
+    def entries(self, include_unnamed=False, include_all=False):
+        return build_entries(self.sessions, self.parked, self.personas, include_unnamed, include_all)
 
 
-def load(paths, cache_path=None, parked_path=None):
+def load(paths, cache_path=None, parked_path=None, write_cache=True):
     """A fresh Loaded. A corrupt parked file raises park.ParkedError."""
-    return Loaded(scan(paths, cache_path), read_personas(paths), park.load(parked_path))
+    return Loaded(scan(paths, cache_path, write_cache), read_personas(paths), park.load(parked_path))
 
 
-def build_entries(sessions, parked, personas):
+def build_entries(sessions, parked, personas, include_unnamed=False, include_all=False):
     """Rows to offer: custom-named main sessions, plus anything parked by hand. Parked first, then
     newest first. Worktree lanes and helper-style names are left out even when they carry a title."""
     by_id, by_name, file_id, file_name = tuple(personas) + ({}, {})[len(personas) - 2:]
@@ -280,6 +281,7 @@ def build_entries(sessions, parked, personas):
         p = parked.get(sid) or {}
         when = p.get("parked_at")
         return {"sid": sid, "name": name, "cwd": s.get("cwd"), "last": s.get("mtime"),
+                "named": bool(s.get("title") or p.get("name")), "source_named": bool(s.get("title")),
                 "path": s.get("path"), "archived": bool(s.get("archived")),
                 "folder_ok": bool(s.get("folder_ok")),
                 "persona": by_id.get(sid) or by_name.get(name),
@@ -291,13 +293,26 @@ def build_entries(sessions, parked, personas):
     for sid, s in sessions.items():
         title, cwd, p = s.get("title"), s.get("cwd") or "", parked.get(sid)
         named = title and cwd and not data.HELPER_NAME.search(title) and not WORKTREE.search(cwd)
-        if named or p:
-            out.append(entry(sid, title or data.clean(p.get("name") or sid), s))
+        if named or p or include_all or (include_unnamed and not title and cwd and not WORKTREE.search(cwd)):
+            out.append(entry(sid, title or data.clean((p or {}).get("name") or sid), s))
     for sid, p in parked.items():
         if sid not in sessions:
             out.append(entry(sid, data.clean(p.get("name") or sid), {}))
     out.sort(key=lambda e: (not e["parked"], -(e["last"] or 0), e["name"].casefold()))
     return out
+
+
+def is_hidden(entry, hidden=None):
+    """Whether a Resume entry is hidden in fleetwatch's state."""
+    if hidden is None:
+        hidden = config.load_state()[0]["resume_hidden"]
+    return entry["sid"] in hidden
+
+
+def visible_entries(entries, hidden, show_hidden=False):
+    """Exclude hidden entries before callers sort or group them."""
+    return [dict(e, hidden=is_hidden(e, hidden)) for e in entries
+            if show_hidden or not is_hidden(e, hidden)]
 
 
 def held_map(records):
@@ -330,18 +345,20 @@ def offered(entries):
     return [e for e in entries if e["parked"] or not e["held"]]
 
 
-def match(query, entries):
-    """Loose name match, best band only: an exact name, a session ID prefix, then word-start matches
+def match(query, entries, id_entries=None):
+    """ID first, then loose name match in the best band: exact, word-start,
     (prefix and initials count the same, so `grant` finds every Grant session), then substrings,
     then subsequences. A subsequence must not widen a list that has a real match in it."""
     q = query.strip()
+    if SID_QUERY.fullmatch(q):
+        found = [e for e in (entries if id_entries is None else id_entries)
+                 if e["sid"].casefold().startswith(q.casefold())]
+        if found:
+            return found
+        return [e for e in entries if e.get("source_named", True) and e["name"].casefold() == q.casefold()]
     exact = [e for e in entries if e["name"].casefold() == q.casefold()]
     if exact:
         return exact
-    if SID_QUERY.match(q):
-        ids = [e for e in entries if e["sid"].startswith(q)]
-        if ids:
-            return ids
     scored = []
     for e in entries:
         s = find.score(q, [e["name"], e["persona"] or ""])
@@ -390,6 +407,8 @@ def usable_folder(cwd):
 
 def tags(e):
     out = []
+    if e.get("hidden"):
+        out.append("hidden")
     if e["held"] == "live":
         out.append("running")
     elif e["held"] == "background":
@@ -976,6 +995,11 @@ def build_parser():
         description="Find a custom-named session by name and resume it in its original folder, in a new "
                     "iTerm window. No name lists what can be resumed, newest first.")
     p.add_argument("name", nargs="*", help="part of a session name, or a session ID prefix")
+    p.add_argument("--hidden", action="store_true", help="list hidden sessions")
+    p.add_argument("--older-than", type=data.parse_window, metavar="AGE",
+                   help="with hide, select sessions older than an age such as 30d")
+    p.add_argument("--unnamed", action="store_true", help="with --older-than, include unnamed sessions")
+    p.add_argument("--dry-run", action="store_true", help="with --older-than, print without hiding")
     p.add_argument("--here", action="store_true", help="resume in this terminal instead of a new window")
     p.add_argument("--command", help="override the `claude agents --json` command")
     p.add_argument("--sessions-dir")
@@ -988,6 +1012,17 @@ def build_parser():
 
 def main(argv):
     args = build_parser().parse_args(argv)
+    verb = args.name.pop(0) if args.name and args.name[0] in ("hide", "unhide") else None
+    if (args.older_than is not None or args.unnamed or args.dry_run) and verb != "hide":
+        build_parser().error("--older-than, --unnamed and --dry-run require hide")
+    if (args.unnamed or args.dry_run) and args.older_than is None:
+        build_parser().error("--unnamed and --dry-run require --older-than")
+    if args.hidden and (verb or args.name):
+        build_parser().error("--hidden only lists hidden sessions")
+    if verb and not args.name and args.older_than is None:
+        build_parser().error("%s needs a name, ID or --older-than" % verb)
+    if verb and args.name and args.older_than is not None:
+        build_parser().error("use names or --older-than, not both")
     paths = data.default_paths()
     for key, val in (("command", args.command), ("sessions", args.sessions_dir), ("jobs", args.jobs_dir),
                      ("status", args.status_dir), ("projects", args.projects_dir),
@@ -999,15 +1034,76 @@ def main(argv):
     except Exception:  # pragma: no cover
         pass
     try:
-        loaded = load(paths)
+        loaded = load(paths, write_cache=not args.dry_run)
     except park.ParkedError as exc:
         print("warning: %s" % exc, file=sys.stderr)
-        loaded = Loaded(scan(paths), read_personas(paths), {})
+        loaded = Loaded(scan(paths, write_cache=not args.dry_run), read_personas(paths), {})
     warnings = []
     now = time.time()
-    entries = mark_held(loaded.entries(), held_map(data.build_records(paths, now, warnings)))
+    failed = []
+    held = held_map(data.build_records(paths, now, warnings, failed=failed))
+    entries = mark_held(loaded.entries(), held)
+    state, warning = config.load_state()
+    if warning and verb:
+        print(warning, file=sys.stderr)
+        return 1
+    hidden = state["resume_hidden"]
+    id_entries = visible_entries(mark_held(loaded.entries(include_all=True), held), hidden, True)
     for w in warnings:
         print(w, file=sys.stderr)
+    if args.older_than is not None and (failed or not os.path.isdir(paths["sessions"])):
+        source = "`claude agents`" if failed else "the sessions folder"
+        print("liveness could not be checked (%s could not be read); no sessions were hidden" % source,
+              file=sys.stderr)
+        return 1
+    if verb:
+        all_entries = visible_entries(mark_held(loaded.entries(include_unnamed=True), held), hidden, True)
+        skipped = []
+        if args.older_than is not None:
+            eligible = [e for e in all_entries if e["last"] and e["last"] < now - args.older_than
+                        and (args.unnamed or e["source_named"]) and not e["hidden"]]
+            matches = [e for e in eligible if not e["held"]]
+            skipped = [e for e in eligible if e["held"]]
+        else:
+            matches = []
+            for query in args.name:
+                pool = all_entries if SID_QUERY.fullmatch(query) else [e for e in all_entries
+                                                                        if e["named"] or e["parked"]]
+                found = match(query, pool, id_entries)
+                if len(found) != 1:
+                    print(("ambiguous %r; candidates:\n%s" % (query, listing(found, now))) if found else
+                          "no custom-named session matches %r" % query, file=sys.stderr)
+                    return 2 if found else 1
+                matches.append(found[0])
+        matches = list({e["sid"]: e for e in matches}.values())
+        changed = [e for e in matches if e["hidden"] != (verb == "hide")]
+        if matches:
+            print(listing(matches, now))
+        if args.dry_run and skipped:
+            print("skipped running or background sessions:")
+            print(listing(skipped, now))
+        count = len(changed)
+        if not args.dry_run and matches:
+            try:
+                _hidden_ids, count = config.change_resume_hidden(
+                    [e["sid"] for e in matches], verb == "hide", with_count=True)
+            except (OSError, ValueError) as exc:
+                print("could not update hidden sessions: %s" % data.clean(exc), file=sys.stderr)
+                return 1
+        noun = "session" if count == 1 else "sessions"
+        if args.dry_run:
+            print("would change %d %s (dry run)" % (count, noun))
+        else:
+            print("%d %s changed%s" % (count, noun,
+                                      "; already %s" % ("hidden" if verb == "hide" else "visible")
+                                      if count == 0 else ""))
+        return 0
+    if args.hidden:
+        pool = visible_entries(mark_held(loaded.entries(include_unnamed=True), held), hidden, True)
+        pool = [e for e in pool if e["hidden"]]
+        print(listing(pool, now) if pool else "no hidden sessions")
+        return 0
+    entries = visible_entries(entries, hidden)
     query = " ".join(args.name).strip()
     if not query:
         pool = offered(entries)
@@ -1016,14 +1112,22 @@ def main(argv):
             return 0
         chosen = choose(pool, sys.stdout, now)
         return go(chosen, paths, args.here) if chosen else 0
-    matches = match(query, entries)
+    # An explicit ID can reopen a hidden session without changing its visibility.
+    if SID_QUERY.fullmatch(query):
+        entries = visible_entries(mark_held(loaded.entries(include_unnamed=True), held), hidden, True)
+    matches = match(query, entries, id_entries)
     if not matches:
         print("no custom-named session matches %r. `fleetwatch resume` lists them; sessions you never named "
               "are not listed." % query, file=sys.stderr)
         return 1
     if len(matches) > 1:
+        if SID_QUERY.fullmatch(query) and any(e["sid"].casefold().startswith(query.casefold()) for e in matches):
+            print("ambiguous %r; candidates:\n%s" % (query, listing(matches, now)), file=sys.stderr)
+            return 2
         chosen = choose(matches, sys.stdout, now)
         if chosen is None:
             return 2 if not sys.stdin.isatty() else 0
         return go(chosen, paths, args.here)
+    if matches[0].get("hidden"):
+        print("%s is hidden in fleetwatch; resuming it." % data.clean(matches[0]["name"]))
     return go(matches[0], paths, args.here)

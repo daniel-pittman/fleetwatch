@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
 os.environ.setdefault("FLEETWATCH_NO_MIGRATE", "1")
 import standin  # noqa: E402  (pins the zone and a clean config folder first)
-from fleetwatch import app as fapp, data, demo, prune, views, watches, write_status  # noqa: E402
+from fleetwatch import app as fapp, config, data, demo, prune, views, watches, write_status  # noqa: E402
 from waiting import first_scan, settle  # noqa: E402
 from fleetwatch.write_status import StatusError  # noqa: E402
 
@@ -914,7 +914,7 @@ class BoardTests(BoardCase):
                 ttys = {r["pid"]: "ttyX" for r in app.snapshot.held.values()}
                 app.snapshot.jump = {"ttys": ttys, "iterm": {"ttyX"}, "err": None}
             app._do_jump = lambda name, tty, close_find=False: calls["jump"].append(name)
-            app.start_resume = lambda sid, here: calls["resume"].append(sid)
+            app.start_resume = lambda sid, here, entry=None: calls["resume"].append(sid)
             await pilot.press("1")
             app.lists[0].move_to(key)
             await pilot.press("enter")
@@ -927,6 +927,35 @@ class BoardTests(BoardCase):
         self.assertEqual(calls, {"jump": [], "resume": [demo.RESUME_SIDS[0]]})
         calls, _ = self.enter("watch-err:%s:example-shop/status-site:pr_checks_failed" % demo.RESUME_SIDS[1])
         self.assertEqual(calls, {"jump": [], "resume": [demo.RESUME_SIDS[1]]})
+
+    def test_enter_resumes_a_hidden_watch_owner_with_a_same_named_twin(self):
+        owner = demo.RESUME_SIDS[0]
+        twin = "12345678-0000-4000-8000-000000000001"
+        folder = Path(self.paths["projects"]) / "-twin"
+        folder.mkdir()
+        (folder / (twin + ".jsonl")).write_text(
+            json.dumps({"type": "user", "cwd": self.tmp.name, "entrypoint": "cli"}, separators=(",", ":")) + "\n"
+            + json.dumps({"type": "custom-title", "customTitle": "Pricing Page"},
+                         separators=(",", ":")) + "\n")
+        config.change_resume_hidden([owner], True)
+        calls = []
+
+        async def script(app, pilot):
+            os.environ.pop("FLEETWATCH_DEMO", None)
+            self.assertNotIn(owner, app.resume_rows)
+            self.assertIn(twin, app.resume_rows)
+            app._run_resume = lambda entry, here: calls.append(entry["sid"])
+            app.run_worker = lambda worker, **kw: worker()
+            await pilot.press("1")
+            app.lists[0].move_to("watch:%s:example-shop/storefront" % owner)
+            await pilot.press("enter")
+            await pilot.pause()
+        with mock.patch.object(data, "read_agents", return_value=[]), \
+                mock.patch.object(data, "read_ps", return_value={}), \
+                mock.patch.object(fapp.iterm, "jump_context", return_value={"ttys": {}, "iterm": set(), "err": None}):
+            self.board((140, 60), script)
+        self.assertEqual(calls, [owner])
+        self.assertIn(owner, config.load_state()[0]["resume_hidden"])
 
     def test_enter_on_a_running_owner_jumps(self):
         state_dir = Path(watches.state_dir())
