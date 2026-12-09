@@ -470,7 +470,11 @@ def current(folder, name, sid, sessions_dir=None, taken=None, aside=None, caller
 def _watch_ident(w):
     if not isinstance(w, dict):
         return None
-    return watches.watch_key(w) if w.get("kind") == "source" or isinstance(w.get("repo"), str) else None
+    # GitHub repository names are case-insensitive (watches.validate treats them so), so a carried watch on
+    # Example-Org/Mine and one on example-org/mine are the same watch; a source is identified by its label.
+    if w.get("kind") == "source":
+        return watches.watch_key(w)
+    return "%s:%s" % (w.get("kind"), w["repo"].lower()) if isinstance(w.get("repo"), str) else None
 
 
 def carry(stopped, doc):
