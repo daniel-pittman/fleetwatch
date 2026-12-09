@@ -159,6 +159,13 @@ class SourceTests(unittest.TestCase):
             self.assertFalse(ws["due"])
             self.assertNotIn("due_since", ws)
 
+    def test_unchanged_recheck_keeps_an_unacked_change_flagged(self):
+        ws = watches.new_watch_state(self.w)
+        sources.process(self.w, ws, SID, 1000, raw=b"<main>Old</main>")
+        self.assertEqual(sources.process(self.w, ws, SID, 2000, raw=b"<main>New</main>"), "changed")
+        self.assertEqual(sources.process(self.w, ws, SID, 3000, raw=b"<main>New</main>"), "unchanged")
+        self.assertEqual(ws["flag"], "changed")
+
     def test_ack_keeps_signin_and_can_target_child_events(self):
         ws = watches.new_watch_state(self.w)
         ws.update(state="needs-signin", flag="needs-signin", events=[{"state": "new"}],

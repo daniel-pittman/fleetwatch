@@ -471,9 +471,10 @@ def _watch_ident(w):
     if not isinstance(w, dict):
         return None
     # GitHub repository names are case-insensitive (watches.validate treats them so), so a carried watch on
-    # Example-Org/Mine and one on example-org/mine are the same watch; a source is identified by its label.
+    # Example-Org/Mine and one on example-org/mine are the same watch; a source is identified by its label,
+    # compared without case for the same reason validate does, or a carried Doc beside doc fails validation.
     if w.get("kind") == "source":
-        return watches.watch_key(w)
+        return "source:%s" % w["label"].lower() if isinstance(w.get("label"), str) else None
     return "%s:%s" % (w.get("kind"), w["repo"].lower()) if isinstance(w.get("repo"), str) else None
 
 

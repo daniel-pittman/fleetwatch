@@ -276,6 +276,12 @@ class HandOffTests(unittest.TestCase):
         write_status.carry({"watches": [first, second]}, doc)
         self.assertEqual(doc["watches"], [first, second])
 
+    def test_carry_matches_source_labels_without_case(self):
+        mine = {"kind": "source", "label": "doc"}
+        doc = {"watches": [mine]}
+        write_status.carry({"watches": [{"kind": "source", "label": "Doc"}]}, doc)
+        self.assertEqual(doc["watches"], [mine])
+
     def test_an_active_session_keeps_its_own_watches(self):
         self.w.session(live=True, updated_ago=10 * 60)
         code, out = self.w.run()

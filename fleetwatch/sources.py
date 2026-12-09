@@ -669,7 +669,9 @@ def process(w, ws, sid, now, raw=None, status=200, fetcher=None, indexer=None, s
         mark_success()
         ws["state"] = state
         ws["hash"] = digest
-        ws["flag"] = None
+        # A fresh good copy ends the standing problems, but a change the owner has not acked stays flagged.
+        if ws.get("flag") not in ("new", "changed"):
+            ws["flag"] = None
         ws["rows_new"] = 0
         if w.get("index", True) and ws.get("index_pending"):
             try:
