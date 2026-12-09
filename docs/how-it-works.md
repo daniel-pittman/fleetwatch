@@ -109,6 +109,15 @@ fleetwatch has three layers. Each one reads less than the one above it needs to 
 The board loads the memory layers only for the `search` and `index` commands, so `fleetwatch`
 and `write-status` start without importing the model libraries.
 
+## Source watches
+
+A `source` watch (see Source watches in the README) keeps a copy of a web page or document current without re-indexing noise.
+
+- **The change test is on text, never raw bytes.** A fetch is converted to its readable text (the `extract` region of an HTML page, the same converters the indexer uses for PDF, Word and Excel files), then normalized: volatile markup such as email obfuscation, nonces, cache-busting query strings, session ids and whitespace runs is removed, along with the source's own `ignore` patterns. The hash of that normalized text decides `changed` or `unchanged`. An unchanged fetch writes nothing and leaves the stored file's modification time alone, so the indexer sees no change.
+- **History lives in fleetwatch's state folder,** under `sources/<session>/<label>/`, never in a session's folder, so no index include path reaches it. A change stores the old raw file, its normalized text and a diff against the new version, plus a change log that holds times, states, hashes and sizes but never content. History is read only on request, with `fleetwatch watch history`.
+- **Only the changed file is re-indexed.** On `new` or `changed` the stored file is replaced atomically and the session's index refreshes that one file through the indexer's incremental path. A source never triggers a whole-index rebuild.
+- **The board reads state, not content.** The watch run records a label, a state, times and a flag per source; the board shows the label and the flag word and nothing else.
+
 ## What the scrubber keeps
 
 Every transcript exchange and reference document is scrubbed before anything is written to an
