@@ -26,7 +26,6 @@ class Fixture(unittest.TestCase):
     def setUp(self):
         self.saved = dict(os.environ)
         self.tmp, self.paths = demo.prepare()
-        self.shots = Path(os.environ["FLEETWATCH_SHOTS"]) if os.environ.get("FLEETWATCH_SHOTS") else None
 
     def tearDown(self):
         os.environ.clear()
@@ -34,9 +33,18 @@ class Fixture(unittest.TestCase):
         self.tmp.cleanup()
 
     def write_state(self, doc, sid=SID):
+        """Write a watch state file; a `sources` list in `doc` becomes source entries in the `watches` map,
+        keyed as the watch run keys them, and anything that is not a dict is kept as an odd entry."""
         os.makedirs(watches.state_dir(), exist_ok=True)
+        doc = dict(doc)
+        entries = {}
+        for i, s in enumerate(doc.pop("sources", [])):
+            if isinstance(s, dict):
+                entries["source:%s" % s.get("label", i)] = dict(s, kind="source")
+            else:
+                entries["source:odd-%d" % i] = s
         base = {"version": 1, "sessionId": sid, "session": "Senate Helper", "owner_state": "stopped",
-                "checked": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "watches": {}}
+                "checked": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "watches": entries}
         base.update(doc)
         Path(watches.state_path(sid)).write_text(json.dumps(base))
 
@@ -50,11 +58,8 @@ class Fixture(unittest.TestCase):
                 return await script(app, pilot)
         return asyncio.run(go())
 
-    def text(self, size=(160, 48), shot=None):
+    def text(self, size=(160, 48)):
         async def script(app, pilot):
-            if shot and self.shots:
-                self.shots.mkdir(parents=True, exist_ok=True)
-                (self.shots / shot).write_text(app.export_screenshot())
             return app.lists[0].visible_text(), app.snapshot.watches
         return self.board(size, script)
 
@@ -68,7 +73,7 @@ class FlagTests(Fixture):
             src("bylaws", "changed"), src("beta sheet", "due"), src("catalog", "gone"), src("minutes", "new"),
             src("policy", "blocked"), src("sharepoint", "needs-signin"), src("roster", "stale"),
             src("quiet page", None)]})
-        text, rows = self.text(shot="source-flags-160x48.svg")
+        text, rows = self.text()
         row = " ".join(self.senate_row(text))
         for want in ("bylaws changed", "beta sheet due", "catalog gone", "minutes new", "policy blocked",
                      "sharepoint needs sign-in", "roster stale"):
@@ -78,7 +83,7 @@ class FlagTests(Fixture):
 
     def test_a_narrow_board_shows_the_row(self):
         self.write_state({"sources": [src("bylaws", "changed")]})
-        text, _rows = self.text((80, 24), shot="source-flags-80x24.svg")
+        text, _rows = self.text((80, 24))
         self.assertIn("bylaws changed", text)
 
     def test_source_flags_count_in_the_watch_badge(self):
@@ -113,10 +118,11 @@ class TolerantTests(Fixture):
         _text, rows = self.text()
         self.assertEqual([r.parts for r in rows if r.sid == SID], [["catalog gone"]])
 
-    def test_a_malformed_sources_value_does_not_crash(self):
-        for bad in ("bylaws", {"label": "x"}, 7, None):
-            self.write_state({"sources": bad})
-            self.assertEqual(source_flags.source_parts({"sources": bad}), [])
+    def test_a_malformed_watches_value_does_not_crash(self):
+        for bad in ("bylaws", ["source:x"], 7, None, {"source:x": "junk"}):
+            self.assertEqual(source_flags.source_parts({"watches": bad}), [])
+        for bad in ("bylaws", ["source:x"], 7):
+            self.write_state({"watches": bad})
             self.assertEqual([r for r in self.text()[1] if r.sid == SID], [])
 
     def test_the_row_goes_to_the_owner_like_a_github_watch_row(self):

@@ -1,7 +1,8 @@
 """Board rows for source watches: one per session whose watched sources carry a flag.
 
-The watch run writes each source it checked as a small record under a `sources` key in the session's watch
-state document. This module only reads those records. A row holds the source's label and a flag word, never
+The watch run keeps each source's state in the session's watch state document, in the same `watches` map as
+the GitHub watches, as an entry whose `kind` is "source" (the shape is in watches.py's docstring). This module
+only reads those entries. A row holds the source's label and a flag word, never
 a URL or anything fetched, so a label that is not plain words is dropped instead of shown.
 """
 import glob
@@ -18,11 +19,12 @@ OWNER_STATES = ("stopped", "quiet", "parked", "active")
 
 
 def source_parts(doc):
-    """["bylaws changed", ...] for the flagged entries of a watch state document's `sources`, in stored
-    order. A missing or malformed list, a label that is not plain words and an unknown flag give nothing."""
-    sources = doc.get("sources") if isinstance(doc, dict) else None
-    if not isinstance(sources, list):
+    """["bylaws changed", ...] for the flagged source entries of a watch state document's `watches` map, in
+    stored order. A missing or malformed map, a label that is not plain words and an unknown flag give nothing."""
+    watch_map = doc.get("watches") if isinstance(doc, dict) else None
+    if not isinstance(watch_map, dict):
         return []
+    sources = [ws for ws in watch_map.values() if isinstance(ws, dict) and ws.get("kind") == "source"]
     parts = []
     for src in sources:
         if not isinstance(src, dict):
