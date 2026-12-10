@@ -1269,7 +1269,7 @@ class AddDocs(unittest.TestCase):
     def test_add_warns_when_no_glob_reaches_subfolders_and_counts_matches(self):
         out = self.join("--docs", str(self.notes), "--include", "*.md")
         self.assertIn("warning: docs docs: 1 file in subfolders matches '*.md' but no include glob "
-                      "reaches it; add --include '**/*.md'", out)
+                      "reaches it; check what this would add before widening with --include '**/*.md'", out)
         self.assertIn("docs docs: 1 of 2 files match", out)
 
     def test_no_warning_with_a_recursive_glob_or_without_subfolders(self):

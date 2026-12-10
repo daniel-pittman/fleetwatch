@@ -731,6 +731,39 @@ A lookup GitHub refused is its own row (`watch error: lookup failed (HTTP 403)`)
 
 **The safety rule.** Watch state, the report and the board hold item numbers, advisory ids, states, counts and times only. Titles, bodies, branch names, check names, logins and gh's error text are written by people outside the team, so they are never stored and never reach the board, a prompt or a session. fleetwatch never checks out or runs anything from a pull request. State lives in one file per owner session, `$XDG_STATE_HOME/fleetwatch/watches/<sessionId>.json` (default `~/.local/state/fleetwatch/watches/`). `fleetwatch prune` leaves the status file of a session that declares watches in place, since the run reads its watches from there.
 
+### Source watches
+
+A session's reference folder often holds copies of web pages and documents (bylaws, a policy PDF, a feedback sheet) that nothing refreshes, so an index answers from a stale copy. A `source` watch keeps one copy current: `fleetwatch watch run` fetches it when it is due, tests whether the readable text really changed, and saves the new copy. The next index refresh picks up the changed file. It uses the same declaration, schedule, `report` and `ack` as the GitHub watches above.
+
+```
+echo '{"working_on": "answering questions about the bylaws",
+       "watches": [{"kind": "source", "label": "bylaws", "url": "https://example.edu/senate/bylaws/",
+                    "every": "1d", "method": "curl", "dest": "/Users/alex/notes/senate/bylaws.html",
+                    "text": "/Users/alex/notes/senate/text/bylaws.md", "expect": "html", "extract": "main",
+                    "ignore": ["Last updated [A-Za-z]+ \\d+, \\d{4}"], "index": true}]}' \
+  | fleetwatch write-status
+```
+
+`label` is unique per session and is the only text the board shows. `every` runs from `15m` to `30d` (default `1d`). `dest` and optional `text` must be absolute paths inside a docs root of an index this session owns. Fleetwatch resolves symlinks before checking them and refuses dot paths and its own config, state and data folders. For `index: false` and sensitive sources, no index may select either output, including through folder globs, OCR image includes and existing folder symlinks. With `index: true`, an index must include `text` if given, otherwise `dest`; add an include or set `index: false` when no index selects that file. A rejected source is flagged invalid without stopping the session's other watches. `from` and `until` set an active window, and `hours` and `days` limit when a source comes due.
+
+Source execution currently needs the `memory` extra to read the index registry. On a base install without PyYAML, the source is flagged `invalid` while the session's GitHub watches continue.
+
+**Methods.**
+
+- `curl` (the default) fetches with a User-Agent that names fleetwatch and its version, a 90-second timeout, and no tricks around a block.
+- `browser` is for a page that needs a signed-in browser. The run only records the source as due; the session fetches it in its own browser and hands the file over with `fleetwatch watch store LABEL FILE`. The owner must first approve the exact source URL in `settings.toml` under `[watch.downloads]`, for example `bylaws = "https://example.edu/senate/bylaws/"`. A status file cannot grant this approval. If the page asks for a sign-in, record that with `fleetwatch watch store LABEL --needs-signin`; nothing is retried until you sign in and run `fleetwatch watch store LABEL --resume`.
+- `script:NAME` runs a fetch script you registered under `[watch.fetchers]` in `settings.toml`. A session can name a registered script but never supply a path, so an unattended run starts only what you approved.
+
+**States.** A fetch ends as `unchanged`, `changed`, `new`, `gone` (404 or 410), `blocked` (403, 429 or an interstitial challenge), `invalid` (the source is unavailable or its expected content is missing) or `failed` (transfer or storage failure). A response is accepted only after a complete, successful transfer with HTTP 200. A failed or invalid browser handoff stays due and backs off before another attempt. A browser source that nobody stored after two intervals is overdue, and after four it is stale. `watch report` shows failed and invalid reasons; `ack` clears change events but keeps a needs-sign-in state.
+
+**History.** Each change keeps the old version in fleetwatch's state folder, outside every index. `fleetwatch watch history LABEL` lists the versions, `--show VERSION` prints one version's text, and `--diff [A] [B]` prints a diff (the last change by default).
+
+**Fetch now.** `fleetwatch watch run --now [LABEL...]` fetches this session's sources, or the ones named, at once and ignores `every`. It does not change the scheduled run record or GitHub check time.
+
+**Sensitive and tabular sources.** `"sensitive": true` keeps a source out of every index and keeps no history copies or diffs. For `csv` and `xlsx` sources, `rows_key` names the key column and `sheet` the tab. The full sheet is checked for new keys, including rows past the index converter's display limit. State keeps only an HMAC cursor and per-event counts, never a fetched cell or key; the secret lives in fleetwatch's state folder with owner-only permissions.
+
+**What the board shows.** The Watches section of Needs you adds the session's flagged sources by label and flag word only, for example `Example Session (stopped) · bylaws changed · beta sheet due · sharepoint needs sign-in`. The flag words include new, changed, gone, blocked, failed, invalid, needs sign-in, stale and due. A followed child's flag appears as `bylaws linked file blocked`. The board never shows a URL, a page title or any fetched text. A change is never a to-do; the flag stays until the owning session runs `fleetwatch watch ack`, and `fleetwatch watch report` lists each unacknowledged change with the command that reads it.
+
 ## The lessons bulletin
 
 Sessions that learn something the whole fleet should know write it to one shared Markdown file, the bulletin, and each session can read what it has not seen yet or one session can send a single pointer per batch.

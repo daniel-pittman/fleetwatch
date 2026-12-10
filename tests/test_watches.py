@@ -257,6 +257,31 @@ class HandOffTests(unittest.TestCase):
         self.w = World(self)
         self.w.routes(external_routes())
 
+    def test_move_state_moves_source_history_with_watch(self):
+        history = Path(watches.settings.state_dir()) / "sources" / SID / "rules"
+        history.mkdir(parents=True)
+        (history / "version.txt").write_text("old version")
+        doc = watches.empty_state(SID)
+        doc["watches"]["source:rules"] = watches.new_watch_state({"kind": "source", "label": "rules"})
+        watches.save_state(doc)
+        self.assertTrue(watches.move_state(SID, OTHER_SID))
+        self.assertFalse(history.exists())
+        self.assertEqual((Path(watches.settings.state_dir()) / "sources" / OTHER_SID / "rules" /
+                          "version.txt").read_text(), "old version")
+
+    def test_carry_distinguishes_source_labels(self):
+        first = {"kind": "source", "label": "rules"}
+        second = {"kind": "source", "label": "minutes"}
+        doc = {"watches": [first]}
+        write_status.carry({"watches": [first, second]}, doc)
+        self.assertEqual(doc["watches"], [first, second])
+
+    def test_carry_matches_source_labels_without_case(self):
+        mine = {"kind": "source", "label": "doc"}
+        doc = {"watches": [mine]}
+        write_status.carry({"watches": [{"kind": "source", "label": "Doc"}]}, doc)
+        self.assertEqual(doc["watches"], [mine])
+
     def test_an_active_session_keeps_its_own_watches(self):
         self.w.session(live=True, updated_ago=10 * 60)
         code, out = self.w.run()

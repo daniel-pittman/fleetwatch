@@ -1029,6 +1029,9 @@ def discover(spec, opts=None, skipped=None, private_path_re=None, never=None, ex
         for p in sorted(base.glob(pattern)):
             if not p.is_file() or p in seen:
                 continue
+            from fleetwatch import settings as fleet_settings
+            if p.resolve().is_relative_to(Path(fleet_settings.state_dir()).resolve()):
+                continue
             rel = p.relative_to(base)
             if any(part in SKIP_DIRS or part.startswith(".") for part in rel.parts):
                 continue
@@ -1130,9 +1133,10 @@ def uncovered_text(counts, deep_ok=False, limit=None):
         return ("%s%d files in subfolders match %s but no include glob reaches them. Include globs "
                 "that stop at a depth are often deliberate, to leave out vendored or checked-out "
                 "trees: if so, acknowledge it with `index docs add NAME --docs PATH --deep-ok` and "
-                "this warning stops; if not, add %s"
+                "this warning stops; if not, check what this would add before widening with %s"
                 % ("at least " if limit and n >= limit else "", n, which, widen))
-    return ("%d file%s in subfolders match%s %s but no include glob reaches %s; add %s"
+    return ("%d file%s in subfolders match%s %s but no include glob reaches %s; "
+            "check what this would add before widening with %s"
             % (n, "" if n == 1 else "s", "es" if n == 1 else "", which,
                "it" if n == 1 else "them", widen))
 

@@ -93,7 +93,8 @@ HELP_NOTES = [
     "is in it. Enter on an index row jumps to its owner's iTerm tab, or resumes the owner when it is not "
     "running; with no owner it says which command to run. Space folds the row.",
     "A Watches section on Needs you lists what a stopped session's watches found on GitHub: counts and issue "
-    "or PR numbers only. Enter goes to the owner session, which reads them with `fleetwatch watch report`.",
+    "or PR numbers only, and which watched sources changed or are due, by label only. Enter goes to the owner "
+    "session, which reads them with `fleetwatch watch report`.",
     "Snoozed and done to-dos are written to the owner's status file when it can be identified; "
     "otherwise they are held locally.",
     "Snooze calendar: Monday first; arrow keys move one day or week, PgUp/PgDn move a month, t returns "

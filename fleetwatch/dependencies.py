@@ -444,6 +444,8 @@ TOOLS = (
     Tool("claude", "resuming a session; the session tagger during an index refresh",
          "Resume cannot reopen a session, and a refresh needs --no-tag"),
     Tool("gh", "watches (read-only GitHub calls with your login)", "watches report a lookup error"),
+    Tool("curl", "fetching declared source watches", "wget is used when installed; source fetches otherwise fail"),
+    Tool("wget", "fetching declared source watches when curl is absent", "curl is required for source fetches"),
     Tool("rsync", "the archive copy", "the archive copies with Python instead"),
     Tool("osascript", "iTerm2 jumps and notification banners", "Enter cannot reach iTerm2 and no banner shows",
          platforms=("darwin",)),
@@ -463,6 +465,16 @@ TOOLS = (
 )
 
 INVENTORY = JOBS + FOLDERS + TOOLS
+
+
+def inventory():
+    """Fixed dependencies plus executable fetchers explicitly registered in settings.toml."""
+    table = (settings.load().get("watch") or {}).get("fetchers") or {}
+    custom = tuple(Tool(path, "registered source fetcher %s" % name,
+                        "sources using this fetcher cannot run")
+                   for name, path in sorted(table.items()) if isinstance(name, str) and
+                   isinstance(path, str) and os.path.isabs(path)) if isinstance(table, dict) else ()
+    return INVENTORY + custom
 
 
 def legacy_labels():

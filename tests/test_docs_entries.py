@@ -484,7 +484,8 @@ class DocsEntries(unittest.TestCase):
     def test_docs_add_and_list_name_files_in_subfolders_no_glob_reaches_and_refresh_does_not(self):
         self.join()
         out = self.add_docs("--include", "*.md")
-        warn = ("1 file in subfolders matches '*.md' but no include glob reaches it; add "
+        warn = ("1 file in subfolders matches '*.md' but no include glob reaches it; "
+                "check what this would add before widening with "
                 "--include '**/*.md'")
         self.assertIn("warning: docs notes: " + warn, out)
         self.run_all()

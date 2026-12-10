@@ -49,6 +49,8 @@ The macOS helper may be compiled and its non-prompting `can-evaluate` verb check
 For index ownership changes, test direct owners and orphan claims with session records and
 registry files under a temporary HOME, including each refusal rule. Check whether a transfer
 would change read access across the whole registry, and keep refused drop-ins byte-identical.
+For source watches, test canonical output paths against every ownership form, use a temporary
+HOME for state and owner approval settings, and inject fetchers when loopback is unavailable.
 
 ## Keep the docs current
 

@@ -18,14 +18,23 @@ You will get an acknowledgement, a fix, and a disclosure timeline agreed with yo
 fleetwatch is a local terminal tool with no network service. It reads Claude
 session metadata and transcripts under your home directory, indexes them
 locally, and can open a terminal window to resume a session. Its only network
-use is the read-only `gh api` calls that `fleetwatch watch run` makes for the
-watches you declare, and the first download of the embedding models. It starts
+use is the read-only `gh api` calls and source URL fetches that `fleetwatch watch run`
+makes for watches you declare, and the first download of the embedding models. It starts
 background jobs (launchd or systemd) only when you run a `schedule install`
 command, and it posts desktop notifications only when you run `fleetwatch notify`. The realistic
 surface is path handling, parsing of untrusted transcript or document content,
 the privacy scanner that scrubs indexed text, ownership changes made by
 `index transfer`, and the commands it launches.
 Reports in any of those areas are welcome.
+
+Source watch destinations must resolve inside a docs root of an index owned by the calling
+session. The runner refuses fleetwatch's config, state and data trees, Claude's metadata tree,
+dot paths and any destination an index would ingest when the source is marked non-indexed or
+sensitive. Refusal checks account for case-insensitive file systems, OCR images, plain index
+folder globs and existing folder symlinks. An indexed source must have an included output.
+Browser downloads require an exact label-to-URL approval in the owner's
+`settings.toml` `[watch.downloads]`; a session's status file cannot approve them. Source
+history stays in fleetwatch state and is always excluded from index discovery.
 
 On macOS, local presence uses a root-owned helper and a Secure Enclave key. The key blob is
 readable but cannot sign without device owner authentication. The trusted policy pins its public

@@ -46,6 +46,8 @@ All optional: a missing one is a warning, and doctor still exits 0.
 | `fleetwatch-presence` | checking local presence and signing challenges | boundary presence is unavailable | macOS |
 | `claude` | resuming a session; the session tagger during an index refresh | Resume cannot reopen a session, and a refresh needs --no-tag | all |
 | `gh` | watches (read-only GitHub calls with your login) | watches report a lookup error | all |
+| `curl` | fetching declared source watches | wget is used when installed; source fetches otherwise fail | all |
+| `wget` | fetching declared source watches when curl is absent | curl is required for source fetches | all |
 | `rsync` | the archive copy | the archive copies with Python instead | all |
 | `osascript` | iTerm2 jumps and notification banners | Enter cannot reach iTerm2 and no banner shows | macOS |
 | `terminal-notifier` | a click on a notification raising its session | banners still show through osascript; a click does nothing | macOS |

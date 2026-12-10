@@ -1076,16 +1076,18 @@ def plain_source_files(entry):
     """Every file a plain index's sources name: a path, a glob (** allowed), or a
     directory walked recursively, skipping hidden entries and `skip_dirs`."""
     skip = set(entry.get("skip_dirs", []))
+    state_root = Path(fleetwatch_settings.state_dir()).resolve()
     for pattern in entry["sources"]:
         for m in globmod.glob(os.path.expanduser(pattern), recursive=True):
             m = Path(m)
             if m.is_file():
-                yield m
+                if not m.resolve().is_relative_to(state_root):
+                    yield m
             elif m.is_dir():
                 for dirpath, dirnames, filenames in os.walk(m):
                     dirnames[:] = [d for d in dirnames if not d.startswith(".") and d not in skip]
                     for f in filenames:
-                        if not f.startswith("."):
+                        if not f.startswith(".") and not (Path(dirpath) / f).resolve().is_relative_to(state_root):
                             yield Path(dirpath) / f
 
 
@@ -1205,9 +1207,18 @@ def docs_entry_warnings(entry, info):
 def run_one(reg, name, opts, plan=None):
     if plan is None:
         plan = getattr(opts, "routing_plan", None)
+    request = ROOT / name / "state" / "refresh_requested"
+    requested_at = request.stat().st_mtime_ns if request.exists() else None
     if reg["indexes"][name].get("kind") == "plain":
         try:
-            return run_plain(name, reg["indexes"][name], opts)
+            plain_opts = argparse.Namespace(**vars(opts))
+            if requested_at is not None:
+                plain_opts.build = True
+            result = run_plain(name, reg["indexes"][name], plain_opts)
+            if result is True and request.exists() and request.stat().st_mtime_ns == requested_at:
+                request.unlink()
+                _clear_source_refresh_request(name)
+            return result
         except Exception as e:
             print("[%s] FAILED: %s: %s" % (name, type(e).__name__, e))
             return False
@@ -1284,7 +1295,37 @@ def run_one(reg, name, opts, plan=None):
           % (name, "ran. " + info["index_line"] if info["built"] else "skipped, no corpus change",
              info["wall_s"], info["parse_s"], info["tag_s"], info["write_s"], info["docs_s"],
              info["build_s"]))
+    if requested_at is not None and request.exists() and request.stat().st_mtime_ns == requested_at:
+        request.unlink()
+        _clear_source_refresh_request(name)
     return True
+
+
+def _clear_source_refresh_request(name):
+    """Clear source flags after the scheduled index refresh consumes its request."""
+    from fleetwatch import watches
+    for path in Path(watches.state_dir()).glob("*.json"):
+        sid = path.stem
+        if not watches.SID.fullmatch(sid):
+            continue
+        with watches.locked(sid):
+            doc = watches.load_state(sid)
+            changed = False
+            for parent in doc["watches"].values():
+                if not isinstance(parent, dict) or parent.get("kind") != "source":
+                    continue
+                for ws in (parent, parent.get("child")):
+                    if not isinstance(ws, dict) or name not in (ws.get("refresh_requested") or []):
+                        continue
+                    remaining = [item for item in ws["refresh_requested"] if item != name]
+                    if remaining:
+                        ws["refresh_requested"] = remaining
+                    else:
+                        ws.pop("refresh_requested", None)
+                        ws["index_pending"] = False
+                    changed = True
+            if changed:
+                watches.save_state(doc)
 
 
 # ------------------------------------------------------------------------ commands
