@@ -62,7 +62,7 @@ def parser():
     scope = subs.add_parser("scope", help="show or change which fleet lesson areas are off")
     scope.add_argument("area", nargs="?")
     scope.add_argument("setting", nargs="?", choices=("off", "on"))
-    clear = subs.add_parser("clear")
+    clear = subs.add_parser("clear", help="remove a list of items and record their clearances")
     group = clear.add_mutually_exclusive_group(required=True)
     group.add_argument("--upcoming", action="store_true")
     group.add_argument("--questions", action="store_true")
@@ -320,11 +320,15 @@ def _transfer(args, doc, name, sid, paths, stamp):
                 "%s already holds a different %s with id %s; nothing moved. Theirs: %s. Yours: %s" % (
                     receiver_label, noun, ident,
                     write_status.shown(clash.get(text_key, ""), None), text), 2)
+    transferred_ids = {held[index]["id"] for index in picked}
     for index in sorted(picked, reverse=True):
+        _record_clear(holder, held[index], noun, f"{noun} {args.action}", stamp)
         del held[index]
     kept.extend(arriving)
+    previous_cleared = receiver.get("cleared")
+    write_status.prune_cleared(receiver, stamp, transferred_ids)
     place = (their_path, their_sid)
-    ordered = ([receiver] if arriving else []) + [holder]
+    ordered = ([receiver] if arriving or receiver.get("cleared") != previous_cleared else []) + [holder]
     return "\n".join(lines), [(d, None if d is doc else place) for d in ordered]
 
 
@@ -344,11 +348,11 @@ def _write(paths, writes, doc, aside, stamp, parked):
     return parked
 
 
-def _my_doc(paths, name, unnamed, sid, now, caller=None):
+def _my_doc(paths, name, unnamed, sid, stamp, caller=None):
     """The caller's own status document, ready to change: (doc, took over from, files to set aside).
     Call it holding the status lock."""
     taken, aside = [], []
-    doc = write_status.current(paths["status"], name, sid, paths["sessions"], taken, aside, caller)
+    doc = write_status.current(paths["status"], name, sid, paths["sessions"], taken, aside, caller, stamp=stamp)
     if not isinstance(doc, dict):
         raise write_status.StatusError("status file is not an object", 2)
     doc = dict(doc)
@@ -357,7 +361,7 @@ def _my_doc(paths, name, unnamed, sid, now, caller=None):
         doc["unnamed"] = True
     else:
         doc.pop("unnamed", None)
-    doc.setdefault("updated", (now or datetime.now().astimezone()).isoformat(timespec="seconds"))
+    doc.setdefault("updated", stamp)
     return doc, taken, aside
 
 
@@ -378,7 +382,7 @@ def transfer_items(paths, name, unnamed, sid, other, action, now=None, dry_run=F
         return out + write_status.carry_watch_state(taken + [old_sid for old_sid, _p, _c in parked], sid)
 
     with write_status.locked(paths["status"]):
-        doc, taken, aside = _my_doc(paths, name, unnamed, sid, now, caller)
+        doc, taken, aside = _my_doc(paths, name, unnamed, sid, stamp, caller)
         write_status.ensure_ids(doc)
         parked = None
         for command in ("todo", "question"):
@@ -490,10 +494,12 @@ def _hold_note(item):
     return ""
 
 
-def _record_clear(doc, item, kind, action, stamp):
+def _record_clear(doc, item, kind, by, stamp):
     if not isinstance(doc.get("cleared"), list):
         doc["cleared"] = []
-    doc["cleared"].append({"id": item["id"], "kind": kind, "at": stamp, "by": f"{kind} {action}"})
+    field = "upcoming" if kind == "todo" else "questions"
+    doc["cleared"].append({"id": item["id"], "content_id": write_status.content_id(field, item),
+                           "kind": kind, "at": stamp, "by": by})
 
 
 def _show(doc, out, as_json):
@@ -546,7 +552,8 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
         name, unnamed = write_status.status_name(rec)
         sid = rec["sessionId"]
         with write_status.locked(paths["status"]):
-            doc, taken, aside = _my_doc(paths, name, unnamed, sid, now,
+            stamp = (now or datetime.now().astimezone()).isoformat(timespec="seconds")
+            doc, taken, aside = _my_doc(paths, name, unnamed, sid, stamp,
                                         write_status.Caller(rec, ppids, paths.get("projects")))
             if args.command == "show":
                 shown = copy.deepcopy(doc)
@@ -560,7 +567,6 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
                 _show_scope(doc, out)
                 return 0
             write_status.ensure_ids(doc)
-            stamp = (now or datetime.now().astimezone()).isoformat(timespec="seconds")
             writes = [(doc, None)]
             if args.command in ("todo", "question") and args.action in ("move", "pull"):
                 message, writes = _transfer(args, doc, name, sid, paths, stamp)
@@ -580,7 +586,7 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
                 else:
                     index = _match(entries, args.match, "what")
                     item = entries.pop(index)
-                    _record_clear(doc, item, "todo", args.action, stamp)
+                    _record_clear(doc, item, "todo", f"todo {args.action}", stamp)
                     message = "%s todo %s: %s" % ("completed" if args.action == "done" else "removed",
                                                   write_status.shown(item.get("id", "")),
                                                   write_status.shown(item["what"], None))
@@ -599,7 +605,7 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
                 else:
                     index = _match(entries, args.match, "q")
                     item = entries.pop(index)
-                    _record_clear(doc, item, "question", args.action, stamp)
+                    _record_clear(doc, item, "question", "question answer", stamp)
                     message = "answered question %s: %s" % (write_status.shown(item.get("id", "")),
                                                              write_status.shown(item["q"], None))
             elif args.command == "working-on":
@@ -620,10 +626,13 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
                     doc.pop("scope", None)
                 message = "scope: %s %s" % (key, args.setting)
             else:
-                field = "upcoming" if args.upcoming else "questions"
-                count = len(doc.get(field, []))
+                field, kind = ("upcoming", "todo") if args.upcoming else ("questions", "question")
+                entries = doc.get(field, [])
+                for item in entries:
+                    if isinstance(item, dict):
+                        _record_clear(doc, item, kind, f"clear --{field}", stamp)
                 doc[field] = []
-                message = "cleared %d %s" % (count, field)
+                message = "cleared %d %s" % (len(entries), field)
             if message is _NOTHING:
                 # No write, and no stopped session's file moved aside for a write that never happens.
                 print(message, file=out)

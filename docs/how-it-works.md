@@ -38,9 +38,11 @@ fleetwatch has three layers. Each one reads less than the one above it needs to 
   looks like a helper (a worktree or run id, a headless `-p` or SDK run, or a name Claude Code
   derived itself), so helpers do not leave status files or orphan questions. `--force` overrides it.
   A full write starts from the live file shown by `write-status --print-path`. The write protects
-  questions stamped by `status` or moved from another session. To-dos completed or removed and
-  questions answered with `status` leave ID records in the live file for 14 days. A full write
-  that resends one of those IDs requires `--revive ID`, which removes its record.
+  questions stamped by `status` or moved from another session. Clearing or transferring an item
+  leaves a record of its ID and content hash in the holder's file for 14 days. A full write
+  that resends the ID or the same content without an ID requires `--revive ID`, which removes
+  its record. A transfer removes the arriving ID's record from the receiver's file. A rename
+  takeover merges recent records from both files before carrying open items.
 - **Snooze and done** (`S` and `x` on a to-do) write `snoozed_until` or `done_at` on the item
   in its owning session's status file, guarded by that file's session ID. The board never writes
   a file it cannot attribute. A refused write keeps a local hold in `state.json` and reports
