@@ -130,7 +130,7 @@ def convert_at(doc, source, index, due=None, kind="checkin", now=None):
         if hold and hold[0] == "snoozed":
             raise write_status.StatusError("%s is snoozed until %s; unsnooze it first"
                                            % (ident, write_status.shown(old["snoozed_until"])), 2)
-        item = {"id": old["id"], "q": old["what"], "since": old.get("since") or stamp}
+        item = {"id": old["id"], "q": old["what"], "since": old.get("since") or stamp, "via": "status"}
         noun, message = "question", "raised to-do %s as a question" % ident
     if "moved_from" in old:
         item["moved_from"] = old["moved_from"]
@@ -334,6 +334,7 @@ def _write(paths, writes, doc, aside, stamp, parked):
     back to the exact path it was read from. Returns the files set aside, or `parked` if none were."""
     for out_doc, place in writes:
         out_doc["updated"] = stamp
+        write_status.prune_cleared(out_doc, stamp)
         if place is None:
             if parked is None:
                 parked = write_status.set_aside(paths["status"], aside)
@@ -489,9 +490,18 @@ def _hold_note(item):
     return ""
 
 
+def _record_clear(doc, item, kind, action, stamp):
+    if not isinstance(doc.get("cleared"), list):
+        doc["cleared"] = []
+    doc["cleared"].append({"id": item["id"], "kind": kind, "at": stamp, "by": f"{kind} {action}"})
+
+
 def _show(doc, out, as_json):
     if as_json:
-        shown_doc = copy.deepcopy(doc)
+        shown_doc = dict(doc)
+        shown_doc.pop("cleared", None)
+        if "questions" in shown_doc:
+            shown_doc["questions"] = data.public_questions(shown_doc["questions"])
         notes = []
         for item in shown_doc.get("upcoming") or []:
             if isinstance(item, dict):
@@ -570,6 +580,7 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
                 else:
                     index = _match(entries, args.match, "what")
                     item = entries.pop(index)
+                    _record_clear(doc, item, "todo", args.action, stamp)
                     message = "%s todo %s: %s" % ("completed" if args.action == "done" else "removed",
                                                   write_status.shown(item.get("id", "")),
                                                   write_status.shown(item["what"], None))
@@ -578,7 +589,7 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
                 if args.action == "add":
                     text = _question_text(args.text)
                     used = {x.get("id") for x in entries if isinstance(x, dict)}
-                    item = {"q": text, "id": write_status.new_id(used)}
+                    item = {"q": text, "id": write_status.new_id(used), "via": "status"}
                     entries.append(item)
                     message = "added question %s: %s" % (item["id"], text)
                 elif args.action == "edit":
@@ -588,6 +599,7 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
                 else:
                     index = _match(entries, args.match, "q")
                     item = entries.pop(index)
+                    _record_clear(doc, item, "question", args.action, stamp)
                     message = "answered question %s: %s" % (write_status.shown(item.get("id", "")),
                                                              write_status.shown(item["q"], None))
             elif args.command == "working-on":

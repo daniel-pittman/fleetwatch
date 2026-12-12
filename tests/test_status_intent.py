@@ -13,8 +13,9 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+import standin
 from test_v7 import Tree
-from fleetwatch import data, prune, resume, settings, status, write_status
+from fleetwatch import data, prune, render_text, resume, settings, status, write_status
 
 
 class StatusIntent(Tree):
@@ -24,15 +25,15 @@ class StatusIntent(Tree):
         self.target = os.path.join(self.paths["status"], "my-session.json")
         self.ppids = {500: 400, 400: 300, 300: 1}
 
-    def command(self, *argv):
+    def command(self, *argv, now=None):
         out, err = io.StringIO(), io.StringIO()
-        code = status.run(list(argv), out, err, paths=self.paths, ppids=self.ppids, start_pid=500)
+        code = status.run(list(argv), out, err, paths=self.paths, ppids=self.ppids, start_pid=500, now=now)
         return code, out.getvalue(), err.getvalue()
 
-    def write_status(self, payload, *argv):
+    def write_status(self, payload, *argv, now=None):
         out, err = io.StringIO(), io.StringIO()
         code = write_status.run(list(argv), io.StringIO(json.dumps(payload)), out, err,
-                                paths=self.paths, ppids=self.ppids, start_pid=500)
+                                paths=self.paths, ppids=self.ppids, start_pid=500, now=now)
         return code, out.getvalue(), err.getvalue()
 
     def doc(self):
@@ -42,6 +43,124 @@ class StatusIntent(Tree):
     def raw(self):
         with open(self.target, "rb") as fh:
             return fh.read()
+
+    def test_status_question_requires_drop_or_answer(self):
+        stale = {"working_on": "Reviewing an estimate"}
+        for removal in ("drop ID", "drop text", "answer"):
+            with self.subTest(removal=removal):
+                self.assertEqual(self.command("question", "add", "Approve the estimate?")[0], 0)
+                item = self.doc()["questions"][0]
+                self.assertEqual(item["via"], "status")
+                before = self.raw()
+                code, out, err = self.write_status(stale)
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn("refusing to drop protected item 'Approve the estimate?'", err)
+                self.assertIn(item["id"], err)
+                self.assertEqual(self.write_status(stale, "--dry-run"), (2, "", err))
+                self.assertEqual(self.raw(), before)
+
+                if removal == "answer":
+                    self.assertEqual(self.command("question", "answer", item["id"])[0], 0)
+                    args = ()
+                else:
+                    args = ("--drop", item["id"] if removal == "drop ID" else item["q"])
+                code, _, err = self.write_status(stale, *args)
+                self.assertEqual(code, 0, err)
+                self.assertNotIn("questions", self.doc())
+
+    def test_full_write_preserves_question_protection_and_allows_ordinary_omission(self):
+        self.assertEqual(self.command("question", "add", "Approve the estimate?")[0], 0)
+        stamped = self.doc()["questions"][0]
+        ordinary = "Which format should the report use?"
+        self.assertEqual(self.write_status({"questions": [stamped, ordinary]})[0], 0)
+        self.assertEqual(self.doc()["questions"], [stamped, ordinary])
+        self.assertEqual(self.write_status({"questions": [stamped["q"]]})[0], 0)
+        self.assertEqual(self.doc()["questions"], [stamped])
+        code, out, err = self.command("show", "--json")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["questions"], [{"q": stamped["q"], "id": stamped["id"]}])
+
+    def test_full_write_refuses_resurrection_until_revived(self):
+        now = datetime(2026, 12, 8, 9, tzinfo=timezone(timedelta(hours=-7)))
+        stamp = now.isoformat(timespec="seconds")
+        todo = {"id": "aaaa1111", "what": "Review the estimate", "due": "2026-12-10", "kind": "todo"}
+        question = {"id": "bbbb2222", "q": "Approve the estimate?"}
+        for kind, action, field, item in (("todo", "done", "upcoming", todo),
+                                          ("todo", "remove", "upcoming", todo),
+                                          ("question", "answer", "questions", question)):
+            with self.subTest(action=action):
+                Path(self.target).unlink(missing_ok=True)
+                ident = item["id"]
+                payload = {field: [item]}
+                self.assertEqual(self.write_status(payload, now=now)[0], 0)
+                self.assertEqual(self.command(kind, action, ident, now=now)[0], 0)
+                self.assertEqual(self.doc()["cleared"], [{"id": ident, "kind": kind, "at": stamp,
+                                                          "by": f"{kind} {action}"}])
+                before = self.raw()
+                code, out, err = self.write_status(payload, now=now)
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn(item.get("what", item.get("q")), err)
+                self.assertIn(f"cleared at {stamp} by fleetwatch status {kind} {action}", err)
+                self.assertIn(f"--revive {ident}", err)
+                self.assertEqual(self.write_status(payload, "--dry-run", now=now), (2, "", err))
+                self.assertEqual(self.raw(), before)
+
+                code, out, err = self.write_status(payload, "--dry-run", "--revive", ident, now=now)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(json.loads(out)["cleared"], [])
+                self.assertEqual(self.raw(), before)
+                code, _, err = self.write_status(payload, "--revive", ident, now=now)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(self.doc()[field], [item])
+                self.assertEqual(self.doc()["cleared"], [])
+
+    def test_full_write_uses_only_live_clearance_records(self):
+        now = datetime(2026, 12, 8, 9, tzinfo=timezone.utc)
+        stamp = now.isoformat(timespec="seconds")
+        cleared = {"id": "aaaa1111", "kind": "todo", "at": stamp, "by": "todo done"}
+        forged = {**cleared, "id": "bbbb2222"}
+        item = {"id": forged["id"], "q": "Approve the estimate?"}
+        self.status("my-session.json", session="My Session", sessionId="sid-9", updated=stamp, cleared=[cleared])
+        for payload in ({}, {"cleared": []}, {"cleared": "invalid"}, {"cleared": [forged], "questions": [item]}):
+            with self.subTest(payload=payload):
+                code, _, err = self.write_status(payload, now=now)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(self.doc()["cleared"], [cleared])
+        self.assertEqual(self.doc()["questions"], [item])
+
+    def test_clearance_records_expire_on_both_writers(self):
+        now = datetime(2026, 12, 16, 9, tzinfo=timezone.utc)
+        expired = {"id": "aaaa1111", "kind": "todo", "by": "todo remove",
+                   "at": (now - timedelta(days=15)).isoformat(timespec="seconds")}
+        recent = {**expired, "id": "bbbb2222", "at": (now - timedelta(days=14)).isoformat(timespec="seconds")}
+        for writer in ("status", "write-status"):
+            with self.subTest(writer=writer):
+                self.status("my-session.json", session="My Session", sessionId="sid-9", cleared=[expired, recent])
+                if writer == "status":
+                    code, _, err = self.command("working-on", "Checking the estimate", now=now)
+                else:
+                    code, _, err = self.write_status({"upcoming": [{"id": expired["id"], "what": "Review the estimate",
+                                                                    "due": "2026-12-20"}]}, now=now)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(self.doc()["cleared"], [recent])
+
+    def test_readers_hide_clearance_records_and_question_provenance(self):
+        self.reg("My Session", "sid-9", pid=os.getpid())
+        self.assertEqual(self.command("question", "add", "Approve the estimate?")[0], 0)
+        self.assertEqual(self.command("question", "add", "Which format should the report use?")[0], 0)
+        self.assertEqual(self.command("question", "answer", "Which format")[0], 0)
+        item = self.doc()["questions"][0]
+        visible = {"q": item["q"], "id": item["id"]}
+        code, out, err = self.command("show", "--json")
+        self.assertEqual(code, 0, err)
+        shown = json.loads(out)
+        self.assertNotIn("cleared", shown)
+        self.assertEqual(shown["questions"], [visible])
+        sections, stale, warnings = standin.collect_view(self.paths)
+        snapshot = render_text.to_json(sections, stale, standin.NOW, 3600, warnings)
+        shown = snapshot["sections"]["questions"][0]
+        self.assertNotIn("cleared", shown)
+        self.assertEqual(shown["questions"], [visible])
 
     def test_untracked_wait_warning_follows_items_and_settings(self):
         config = Path(self.tmp.name) / "config"
@@ -579,9 +698,11 @@ class StatusIntent(Tree):
 
     def test_rename_onto_stopped_name_guards_own_items(self):
         mine, bar, stopped = self.rename_onto_stopped_name()
-        code, out, err = self.write_status({"working_on": "renamed"})
-        self.assertEqual(code, 2, out)
-        self.assertIn("refusing to drop protected item 'Keep task'", err)
+        for fields, label in (({}, "Keep?"), ({"questions": ["Keep?"]}, "Keep task")):
+            with self.subTest(label=label):
+                code, out, err = self.write_status({"working_on": "renamed", **fields})
+                self.assertEqual(code, 2, out)
+                self.assertIn("refusing to drop protected item %r" % label, err)
         with open(bar, "rb") as fh:
             self.assertEqual(fh.read(), stopped)
         self.assertEqual(self.doc(), mine)
@@ -785,8 +906,8 @@ class StatusIntent(Tree):
         self.assertEqual(self.raw(), before)
 
     def test_write_status_reports_removed_questions_without_refusing(self):
-        self.command("question", "add", "Which form?")
-        ident = self.doc()["questions"][0]["id"]
+        ident = "0badf00d"
+        self.assertEqual(self.write_status({"questions": [{"id": ident, "q": "Which form?"}]})[0], 0)
         code, _, err = self.write_status({"questions": []})
         self.assertEqual(code, 0, err)
         self.assertIn("removed question %s: Which form?" % ident, err)
@@ -1197,3 +1318,6 @@ class StatusDocs(unittest.TestCase):
                 self.assertNotIn("Absent fields are not written", prose)
                 self.assertIn("A takeover carries the old file forward", prose)
                 self.assertIn("A write that omits upcoming is refused while a protected item is stored", prose)
+                self.assertIn("live file", prose)
+                self.assertIn("--print-path", prose)
+                self.assertIn("--revive ID", prose)

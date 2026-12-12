@@ -637,6 +637,13 @@ def questions_of(value):
     return out
 
 
+def public_questions(value):
+    """Keep the question shapes used in JSON output while hiding the write guard's stamp."""
+    if not isinstance(value, list):
+        return value
+    return [{k: v for k, v in item.items() if k != "via"} if isinstance(item, dict) else item for item in value]
+
+
 RENAME_NOTE_S = 24 * 3600
 
 
