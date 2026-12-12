@@ -463,3 +463,23 @@ class LabelAndCarry(StatusMove):
         write_status.carry_ids(old, doc)
         self.assertEqual(doc["upcoming"][0]["id"], "0a0b0c0d")
         self.assertEqual(doc["upcoming"][0]["moved_from"], stamp)
+
+
+class CarryAfterMove(unittest.TestCase):
+    """A rename onto a stopped holder's name must not drop an item the holder moved to this session."""
+
+    STAMP = "2026-12-12T09:00:00+00:00"
+
+    def test_carry_keeps_an_item_the_stopped_holder_moved_here(self):
+        item = {"what": "Print the bracket", "kind": "todo", "due": "2026-12-20", "id": "e6ea6371"}
+        holder = {"upcoming": [], "cleared": [{"id": "e6ea6371", "content_id": write_status.content_id("upcoming", item),
+                                                "kind": "todo", "at": self.STAMP, "by": "todo move"}]}
+        receiver = {"upcoming": [dict(item)]}
+        write_status.carry(holder, receiver, stamp=self.STAMP)
+        self.assertEqual([x["id"] for x in receiver["upcoming"]], ["e6ea6371"])
+        self.assertNotIn("e6ea6371", [x.get("id") for x in receiver.get("cleared", [])])
+
+    def test_content_id_ignores_since(self):
+        with_since = {"q": "Approve the estimate?", "id": "aaaa1111", "since": "2026-12-01T09:00:00+00:00"}
+        self.assertEqual(write_status.content_id("questions", with_since),
+                         write_status.content_id("questions", "Approve the estimate?"))

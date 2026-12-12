@@ -487,7 +487,8 @@ def carry(stopped, doc, *, stamp=None):
     """Append the stopped document's open upcoming items, questions and watches to doc, in place.
 
     Items keep their ids. Without an id, the text must match, and upcoming items also match on kind
-    and due date. Respect both owners' recent clearance records when merging their open lists.
+    and due date. Both owners' recent clearance records are merged: a cleared item is never carried in, and an
+    item this document holds open is never dropped by the stopped file's records.
     Done items and duplicate watches are skipped, as are watches past watches.MAX_WATCHES.
     Returns {field: [carried entries]} for the fields that gained any."""
     carried = {}
@@ -495,6 +496,12 @@ def carry(stopped, doc, *, stamp=None):
         doc["cleared"] = [record for records in (doc.get("cleared"), stopped.get("cleared"))
                           if isinstance(records, list) for record in records]
         prune_cleared(doc, stamp or datetime.now().astimezone().isoformat(timespec="seconds"))
+        # An item open in this document is live here, whatever the stopped file recorded: a move keeps the item's
+        # ID on the receiver and records it as cleared on the holder, so a holder's record for an ID this document
+        # holds must not survive the merge, or the next full write from the live file is refused.
+        open_ids = {x.get("id") for field in ("upcoming", "questions") for x in doc.get(field) or []
+                    if isinstance(x, dict) and x.get("id")}
+        doc["cleared"] = [r for r in doc["cleared"] if not (isinstance(r, dict) and r.get("id") in open_ids)]
     find_clearance = _cleared_matcher(doc.get("cleared", []))
 
     def present(entries, entry, text_key):
@@ -506,8 +513,6 @@ def carry(stopped, doc, *, stamp=None):
         return any((x.get(text_key) if isinstance(x, dict) else x) == text for x in entries)
 
     for field, text_key in (("upcoming", "what"), ("questions", "q")):
-        if isinstance(doc.get(field), list):
-            doc[field] = [entry for entry in doc[field] if not find_clearance(field, entry)]
         theirs = stopped.get(field)
         if not isinstance(theirs, list):
             continue
@@ -594,8 +599,6 @@ def content_id(field, entry):
             content["due"] = entry["due"]
     else:
         content = {"q": entry.get("q")} if isinstance(entry, dict) else {"q": entry}
-    if isinstance(entry, dict) and entry.get("since") is not None:
-        content["since"] = entry["since"]
     return legacy_id(field, content, set())
 
 
