@@ -26,6 +26,11 @@ it, because a guess could scrub less than you asked for or rename every stored e
     [status]
     waiting_phrases = ["waiting on you"] # case-insensitive phrases in working_on; [] disables warnings
 
+    [hooks]                            # settings for hooks wired in the agent tool
+    status_question = true             # Stop: remind the agent to record its question, default true
+    turn_context = true                # UserPromptSubmit: remind the agent about its status, default true
+    footer_pattern = '^Footer:'        # optional regex for the start of a trailing reply footer
+
     [iterm]
     jump_window = false               # skip the second hotkey profile (Control-Shift-D, `fleetwatch
                                       # jump`) that `fleetwatch iterm install` writes; default true
@@ -394,6 +399,22 @@ def load_strict(path=None):
         return {}
     except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
         raise SettingsError("%s: %s" % (path, e))
+
+
+def hook_settings():
+    """Read the [hooks] table. A read or parse error leaves the agent turn alone."""
+    table = load_strict().get("hooks", {})
+    if not isinstance(table, dict):
+        raise SettingsError("hooks must be a table")
+    return table
+
+
+def hook_enabled(table, name):
+    """A wired hook is enabled by default. The value must be a TOML boolean."""
+    enabled = table.get(name, True)
+    if not isinstance(enabled, bool):
+        raise SettingsError("hooks.%s must be a boolean" % name)
+    return enabled
 
 
 def state_dir():
