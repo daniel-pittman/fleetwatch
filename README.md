@@ -199,6 +199,8 @@ Hooks run a small command at a fixed point in a session, so the reminder arrives
 | `fleetwatch hook status-question` | `Stop` | When a turn ends on a question and wrote no fleetwatch status, asks the session to put the question on the board, or to end if it was rhetorical. Fires once per turn at most. | A question asked in chat only, which the board never shows, so it waits unseen. |
 | `fleetwatch hook turn-context` | `UserPromptSubmit` | Adds one line to the turn: how old the session's status is (and whether it is overdue for its `cadence_min`), open questions, overdue to-dos. A session with no status yet is told once how to write one. | A session that forgets to report goes stale, or forgets it owes you an answer. |
 
+Both hooks stay silent in helper sessions. Turn context requires the event's session ID to match the calling session's ID.
+
 `[hooks] status_question` and `[hooks] turn_context` in `settings.toml` (both `true` by default once wired) turn a hook off without editing the agent tool's settings.
 
 **Wire them** by installing the optional Claude Code plugin (`/plugin marketplace add daniel-pittman/fleetwatch`, then `/plugin install fleetwatch@fleetwatch`), or by pasting what `fleetwatch hook --list` prints into `~/.claude/settings.json` (every session) or a project's `.claude/settings.json`:

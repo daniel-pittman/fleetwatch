@@ -27,8 +27,8 @@ def text(value):
     return {"type": "text", "text": value}
 
 
-def tool(command):
-    return {"type": "tool_use", "id": "tool-example", "name": "Bash", "input": {"command": command}}
+def tool(command, id_="tool-example", **fields):
+    return {"type": "tool_use", "id": id_, "name": "Bash", "input": {"command": command, **fields}}
 
 
 class HookCase(unittest.TestCase):
@@ -61,13 +61,13 @@ class HookCase(unittest.TestCase):
         self.assertEqual(hooks.run([name], io.StringIO(payload), out), 0)
         return json.loads(out.getvalue()) if out.getvalue() else None
 
-    def cli(self, *args, event=None):
+    def cli(self, *args, event=None, timeout=5):
         return subprocess.run([sys.executable, "-P", "-m", "fleetwatch", *args],
-                              cwd=self.root, input=json.dumps(event), capture_output=True, text=True, timeout=5)
+                              cwd=self.root, input=json.dumps(event), capture_output=True, text=True, timeout=timeout)
 
-    def register(self, pid, sid=SID, name="Example Widget"):
+    def register(self, pid, sid=SID, name="Example Widget", **fields):
         path = self.root / "sessions" / f"{pid}.json"
-        path.write_text(json.dumps({"pid": pid, "name": name, "sessionId": sid}), encoding="utf-8")
+        path.write_text(json.dumps({"pid": pid, "name": name, "sessionId": sid, **fields}), encoding="utf-8")
 
     def status(self, name="example-widget", **fields):
         doc = {"session": "Example Widget", "sessionId": SID, "updated": "2026-12-10T11:49:00Z", **fields}
@@ -126,7 +126,9 @@ class StatusQuestion(HookCase):
 
     def test_each_status_command_in_a_tool_input_suppresses_the_block(self):
         for command in ("fleetwatch status question add 'Publish it?'", "fleetwatch write-status",
-                        "cd /work/example-widget && fleetwatch persona  commit"):
+                        "cd /work/example-widget && fleetwatch persona  commit",
+                        "fleetwatch status --status-dir /work/status question add 'Publish it?'",
+                        "printf '%s' '{}' | /opt/example/bin/fleetwatch write-status"):
             with self.subTest(command=command):
                 self.record(entry("user", "Review the draft."),
                             entry("assistant", [tool(command)]),
@@ -135,6 +137,45 @@ class StatusQuestion(HookCase):
                             entry("user", "Metadata text.", isMeta=True),
                             entry("assistant", [text("Should I publish it?")]))
                 self.assertIsNone(self.stop())
+        self.assertFalse(self.state.exists())
+
+    def test_read_only_commands_and_command_mentions_do_not_count(self):
+        for command in ("fleetwatch status show", "fleetwatch status --status-dir /work/status show --json",
+                        "fleetwatch status --help", "fleetwatch status question add --help",
+                        "fleetwatch write-status --print-path", "fleetwatch write-status --dry-run",
+                        "fleetwatch write-status --help", "fleetwatch persona commit --help",
+                        "echo 'fleetwatch status question add Publish?'"):
+            with self.subTest(command=command):
+                self.record(entry("user", "Review the draft."),
+                            entry("assistant", [tool(command)]),
+                            entry("user", [{"type": "tool_result", "tool_use_id": "tool-example"}]),
+                            entry("assistant", [text("Should I publish it?")]))
+                self.assertEqual((self.stop() or {}).get("decision"), "block")
+        self.record(entry("user", "Review the draft."),
+                    entry("assistant", [tool("ls", description="Use fleetwatch status question add later."),
+                                        text("Should I publish it?")]))
+        self.assertEqual((self.stop() or {}).get("decision"), "block")
+
+    def test_tool_errors_are_matched_to_their_own_calls(self):
+        read = tool("fleetwatch status show", "tool-read")
+        write = tool("fleetwatch status question add 'Publish it?'")
+        for failed, decision in (("tool-example", "block"), ("tool-read", None)):
+            with self.subTest(failed=failed):
+                results = [{"type": "tool_result", "tool_use_id": call["id"], "is_error": call["id"] == failed}
+                           for call in (read, write)]
+                self.record(entry("user", "Review the draft."),
+                            entry("assistant", [read, write]),
+                            entry("user", results),
+                            entry("assistant", [text("Should I publish it?")]))
+                self.assertEqual((self.stop() or {}).get("decision"), decision)
+
+    def test_helper_sessions_do_not_get_a_stop_reminder(self):
+        self.record(entry("user", "Review the draft."), entry("assistant", [text("Should I publish it?")]))
+        with mock.patch.object(hooks.os, "getppid", return_value=4000):
+            for name, entrypoint in (("wt-example", "cli"), ("Draft review", "sdk-cli"), ("Draft review", "sdk-py")):
+                with self.subTest(name=name, entrypoint=entrypoint):
+                    self.register(4000, name=name, entrypoint=entrypoint)
+                    self.assertIsNone(self.stop())
         self.assertFalse(self.state.exists())
 
     def test_string_and_list_human_prompts_exclude_earlier_tool_calls(self):
@@ -196,6 +237,13 @@ class StatusQuestion(HookCase):
                 self.config.write_text(config, encoding="utf-8")
                 self.assertIsNone(self.stop())
         self.assertFalse(self.state.exists())
+
+    def test_long_internal_whitespace_finishes_under_one_second(self):
+        self.record(entry("user", "Review the draft."))
+        event = dict(self.stop_event, last_assistant_message="The draft is ready." + " " * 90000 + " Publish it?")
+        result = self.cli("hook", "status-question", event=event, timeout=1)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(json.loads(result.stdout)["decision"], "block")
 
     def test_5000_entries_in_one_turn_finish_under_one_second(self):
         # The first prompt forces the scan over the whole turn, including an entry
@@ -279,6 +327,33 @@ class TurnContext(HookCase):
         self.assertIsNone(self.prompt(session_id="another-session"))
         self.assertFalse(self.state.exists())
 
+    def test_prompt_requires_an_explicit_nonempty_session_id(self):
+        self.status(upcoming=[{"what": "Publish", "due": "2026-12-08"}])
+        event = self.prompt_event.copy()
+        del event["session_id"]
+        self.assertIsNone(self.invoke("turn-context", event))
+        self.assertIsNone(self.prompt(session_id=""))
+        self.assertFalse(self.state.exists())
+
+    def test_helper_sessions_do_not_get_prompt_context(self):
+        for name, entrypoint in (("wt-example", "cli"), ("Draft review", "sdk-cli"), ("Draft review", "sdk-py")):
+            with self.subTest(name=name, entrypoint=entrypoint):
+                self.register(4000, name=name, entrypoint=entrypoint)
+                self.assertIsNone(self.prompt())
+                self.assertFalse(self.state.exists())
+
+    def test_malformed_upcoming_entries_do_not_hide_other_context(self):
+        valid = {"what": "Publish", "due": "2026-12-08"}
+        first = "fleetwatch: status written 11 min ago"
+        overdue = ' · 1 to-do overdue, the oldest: "Publish"'
+        for upcoming, expected in (([42, valid], first + overdue),
+                                   ([{"due": "2026-12-08"}, valid], first + overdue),
+                                   ([{"what": "Typo", "due": "soon"}, valid], first + overdue),
+                                   ({"what": "Publish", "due": "2026-12-08"}, first)):
+            with self.subTest(upcoming=upcoming):
+                self.status(upcoming=upcoming)
+                self.assertEqual(self.prompt(), expected)
+
     def test_missing_ancestry_malformed_status_and_disabled_hook_are_silent(self):
         with mock.patch.object(hooks.os, "getppid", return_value=1):
             self.assertIsNone(self.prompt())
@@ -292,6 +367,18 @@ class TurnContext(HookCase):
 
 
 class Command(HookCase):
+    def test_missing_or_unknown_hook_is_silent(self):
+        for args in ((), ("unknown-hook",)):
+            with self.subTest(args=args):
+                result = self.cli("hook", *args)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+
+    def test_hook_help_and_other_cli_argument_errors_keep_their_behavior(self):
+        result = self.cli("hook", "--help")
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertIn("usage: fleetwatch hook", result.stdout)
+        self.assertEqual(self.cli("--unknown-option").returncode, 2)
+
     def test_list_is_a_copyable_settings_snippet_with_the_two_events(self):
         result = self.cli("hook", "--list")
         self.assertEqual((result.returncode, result.stderr), (0, ""))
