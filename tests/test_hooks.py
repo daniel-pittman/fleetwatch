@@ -297,8 +297,10 @@ class Command(HookCase):
         self.assertEqual((result.returncode, result.stderr), (0, ""))
         self.assertEqual(json.loads(result.stdout), {
             "hooks": {
-                "Stop": [{"hooks": [{"type": "command", "command": "fleetwatch hook status-question"}]}],
-                "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "fleetwatch hook turn-context"}]}],
+                "Stop": [{"hooks": [{"type": "command", "command": "fleetwatch hook status-question",
+                                     "timeout": 10}]}],
+                "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "fleetwatch hook turn-context",
+                                                 "timeout": 10}]}],
             },
         })
         self.assertFalse(self.state.exists())

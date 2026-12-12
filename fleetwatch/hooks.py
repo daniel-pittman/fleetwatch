@@ -183,7 +183,7 @@ def run(argv, stdin, out):
     commands.add_argument("--list", action="store_true", help="print the snippet for Claude Code settings.json")
     args = parser.parse_args(argv)
     if args.list:
-        snippet = {event: [{"hooks": [{"type": "command", "command": "fleetwatch hook " + name}]}]
+        snippet = {event: [{"hooks": [{"type": "command", "command": "fleetwatch hook " + name, "timeout": 10}]}]
                    for name, event in HOOK_EVENTS.items()}
         print(json.dumps({"hooks": snippet}, indent=2), file=out)
         return 0

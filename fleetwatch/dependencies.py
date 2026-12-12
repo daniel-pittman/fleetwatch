@@ -655,6 +655,15 @@ def _plugin_enabled(settings_json):
         isinstance(k, str) and k.split("@")[0] == PLUGIN_NAME and v for k, v in enabled.items())
 
 
+def _hook_turned_on(name):
+    """Whether settings.toml leaves this hook on; an unreadable settings file counts as on."""
+    from . import settings
+    try:
+        return settings.hook_enabled(settings.hook_settings(), name.replace("-", "_"))
+    except Exception:
+        return True
+
+
 def agent_hook_checks(ctx, cwd=None):
     """Recommended agent hooks, read from Claude Code's settings files (never written). Hooks are optional, so
     a missing one is a warning, never a failure, and `doctor --fix` leaves them alone."""
@@ -672,6 +681,9 @@ def agent_hook_checks(ctx, cwd=None):
             rows.append(Check(HOOK_ITEM, name, OK, "wired under %s" % event))
         elif plugin:
             rows.append(Check(HOOK_ITEM, name, OK, "wired by the fleetwatch Claude Code plugin"))
+        elif not _hook_turned_on(name):
+            rows.append(Check(HOOK_ITEM, name, OK, "turned off in settings.toml ([hooks] %s = false)"
+                              % name.replace("-", "_")))
         else:
             rows.append(Check(HOOK_ITEM, name, WARN,
                               "not wired; run fleetwatch hook --list for the snippet, or install the optional "

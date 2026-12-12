@@ -857,6 +857,14 @@ class AgentHooks(unittest.TestCase):
             self.assertEqual(r.status, deps.WARN)
             self.assertIn("fleetwatch hook --list", r.detail)
 
+    def test_a_hook_turned_off_in_settings_is_ok_not_unwired(self):
+        (self.home / ".claude").mkdir()
+        with mock.patch("fleetwatch.settings.hook_settings", return_value={"turn_context": False}):
+            rows = self.rows()
+        self.assertEqual(rows["turn-context"].status, deps.OK)
+        self.assertIn("turned off", rows["turn-context"].detail)
+        self.assertEqual(rows["status-question"].status, deps.WARN)
+
     def test_wired_in_user_settings(self):
         self.write(self.home / ".claude" / "settings.json", HOOK_SNIPPET)
         self.assertEqual({r.status for r in self.rows().values()}, {deps.OK})
