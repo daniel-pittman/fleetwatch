@@ -218,7 +218,7 @@ Both hooks stay silent in helper sessions. Turn context requires the event's ses
 }
 ```
 
-`fleetwatch doctor` reports each hook under `agent hooks`: wired, or a warning with this pointer. It only reads Claude Code's settings files, never writes them, and `doctor --fix` leaves hooks alone.
+`fleetwatch doctor` reports each hook under `agent hooks` and warns if it needs wiring or Claude Code's effective `disableAllHooks` is true. Doctor only reads Claude Code's settings files, including when run with `--fix`.
 
 ### Other agent tools
 
