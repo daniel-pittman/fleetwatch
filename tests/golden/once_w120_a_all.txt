@@ -11,7 +11,7 @@
    1. Approve the schema change? | 3.0h
    2. Is the staging deploy allowed this week or should it wait for the freeze to lift and the release train to pass?
 
- Quiet One                                                                quiet: expected every 30 min | updated 2 h ago
+ Quiet One                                                                quiet: expected every 60 min | updated 2 h ago
    Needs a date: Write the ITS ticket
 === COMING UP ==========================================================================================================
  OVERDUE   Oct 10            +  Overdue thing                                                             Stuck Session

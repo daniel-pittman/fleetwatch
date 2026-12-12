@@ -10,7 +10,7 @@ from .config import OTHER
 from .data import (ITEM_MARKER, LOCAL_TZ, NEEDS_STATES, TASK_KINDS, address, ago, build_view, clean,
                    date_label, day, dedup_key,
                    due_label, has_overdue, ident, items_of, plural, short_name, short_name_with, suffix_pattern,
-                   task_label, timeline_rows)
+                   silent_text, task_label, timeline_rows)
 from .index_health import problem_rows
 from . import settings, settings_edit
 from .providers import format_counts
@@ -64,7 +64,7 @@ def _row_matches(tab, choice, row, now):
                 "idle": bool(session_state(row)[0] == "idle"),
                 "quiet": bool(row["quiet"]),
                 "needs you": bool(row["qs"] or row["tasks"] or row["stuck"] is not None
-                                  or row["helper_stuck"]),
+                                  or row["helper_stuck"] or row.get("silent") is not None),
                 "not running": not row["r"]["live"],
                 "personas": bool(row["persona"])}[choice]
     if tab == RESUME_TAB:
@@ -307,6 +307,8 @@ def needs_nodes(view, now, sort="oldest"):
             bits.append(("stuck on a prompt %s" % ago(x["stuck"]), RED))
         elif x["helper_stuck"]:
             bits.append(("a helper is stuck %s" % ago(x["helper_stuck"][0][1]), RED))
+        if x.get("silent") is not None:
+            bits.append(("silent %s" % ago(x["silent"] * 60), RED))
         if n_q:
             bits.append((plural(n_q, "question"), ""))
         bits += task_bits(x)
@@ -319,6 +321,10 @@ def needs_nodes(view, now, sort="oldest"):
                 head.append((" · ", DIM))
             head.append((s, style))
         kids = []
+        if x.get("silent") is not None:
+            kids.append(Node(node_key("needs", own, "silent"), _row_text(
+                [("! ", RED), (silent_text(x), RED)]), session=x["name"], sid=sid, tell=(address(x["r"]),),
+                hang=2))
         for c, secs in x["helper_stuck"]:
             cname = clean(c["name"])
             kids.append(Node(node_key("needs", own, "h", ident(c)), _row_text(
@@ -361,7 +367,7 @@ def filtered_needs(view, choice):
         return view
     rows = []
     for x in view["for_you"]:
-        prompt = x["stuck"] is not None or bool(x["helper_stuck"])
+        prompt = x["stuck"] is not None or bool(x["helper_stuck"]) or x.get("silent") is not None
         overdue = has_overdue(x)
         matches = {
             "urgent": overdue or prompt,
@@ -1175,13 +1181,15 @@ def needs_parts(view, short=False):
     fy = view["for_you"]
     n_q = sum(len(x["qs"]) for x in fy)
     n_stuck = sum(_prompt_count(x) for x in fy)
+    n_silent = sum(1 for x in fy if x.get("silent") is not None)
     tc = view["task_counts"]
     n_over = tc["overdue"]
     words = ("question", "stuck", "overdue", "due today", "need a date")
     if short:
         words = ("q", "stuck", "overdue", "today", "undated")
     out = []
-    for n, word, style in ((n_q, words[0], ""), (n_stuck, words[1], RED), (n_over, words[2], RED),
+    for n, word, style in ((n_q, words[0], ""), (n_stuck, words[1], RED), (n_silent, "silent", RED),
+                           (n_over, words[2], RED),
                            (tc["today"], words[3], ""), (tc["undated"], words[4], "")):
         if not n:
             continue

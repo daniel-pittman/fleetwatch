@@ -20,9 +20,10 @@ from . import data, prune, settings, watches
 from .config import atomic_write
 
 FIELDS = ("persona", "cadence_min", "working_on", "questions", "upcoming", "remind", "watches", "scope")
-STAMPED = ("session", "sessionId", "updated", "unnamed")
+STAMPED = ("session", "sessionId", "updated", "unnamed", "cleared")
 DISPLAY_ONLY = ("hold_notes",)
 MAX_INPUT = 256 * 1024
+CLEARED_RETENTION_S = 14 * 24 * 3600
 HELPER_ENTRYPOINT = "sdk-"   # Claude Code records this for -p and SDK runs (resume.HELPER_ENTRYPOINT)
 
 
@@ -206,8 +207,8 @@ def validate(payload, sid=None, session_name=None):
             qs = []
             for x in val:
                 if isinstance(x, dict):
-                    if set(x) - {"q", "since", "id", "moved_from", "converted_at"}:
-                        raise StatusError("a question object takes only q, since, id, moved_from and converted_at")
+                    if set(x) - {"q", "since", "id", "moved_from", "converted_at", "via"}:
+                        raise StatusError("a question object takes only q, since, id, moved_from, converted_at and via")
                     q = {"q": _text(x.get("q"), "question")}
                     if x.get("since") is not None:
                         q["since"] = _when(x["since"], "since")
@@ -217,6 +218,10 @@ def validate(payload, sid=None, session_name=None):
                         q["moved_from"] = _check_moved_from(x["moved_from"])
                     if "converted_at" in x:
                         q["converted_at"] = _when(x["converted_at"], "converted_at")
+                    if "via" in x:
+                        if x["via"] != "status":
+                            raise StatusError('question via must be "status"')
+                        q["via"] = x["via"]
                     qs.append(q)
                 else:
                     qs.append(_text(x, "question"))
@@ -428,7 +433,7 @@ def is_fork_of_owner(caller, old_sid, sessions_dir):
         return False
 
 
-def current(folder, name, sid, sessions_dir=None, taken=None, aside=None, caller=None):
+def current(folder, name, sid, sessions_dir=None, taken=None, aside=None, caller=None, *, stamp=None):
     """The caller's status document: the file at its name, else a file holding its sessionId.
 
     When the name's file belongs to a stopped session and the caller already has a file of its
@@ -452,7 +457,7 @@ def current(folder, name, sid, sessions_dir=None, taken=None, aside=None, caller
                     raise StatusError("status file belongs to another live session; /rename one of the two sessions", 2)
             own = _own_file(folder, sid)
             if own is not None and aside is not None:
-                carried = carry(doc, own)
+                carried = carry(doc, own, stamp=stamp)
                 aside.append((ForkedSid(old_sid) if fork else old_sid, target, carried))
                 return own
             if taken is not None:
@@ -478,13 +483,26 @@ def _watch_ident(w):
     return "%s:%s" % (w.get("kind"), w["repo"].lower()) if isinstance(w.get("repo"), str) else None
 
 
-def carry(stopped, doc):
+def carry(stopped, doc, *, stamp=None):
     """Append the stopped document's open upcoming items, questions and watches to doc, in place.
 
     Items keep their ids. Without an id, the text must match, and upcoming items also match on kind
-    and due date. Done items and duplicate watches are skipped, as are watches past watches.MAX_WATCHES. Returns
-    {field: [carried entries]} for the fields that gained any."""
+    and due date. Both owners' recent clearance records are merged: a cleared item is never carried in, and an
+    item this document holds open is never dropped by the stopped file's records.
+    Done items and duplicate watches are skipped, as are watches past watches.MAX_WATCHES.
+    Returns {field: [carried entries]} for the fields that gained any."""
     carried = {}
+    if "cleared" in stopped or "cleared" in doc:
+        doc["cleared"] = [record for records in (doc.get("cleared"), stopped.get("cleared"))
+                          if isinstance(records, list) for record in records]
+        prune_cleared(doc, stamp or datetime.now().astimezone().isoformat(timespec="seconds"))
+        # An item open in this document is live here, whatever the stopped file recorded: a move keeps the item's
+        # ID on the receiver and records it as cleared on the holder, so a holder's record for an ID this document
+        # holds must not survive the merge, or the next full write from the live file is refused.
+        open_ids = {x.get("id") for field in ("upcoming", "questions") for x in doc.get(field) or []
+                    if isinstance(x, dict) and x.get("id")}
+        doc["cleared"] = [r for r in doc["cleared"] if not (isinstance(r, dict) and r.get("id") in open_ids)]
+    find_clearance = _cleared_matcher(doc.get("cleared", []))
 
     def present(entries, entry, text_key):
         if isinstance(entry, dict) and entry.get("id"):
@@ -501,6 +519,8 @@ def carry(stopped, doc):
         mine = doc.get(field) if isinstance(doc.get(field), list) else []
         for entry in theirs:
             if field == "upcoming" and (not isinstance(entry, dict) or entry.get("done")):
+                continue
+            if find_clearance(field, entry, check_content=True):
                 continue
             if field == "upcoming" and isinstance(entry, dict) and entry.get("id"):
                 same = [x for x in mine if isinstance(x, dict) and x.get("id") == entry["id"]]
@@ -569,6 +589,17 @@ def legacy_id(field, entry, used):
             used.add(value)
             return value
     return new_id(used)
+
+
+def content_id(field, entry):
+    """Hash a copy of the item content, without status metadata or its assigned ID."""
+    if field == "upcoming":
+        content = {"what": entry.get("what"), "kind": data.upcoming_kind(entry)}
+        if entry.get("due") is not None:
+            content["due"] = entry["due"]
+    else:
+        content = {"q": entry.get("q")} if isinstance(entry, dict) else {"q": entry}
+    return legacy_id(field, content, set())
 
 
 def ensure_ids(doc):
@@ -741,12 +772,15 @@ def _check_reminders(submitted, prior):
     return warnings
 
 
-def _guard_moved_questions(old, doc, drops):
-    """A stored question another session moved here (it carries `moved_from`) is protected from
-    omission like a stored to-do: a full write that leaves it out is refused unless --drop names it
-    by ID or text. Returns the selectors that named no such question, for the upcoming checks."""
+def _protected_question(item):
+    return isinstance(item, dict) and (item.get("moved_from") or item.get("via") == "status")
+
+
+def _guard_protected_questions(old, doc, drops):
+    """Refuse to omit moved or status-added questions unless --drop names them by ID or text.
+    Return the unused selectors for the upcoming checks."""
     before = old.get("questions", [])
-    before = [x for x in before if isinstance(x, dict) and x.get("moved_from")] if isinstance(before, list) else []
+    before = [x for x in before if _protected_question(x)] if isinstance(before, list) else []
     if not before:
         return drops
     after = doc.get("questions", [])
@@ -772,10 +806,62 @@ def _guard_moved_questions(old, doc, drops):
     return rest
 
 
+def prune_cleared(doc, stamp, revives=()):
+    """Keep recent clearance records, excluding IDs explicitly revived by this write."""
+    if "cleared" not in doc:
+        return
+    records = doc["cleared"]
+    cutoff = data.to_epoch(stamp) - CLEARED_RETENTION_S
+    doc["cleared"] = [
+        record for record in (records if isinstance(records, list) else [])
+        if isinstance(record, dict) and isinstance(record.get("id"), str)
+        and record["id"] not in revives and isinstance(record.get("by"), str)
+        and isinstance(record.get("at"), str)
+        and (at := data.to_epoch(record["at"])) is not None and at >= cutoff
+    ]
+
+
+def _cleared_matcher(records):
+    by_id = {record["id"]: record for record in records}
+    by_content = {record["content_id"]: record for record in records
+                  if isinstance(record.get("content_id"), str)}
+    legacy = {record["id"]: record for record in records if not isinstance(record.get("content_id"), str)}
+
+    def match(field, item, *, check_content=False):
+        if not records or not (isinstance(item, dict) or field == "questions" and isinstance(item, str)):
+            return None
+        ident = item.get("id") if isinstance(item, dict) else None
+        if isinstance(ident, str) and ident in by_id:
+            return by_id[ident]
+        if ident and not check_content:
+            return None
+        if record := by_content.get(content_id(field, item)):
+            return record
+        if legacy:
+            # Records without a content hash can match IDs derived from the original entry.
+            content = {k: v for k, v in item.items() if k != "id"} if isinstance(item, dict) else {"q": item}
+            return legacy.get(legacy_id(field, content, set()))
+        return None
+
+    return match
+
+
+def _guard_cleared(submitted, records):
+    """Refuse to resend a recently cleared ID or the same content without an ID."""
+    find_clearance = _cleared_matcher(records)
+    for field, text_key in (("upcoming", "what"), ("questions", "q")):
+        for item in submitted.get(field, []):
+            if record := find_clearance(field, item):
+                text = item[text_key] if isinstance(item, dict) else item
+                raise StatusError("refusing to revive %r (%s), cleared at %s by fleetwatch status %s; use --revive %s"
+                                  % (shown(text, None), record["id"], shown(record["at"]),
+                                     shown(record["by"]), record["id"]), 2)
+
+
 def guard_changes(old, doc, drops, changes, submitted_count, submitted_reminders):
     """Check submitted due dates and protect stored items and reminders from silent loss or weakening."""
     old = old if isinstance(old, dict) else {}
-    drops = _guard_moved_questions(old, doc, drops)
+    drops = _guard_protected_questions(old, doc, drops)
     before = old.get("upcoming", [])
     before = before if isinstance(before, list) else []
     after = doc.get("upcoming", [])
@@ -884,11 +970,14 @@ def carry_ids(old, doc):
                                               data.status_item_hold({"snoozed_until": stored[hold_field]},
                                                                     time.time())):
                     entry[hold_field] = stored[hold_field]
-    # A moved question keeps its stamp when resent without it, so it stays protected (guard_changes).
-    stamps = {x["id"]: x["moved_from"] for x in prior if isinstance(x, dict) and x.get("id") and x.get("moved_from")}
+    # A question must keep its protection when the replacement supplies its ID alone.
+    protected = {x["id"]: x for x in prior if _protected_question(x) and x.get("id")}
     for entry in questions:
-        if isinstance(entry, dict) and entry.get("id") in stamps and "moved_from" not in entry:
-            entry["moved_from"] = stamps[entry["id"]]
+        if isinstance(entry, dict) and entry.get("id") in protected:
+            stored = protected[entry["id"]]
+            for stamp in ("moved_from", "via"):
+                if stamp in stored:
+                    entry.setdefault(stamp, stored[stamp])
 
 
 def _text_of(entry, text_key):
@@ -915,8 +1004,8 @@ def keep_conversions(old, doc, drops):
             ident, text = item["id"], _text_of(item, text_key)
             named = [s for s in drops if s == ident or s.casefold() == text]
             if named:
-                # A converted to-do's --drop is for guard_changes; a moved question's for _guard_moved_questions.
-                if field == "questions" and not item.get("moved_from"):
+                # The guards consume --drop for to-dos and protected questions.
+                if field == "questions" and not _protected_question(item):
                     rest = [s for s in rest if s not in named]
                 continue
             resent = doc.get(other)
@@ -1042,18 +1131,22 @@ def build_parser():
         prog="fleetwatch write-status",
         description="Write this session's status file from JSON on stdin (persona, cadence_min, "
                     "working_on, questions, upcoming, remind, watches, scope). "
+                    "Start a full write from the live file at fleetwatch write-status --print-path. "
                     "A takeover carries the old file forward. A write that omits upcoming is refused "
-                    "while a protected item is stored unless you explicitly drop it. Stored reminders and questions "
-                    "moved from another session are protected too. "
+                    "while a protected item is stored unless you explicitly drop it. Stored reminders and moved "
+                    "questions are protected too. Questions created by status carry via=\"status\" and require "
+                    "--drop or status question answer if omitted. "
                     "For single changes use fleetwatch status.")
     p.add_argument("--print-path", action="store_true", help="print the file it would write and exit")
     p.add_argument("--dry-run", action="store_true", help="print the JSON it would write and exit")
     p.add_argument("--force", action="store_true",
                    help="write even when this session looks like a helper (worktree lane or headless run)")
     p.add_argument("--drop", action="append", default=[], metavar="ID-OR-TEXT",
-                   help="allow removal of this protected upcoming item, reminder or moved question")
+                   help="allow removal of this protected upcoming item, reminder or question")
     p.add_argument("--change", action="append", default=[], metavar="ID-OR-TEXT",
                    help="allow changing the text, kind, or due date of this protected upcoming item")
+    p.add_argument("--revive", action="append", default=[], metavar="ID",
+                   help="remove this item's recent clearance record so its ID or ID-less content can be resent")
     p.add_argument("--sessions-dir")
     p.add_argument("--status-dir")
     return p
@@ -1085,13 +1178,18 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
             payload = json.loads(raw)
         except ValueError as exc:
             raise StatusError("stdin is not valid JSON (%s)" % data.clean(exc)[:60]) from None
-        doc = build_document(validate(payload, sid, name), name, sid, now)
+        submitted = validate(payload, sid, name)
+        doc = build_document(submitted, name, sid, now)
         with locked(paths["status"]):
             taken, aside = [], []
             old = current(paths["status"], name, sid, paths["sessions"], taken, aside,
-                          Caller(rec, ppids, paths.get("projects")))
+                          Caller(rec, ppids, paths.get("projects")), stamp=doc["updated"])
             if taken:
                 doc = {**old, **doc}
+            if isinstance(old, dict) and "cleared" in old:
+                doc["cleared"] = old["cleared"]
+                prune_cleared(doc, doc["updated"], args.revive)
+                _guard_cleared(submitted, doc.get("cleared", []))
             if unnamed:
                 doc["unnamed"] = True
             else:

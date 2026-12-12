@@ -261,8 +261,9 @@ class Settings(unittest.TestCase):
     def test_defaults(self):
         s = notify.parse_settings({})
         self.assertEqual((s.enabled, s.kinds, s.show_text, s.quiet_hours, s.poll_seconds),
-                         (True, notify.KINDS, False, None, 20))
-        self.assertEqual(notify.KINDS, ("stuck", "question", "due", "index", "watch"))
+                         (True, notify.DEFAULT_KINDS, False, None, 20))
+        self.assertEqual(notify.DEFAULT_KINDS, ("stuck", "question", "due", "index", "watch"))
+        self.assertEqual(notify.KINDS, notify.DEFAULT_KINDS + ("quiet",))
 
     def test_values(self):
         s = notify.parse_settings({"notify": {"enabled": False, "kinds": ["stuck"], "show_text": True,
@@ -397,6 +398,28 @@ def fleet(root, sessions=(), status=()):
 
 
 class Observe(unittest.TestCase):
+    def test_a_new_silence_notifies_after_restart_without_a_fresh_poll(self):
+        with tempfile.TemporaryDirectory() as root:
+            doc = {"session": "Newsletter", "sessionId": SID, "cadence_min": 1}
+            paths = fleet(root, [("Newsletter", SID, "idle")], {"n.json": doc})
+            n, backend = seeded(kinds=["quiet"])
+
+            def poll(notifier, updated, now):
+                doc["updated"] = datetime.fromtimestamp(updated, timezone.utc).isoformat()
+                Path(paths["status"], "n.json").write_text(json.dumps(doc))
+                return notifier.tick(notify.observe(paths, now, ppids={}), now)
+
+            with mock.patch.object(notify, "index_items", return_value=[]), \
+                    mock.patch.object(notify, "watch_items", return_value=[]):
+                self.assertEqual(len(poll(n, T0 - 181, T0)), 1)
+                state = json.loads(json.dumps(n.state))
+                restarted = notify.Notifier(n.settings, backend, state=state)
+                later = T0 + notify.SESSION_LIMIT_S
+                self.assertEqual(poll(restarted, T0 - 181, T0 + 1), [])
+                self.assertEqual(poll(restarted, T0 + 1, later - 1), [])
+                self.assertEqual(len(poll(restarted, T0 + 1, later)), 1)
+                self.assertEqual(poll(restarted, T0 + 1, later + 1), [])
+
     def test_standin_fleet(self):
         with tempfile.TemporaryDirectory() as root:
             paths = standin.build(root)

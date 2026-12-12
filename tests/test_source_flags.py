@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import standin  # noqa: E402,F401  (pins the zone and a clean config folder first)
 from fleetwatch import app as fapp, data, demo, source_flags, views, watches  # noqa: E402
 from waiting import first_scan  # noqa: E402
@@ -73,6 +74,24 @@ class FlagTests(Fixture):
         self.write_state({"sources": [src(label, "failed", child={"flag": "blocked"})]})
         parts = source_flags.source_parts(watches.load_state(SID))
         self.assertEqual(parts, [label + " failed", label + " linked file blocked"])
+
+    def test_retargeted_and_collision_flags_render_in_words_without_urls(self):
+        self.write_state({"sources": [
+            src("bylaws", None, child={"flag": "retargeted", "target_url": URL + "a.pdf",
+                                       "pending_target_url": URL + "b.pdf",
+                                       "reason": "now links b.pdf, was a.pdf"}),
+            src("catalog", None, child={"flag": "collision",
+                                        "reason": "3 follow targets resolve to " + URL + "shared.pdf"}),
+        ]})
+        text, rows = self.text()
+        row = " ".join(self.senate_row(text))
+        self.assertIn("bylaws linked file retargeted", row)
+        self.assertIn("catalog linked file collision", row)
+        self.assertNotIn("example.edu", text)
+        self.assertNotIn("shared.pdf", text)
+        self.assertNotIn("b.pdf", text)
+        self.assertEqual([r.parts for r in rows if r.sid == SID],
+                         [["bylaws linked file retargeted", "catalog linked file collision"]])
 
     def test_each_flag_shows_with_its_label(self):
         self.write_state({"sources": [

@@ -96,7 +96,7 @@ def build(root, now=None, parent_pid=None, helper_pid=None):
                   {"what": "Approve the index rebuild window", "due": day(2), "kind": "deploy"},
                   {"what": "Review the ranking replay results", "due": day(2), "kind": "todo"},
                   {"what": "Search quality review", "due": day(5) + "T10:30:00", "kind": "meeting"}])
-    put("inventory.json", session="Inventory Sync", updated=stamp(95 * 60), cadence_min=30,
+    put("inventory.json", session="Inventory Sync", updated=stamp(95 * 60), cadence_min=60,
         working_on="waiting on the nightly import",
         upcoming=[{"what": "Review supplier feed changes", "due": day(9), "kind": "deadline"},
                   {"what": "Renew the supplier API key", "due": day(7), "kind": "todo"},

@@ -9,6 +9,8 @@ poll and compares them with what it saw before. A notification fires on these tr
     due       one of your dated items is due today (once per item per day) or overdue (once)
     index     an index problem appears, and again once when its failure streak passes the alert limits
     watch     a watch flag appears
+    quiet     a live session's status has gone silent past 3x its cadence_min; once per silence, and again
+              only after the session has updated and gone silent again (off unless listed in kinds)
 
 Nothing already there when the first run starts is announced: that run records what it sees
 silently. The record of what was seen is kept in the state folder (names and hashes, no text).
@@ -22,7 +24,7 @@ Settings, in settings.toml:
 
     [notify]
     enabled = true                    # false: keep watching, send nothing
-    kinds = ["stuck", "question", "due", "index", "watch"]
+    kinds = ["stuck", "question", "due", "index", "watch"]   # also "quiet", which is off unless listed
     show_text = false                 # true: add the question or item text to the banner
     quiet_hours = "22:00-07:00"       # local time; "" (the default) means none
     poll_seconds = 20
@@ -48,7 +50,8 @@ from datetime import datetime
 
 from . import config, data, settings
 
-KINDS = ("stuck", "question", "due", "index", "watch")
+KINDS = ("stuck", "question", "due", "index", "watch", "quiet")
+DEFAULT_KINDS = ("stuck", "question", "due", "index", "watch")
 TITLE = "fleetwatch"
 SESSION_LIMIT_S = 600
 MINUTE_LIMIT = 5
@@ -98,7 +101,7 @@ def parse_settings(raw=None):
     for key in ("enabled", "show_text"):
         if key in t and not isinstance(t[key], bool):
             raise settings.SettingsError("settings.toml: notify.%s must be true or false" % key)
-    kinds = t.get("kinds", list(KINDS))
+    kinds = t.get("kinds", list(DEFAULT_KINDS))
     if not isinstance(kinds, list) or not all(isinstance(k, str) for k in kinds):
         raise settings.SettingsError("settings.toml: notify.kinds must be a list of kinds")
     bad = [k for k in kinds if k not in KINDS]
@@ -194,6 +197,8 @@ def observe(paths, now, ppids=None):
         name, sid = x["name"], x["r"].get("sessionId") or ""
         if x["stuck"] is not None or x["helper_stuck"]:
             items.append(Item("stuck", ("stuck", sid or name), name, sid, "stuck on a prompt"))
+        if x["silent"] is not None:
+            items.append(Item("quiet", ("quiet", sid or name, x["updated"]), name, sid, data.silent_text(x)))
         for text, _since, _tag in x["qs"]:
             items.append(Item("question", ("question", sid or name, _hash(text)), name, sid, text))
         for t in x["tasks"]:
@@ -413,6 +418,8 @@ class Notifier:
             text = "%s is stuck on a prompt" % name
         elif first.kind == "question":
             text = "%s has a new question" % name if n == 1 else "%s has %d new questions" % (name, n)
+        elif first.kind == "quiet":
+            text = "%s has sent no status for a while" % name
         elif first.kind == "due":
             overdue = first.variant == "overdue"
             text = ("%s has an overdue item" if n == 1 else "%s has overdue items") % name if overdue \

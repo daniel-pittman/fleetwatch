@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -90,6 +91,17 @@ class Handover(Tree):
         self.live = {ME_PID}
         self.live.discard(BILLING_PID)
 
+    def seed_clearance(self, receiver, ident):
+        doc = self.load(receiver)
+        doc["cleared"] = [{"id": ident, "at": datetime.now(timezone.utc).isoformat(), "by": "todo done"}]
+        Path(receiver).write_text(json.dumps(doc))
+
+    def assert_item_clearance_transferred(self, holder, receiver, ident):
+        with self.subTest(side="holder"):
+            self.assertIn(ident, {x["id"] for x in self.load(holder).get("cleared", [])})
+        with self.subTest(side="receiver"):
+            self.assertNotIn(ident, {x["id"] for x in self.load(receiver)["cleared"]})
+
 
 class HandTo(Handover):
     def test_two_enforced_indexes_need_one_handover_prompt(self):
@@ -115,6 +127,13 @@ class HandTo(Handover):
         self.assertEqual(entry["transcripts"]["sessions"], [ME, BILLING])
         self.assertLess(out.index("moved todo"), out.index("transferred index widget"))
         self.assertTrue(out.endswith("handed 2 to-dos, 1 question and 1 index to Billing API\n"), out)
+
+    def test_to_transfers_item_clearance(self):
+        ident = "9c0d1e2f"
+        self.seed_clearance(self.theirs, ident)
+        code, _, err = self.handover("--to", "Billing API", "--no-index")
+        self.assertEqual(code, 0, err)
+        self.assert_item_clearance_transferred(self.mine, self.theirs, ident)
 
     def test_index_option_limits_the_transfer(self):
         self.add_index("gadget", ME, "Widget Docs")
@@ -282,6 +301,13 @@ class TakeFrom(Handover):
         self.assertEqual((entry["owner_session_id"], entry["owner_session"]), (ME, "Widget Docs"))
         self.assertIn(BILLING, entry["transcripts"]["sessions"])
         self.assertTrue(out.endswith("pulled 1 to-do and 1 index from Billing API\n"), out)
+
+    def test_from_transfers_item_clearance(self):
+        ident = "0a0b0c0d"
+        self.seed_clearance(self.mine, ident)
+        code, _, err = self.handover("--from", "Billing API", "--no-index")
+        self.assertEqual(code, 0, err)
+        self.assert_item_clearance_transferred(self.theirs, self.mine, ident)
 
     def test_protected_index_is_refused_but_items_still_move(self):
         self.add_index("widget", BILLING, "Billing API", group="ferpa")

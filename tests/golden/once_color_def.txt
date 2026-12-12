@@ -12,7 +12,7 @@
    2. Is the staging deploy allowed this week or should it wait for the freeze to lift and the
       release train to pass?
 
- [1mQuiet One[0m                                            [33mquiet: expected every 30 min[0m[2m · [0m[2mupdated 2 h ago[0m
+ [1mQuiet One[0m                                            [33mquiet: expected every 60 min[0m[2m · [0m[2mupdated 2 h ago[0m
    [2mNeeds[0m [2ma[0m [2mdate:[0m [2mWrite[0m [2mthe[0m [2mITS[0m [2mticket[0m
 [1;36m━━━ COMING UP ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━[0m
 [1;31m OVERDUE   [0m[1;31mOct 10            [0m[1;31m✎  [0m[1;31mOverdue thing[0m                                         [2mStuck Session[0m

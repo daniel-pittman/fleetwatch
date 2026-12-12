@@ -637,6 +637,13 @@ def questions_of(value):
     return out
 
 
+def public_questions(value):
+    """Keep the question shapes used in JSON output while hiding the write guard's stamp."""
+    if not isinstance(value, list):
+        return value
+    return [{k: v for k, v in item.items() if k != "via"} if isinstance(item, dict) else item for item in value]
+
+
 RENAME_NOTE_S = 24 * 3600
 
 
@@ -646,6 +653,28 @@ def renamed_from(r, now):
     if old and since and 0 <= now - since <= RENAME_NOTE_S:
         return clean(old)
     return None
+
+
+# A status file with no update for this many cadences likely belongs to a session stopped behind a prompt
+# it cannot report; below it, the Sessions tab's 1.5x "quiet" mark is the only sign.
+SILENT_FACTOR = 3
+
+
+def age_words(minutes):
+    """An age for a sentence: "40 min", "2 h 10 min", "3 d"."""
+    m = max(0, int(round(minutes)))
+    if m < 60:
+        return "%d min" % m
+    if m < 48 * 60:
+        h, rest = divmod(m, 60)
+        return "%d h" % h + (" %d min" % rest if rest else "")
+    return "%d d" % (m // 1440)
+
+
+def silent_text(x):
+    """The Needs wording for a row silent past SILENT_FACTOR x its cadence."""
+    return "no status for %s (expected every %g min): possibly waiting on a prompt in its session" % (
+        age_words(x["silent"]), x["quiet"])
 
 
 def make_row(r, now):
@@ -671,10 +700,12 @@ def make_row(r, now):
             q_tell.append(reporter(src))
     busy_kids = [c for c in live_kids if c["state"] in WORKING_STATES]
     cad, upd = sf.get("cadence_min"), to_epoch(sf.get("updated"))
-    quiet = None
-    if isinstance(cad, (int, float)) and not isinstance(cad, bool) and cad > 0 \
-            and upd is not None and now - upd > 1.5 * cad * 60:
-        quiet = cad
+    quiet = silent = None
+    if isinstance(cad, (int, float)) and not isinstance(cad, bool) and cad > 0 and upd is not None:
+        if now - upd > 1.5 * cad * 60:
+            quiet = cad
+        if r["live"] and now - upd > SILENT_FACTOR * cad * 60:
+            silent = (now - upd) / 60
     return {
         "r": r, "name": clean(r["name"]), "persona": clean(sf["persona"]) if sf.get("persona") else None,
         "stuck": stuck, "helper_stuck": helper_stuck, "qs": qs,
@@ -683,12 +714,13 @@ def make_row(r, now):
         "q_tell": q_tell,          # per question: reporter() of the session that asked it
         "working": bool((r["live"] and r["state"] in WORKING_STATES) or busy_kids),
         "busy_helpers": len(busy_kids), "quiet": quiet,
+        "silent": silent,      # minutes since the last status update, once past SILENT_FACTOR x cadence_min
         "updated": upd if upd is not None else r["last"],
         "renamed_from": renamed_from(r, now),
         "unnamed": sf.get("unnamed") is True,
         "working_on": clean(sf["working_on"]) if sf.get("working_on") else "",
         "tasks": [],
-        "for_you": bool(stuck is not None or helper_stuck or qs),
+        "for_you": bool(stuck is not None or helper_stuck or qs or silent is not None),
     }
 
 
@@ -809,7 +841,7 @@ def gone_row(r, name, now):
         "name": name, "persona": clean(sf["persona"]) if sf.get("persona") else None,
         "stuck": None, "helper_stuck": [], "qs": [], "q_helpers": [], "q_keys": [], "q_tell": [],
         "working": False, "busy_helpers": 0,
-        "quiet": None, "updated": upd if upd is not None else r.get("last"), "renamed_from": None,
+        "quiet": None, "silent": None, "updated": upd if upd is not None else r.get("last"), "renamed_from": None,
         "unnamed": sf.get("unnamed") is True,
         "working_on": "", "tasks": [], "for_you": False, "gone": True,
     }

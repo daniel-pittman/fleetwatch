@@ -12,8 +12,9 @@ reach the board, a prompt or a session.
 
 Source entries in the per-session ``watches`` state map have a stable board-facing shape:
 ``label``, ``state``, ``changed_at``, ``fetched_at``, ``due`` (bool), and ``flag``
-(new, changed, gone, blocked, needs-signin, stale, due, or null). The state contains no
-fetched page content or titles. Other bookkeeping fields are private to the watch runner.
+(new, changed, gone, blocked, needs-signin, stale, due, failed, invalid, retargeted,
+collision, or null). The state contains no fetched page content or titles. Other bookkeeping
+fields are private to the watch runner.
 """
 import argparse
 import contextlib
@@ -806,6 +807,7 @@ def run(paths=None, now=None, out=None, parked_path=None, gh=None, clock=time.ti
             if not scheduled and sid != caller_sid:
                 continue
             who = owner_state(sf, live, parked, now)
+            ready = []
             for w in wl:
                 if w["kind"] != "source" or not scheduled and now_labels and w["label"] not in now_labels:
                     continue
@@ -833,27 +835,47 @@ def run(paths=None, now=None, out=None, parked_path=None, gh=None, clock=time.ti
                 if not sources.due(w, before, now, force=not scheduled):
                     continue
                 payload = None
-                child_payload = None
-                child_reason = None
                 source_error = None
+                link = None
                 if w.get("method", "curl") != "browser":
                     try:
                         payload = sources.fetch(w, fetcher)
                         if w.get("follow") and payload[0] == 200:
                             link = sources.follow_candidate(w, payload[1])
-                            if link:
-                                child_w = sources.child_watch(dict(w, _follow_host=sources.urlparse(w["url"]).netloc), link)
-                                try:
-                                    child_payload = sources.fetch(child_w, fetcher)
-                                except sources.RedirectedOffHost:
-                                    child_payload = (403, b"")
-                                    child_reason = "redirected off host"
-                                except Exception as e:
-                                    child_payload = (0, b"")
-                                    child_reason = str(e) or "fetch failed"
                     except Exception as e:
                         source_error = str(e) or "fetch failed"
                         payload = (0, b"")
+                ready.append({"w": w, "key": key, "before": before, "payload": payload,
+                              "source_error": source_error, "link": link,
+                              "child_payload": None, "child_reason": None, "collision": None})
+            # Resolve every due follow target for this session before fetching or writing any child
+            # so a shared URL across children aborts all of them instead of writing the first one.
+            by_target = {}
+            for entry in ready:
+                if entry["link"]:
+                    ident = sources._link_identity(entry["link"])
+                    by_target.setdefault(ident, []).append(entry)
+            for ident, group in by_target.items():
+                if len(group) >= 2:
+                    for entry in group:
+                        entry["collision"] = (len(group), ident)
+            for entry in ready:
+                w, link = entry["w"], entry["link"]
+                if not link or entry["collision"] or sources.is_retargeted(entry["before"], link):
+                    continue
+                child_w = sources.child_watch(dict(w, _follow_host=sources.urlparse(w["url"]).netloc), link)
+                try:
+                    entry["child_payload"] = sources.fetch(child_w, fetcher)
+                except sources.RedirectedOffHost:
+                    entry["child_payload"] = (403, b"")
+                    entry["child_reason"] = "redirected off host"
+                except Exception as e:
+                    entry["child_payload"] = (0, b"")
+                    entry["child_reason"] = str(e) or "fetch failed"
+            for entry in ready:
+                w, key, before = entry["w"], entry["key"], entry["before"]
+                payload, source_error = entry["payload"], entry["source_error"]
+                child_outcome = None
                 with locked(sid):
                     doc = load_state(sid)
                     ws = doc["watches"].get(key) or new_watch_state(w)
@@ -876,16 +898,23 @@ def run(paths=None, now=None, out=None, parked_path=None, gh=None, clock=time.ti
                             if source_error:
                                 ws["reason"] = source_error
                             if state in ("new", "changed", "unchanged") and w.get("follow"):
-                                sources.follow(w, ws, sid, now, indexer=indexer, session_name=name,
-                                               page=raw, child_payload=child_payload, child_reason=child_reason)
+                                child_outcome = sources.follow(
+                                    w, ws, sid, now, indexer=indexer, session_name=name,
+                                    page=raw, child_payload=entry["child_payload"],
+                                    child_reason=entry["child_reason"],
+                                    collision=entry["collision"], skip_fetch=True)
                         except Exception as e:
                             state = "invalid"
-                            ws.update(state=state, flag=state, reason=str(e))
+                            ws.update(state=state, flag=state, reason=str(e),
+                                      retry_at=iso(now + min(sources.interval(w), 3600)))
+                            if isinstance(ws.get("child"), dict):
+                                ws["child"].pop("retarget_pending", None)
                     doc["watches"][key] = ws
                     doc.update(session=name, owner_state=who)
                     save_state(doc)
                 done += 1
-                _say(out, "%s · %s · %s" % (name, key, state))
+                detail = state + (" (follow: %s)" % child_outcome if child_outcome else "")
+                _say(out, "%s · %s · %s" % (name, key, detail))
         if scheduled:
             for path in sorted(glob.glob(os.path.join(glob.escape(state_dir()), "*.json"))):
                 sid = os.path.basename(path)[:-5]
@@ -1192,7 +1221,8 @@ def print_report(sid, out, now=None, paths=None):
                     label[:92] + "-follow", event["state"], iso(data.to_epoch(event["time"])),
                     label[:92] + "-follow"), file=out)
                 total += 1
-            if w.get("follow") and child.get("flag") in ("gone", "blocked", "failed", "invalid", "index_pending"):
+            if w.get("follow") and child.get("flag") in ("gone", "blocked", "failed", "invalid", "index_pending",
+                                                         "retargeted", "collision"):
                 print("%s: %s%s" % (child_label, child["flag"],
                                      "; %s" % child.get("reason") if child.get("reason") else ""), file=out)
                 total += 1
@@ -1231,6 +1261,23 @@ def print_report(sid, out, now=None, paths=None):
     return 0
 
 
+def _accept_retarget(child):
+    if not isinstance(child, dict):
+        return 0
+    if child.get("flag") != "retargeted" and not child.get("pending_target_url"):
+        return 0
+    pending = child.pop("pending_target_url", None)
+    if pending:
+        child["accepted_target_url"] = pending
+        child["retarget_pending"] = True
+    if child.get("flag") == "retargeted":
+        child["flag"] = None
+    if child.get("state") == "retargeted":
+        child["state"] = "accepted"
+    child.pop("reason", None)
+    return 1
+
+
 def ack(sid, repo=None, kind=None):
     """Clear the session's flags, optionally for one repo and kind. They stay seen, so they do not return."""
     cleared = 0
@@ -1251,6 +1298,7 @@ def ack(sid, repo=None, kind=None):
                     child["events"] = []
                     if child.get("flag") in ("new", "changed"):
                         child["flag"] = None
+                    cleared += _accept_retarget(child)
                 continue
             cleared += len(ws.get("flags") or [])
             ws["flags"] = []
@@ -1265,6 +1313,7 @@ def ack(sid, repo=None, kind=None):
                     ws["child"]["events"] = []
                     if ws["child"].get("flag") in ("new", "changed"):
                         ws["child"]["flag"] = None
+                    cleared += _accept_retarget(ws["child"])
         if cleared:
             save_state(doc)
     return cleared
@@ -1356,7 +1405,8 @@ def main(argv, out=None, err=None, ppids=None, start_pid=None):
             child_reason = None
             if raw is not None and w.get("follow") and w.get("method", "curl") != "browser":
                 link = sources.follow_candidate(w, raw)
-                if link:
+                prior_ws = load_state(sid)["watches"].get(watch_key(w))
+                if link and not sources.is_retargeted(prior_ws, link):
                     child_w = sources.child_watch(dict(w, _follow_host=sources.urlparse(w["url"]).netloc), link)
                     try:
                         child_payload = sources.fetch(child_w)
@@ -1377,9 +1427,12 @@ def main(argv, out=None, err=None, ppids=None, start_pid=None):
                     state = "due"
                 else:
                     state = sources.process(w, ws, sid, time.time(), raw=raw, session_name=name)
+                    if child and state in ("new", "changed", "unchanged"):
+                        sources.record_target(parent_state, ws, link)
                     if state in ("new", "changed", "unchanged") and w.get("follow"):
                         sources.follow(w, ws, sid, time.time(), session_name=name, page=raw,
-                                       child_payload=child_payload, child_reason=child_reason)
+                                       child_payload=child_payload, child_reason=child_reason,
+                                       skip_fetch=True)
                 if child:
                     parent_state["child"] = ws
                     doc["watches"][key] = parent_state

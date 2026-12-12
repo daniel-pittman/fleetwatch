@@ -37,6 +37,12 @@ fleetwatch has three layers. Each one reads less than the one above it needs to 
   its file. Only named, interactive sessions report: the command refuses (exit 3) when the caller
   looks like a helper (a worktree or run id, a headless `-p` or SDK run, or a name Claude Code
   derived itself), so helpers do not leave status files or orphan questions. `--force` overrides it.
+  A full write starts from the live file shown by `write-status --print-path`. The write protects
+  questions stamped by `status` or moved from another session. Clearing or transferring an item
+  leaves a record of its ID and content hash in the holder's file for 14 days. A full write
+  that resends the ID or the same content without an ID requires `--revive ID`, which removes
+  its record. A transfer removes the arriving ID's record from the receiver's file. A rename
+  takeover merges recent records from both files before carrying open items.
 - **Snooze and done** (`S` and `x` on a to-do) write `snoozed_until` or `done_at` on the item
   in its owning session's status file, guarded by that file's session ID. The board never writes
   a file it cannot attribute. A refused write keeps a local hold in `state.json` and reports
@@ -118,6 +124,7 @@ At declaration and run time, the source's output paths are checked against index
 - **The change test is on text, never raw bytes.** A complete HTTP 200 transfer is converted to readable text (the `extract` region of an HTML page or the indexer's converters for PDF, Word and Excel files), then normalized: volatile markup such as email obfuscation, nonces, cache-busting query strings, session ids and whitespace runs is removed, along with the source's own `ignore` patterns. HTML block boundaries remain newlines for useful diffs. A matching hash counts as unchanged only while every configured output exists. An unchanged fetch leaves the stored file's modification time alone.
 - **History lives in fleetwatch's state folder,** under `sources/<session>/<label>/`, outside every index docs root and plain source. Index discovery excludes the state tree even after a registry change. A change stores the old raw file, its normalized text and a diff against the new version, plus a change log that holds times, states, hashes and sizes but never content. History is read only on request, with `fleetwatch watch history`, after the destination passes the same ownership check used for storage.
 - **Index work stays on the index schedule.** On `new` or `changed`, raw and text outputs are staged and published together under the session lock. The watch marks an index refresh request, then the existing index schedule converts the changed document. A watch run never starts an index rebuild. GitHub checks run before sources with a separate budget, and no session lock is held during a network fetch.
+- **Follow targets are guarded against silent replacement.** `follow.exclude` filters candidate links before `follow.link` selects one. Each follow child records its resolved target URL after the first store; a later run that resolves a different URL keeps the stored copy and flags `retargeted` until `fleetwatch watch ack` accepts the new target for the next run. When two or more follow children of one session resolve to the same target URL in one run, none are written and each is flagged `collision`.
 - **The board reads state, not content.** The watch run records a label, a state, times and a flag per source; the board shows the label and the flag word and nothing else.
 
 ## What the scrubber keeps
