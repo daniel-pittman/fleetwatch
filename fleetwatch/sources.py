@@ -24,7 +24,7 @@ import subprocess
 import sys
 import tempfile
 from datetime import datetime, timezone
-from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
+from urllib.parse import urljoin, urlparse, urlunparse
 
 from . import __version__, data, runner, settings
 
@@ -847,12 +847,7 @@ def follow_candidate(w, page):
 
 
 def _link_identity(link):
-    parsed = urlparse(link)
-    noise = {"ver", "v", "cb", "cache", "cachebuster", "cachebust", "t", "ts",
-             "timestamp", "rnd", "random", "_", "sid", "session", "sessionid"}
-    query = urlencode([(key, value) for key, value in parse_qsl(parsed.query, keep_blank_values=True)
-                       if key.lower() not in noise])
-    return urlunparse(parsed._replace(query=query, fragment=""))
+    return urlunparse(urlparse(link)._replace(fragment=""))
 
 
 def _url_filename(url):

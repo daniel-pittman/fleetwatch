@@ -922,6 +922,75 @@ class SourceTests(unittest.TestCase):
             watches.run(paths, now=100010 + 86400 + 10, out=io.StringIO(), parked_path=str(self.root / "parked.json"))
             self.assertEqual((self.root / "reference" / "p1.pdf").read_bytes(), b"%PDF-1.4\nDOC1V2\n")
 
+    def _start_http_server(self, handler_fn):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import threading
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                status, body = handler_fn(self.path)
+                self.send_response(status)
+                if status == 200:
+                    self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                if status == 200 and body:
+                    self.wfile.write(body)
+
+            def log_message(self, *_args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return "http://127.0.0.1:%d" % server.server_address[1]
+
+    def test_follow_version_query_change_flags_retargeted(self):
+        pages = {
+            "/rules": (200, b'<main><a href="/rules.pdf?v=1">Rules</a></main>'),
+            "/rules.pdf?v=1": (200, b"%PDF-1.4\nV1\n"),
+            "/rules.pdf?v=2": (200, b"%PDF-1.4\nV2\n"),
+        }
+        base = self._start_http_server(lambda path: pages.get(path, (404, b"")))
+        paths = {k: str(self.root / k) for k in ("sessions", "status", "jobs", "projects")}
+        for folder in paths.values():
+            Path(folder).mkdir(exist_ok=True)
+        child_dest = self.root / "reference" / "rules.pdf"
+        w = dict(self.w, label="rules", url=base + "/rules", dest=str(self.root / "reference" / "rules.html"),
+                 follow={"link": r"rules\.pdf", "dest": str(child_dest)})
+        (Path(paths["status"]) / "example-session.json").write_text(json.dumps({
+            "session": "Example Session", "sessionId": SID, "updated": "1970-01-01T00:00:00Z", "watches": [w]}))
+
+        def convert(path):
+            return Path(path).read_bytes().decode("latin-1")
+
+        with mock.patch("fleetwatch.memory.doc_corpus.to_markdown", side_effect=convert):
+            watches.run(paths, now=100000, out=io.StringIO(), parked_path=str(self.root / "parked.json"))
+            self.assertEqual(child_dest.read_bytes(), b"%PDF-1.4\nV1\n")
+            self.assertEqual(watches.load_state(SID)["watches"]["source:rules"]["child"]["target_url"],
+                             base + "/rules.pdf?v=1")
+
+            # Fragment-only changes remain the same target.
+            pages["/rules"] = (200, b'<main><a href="/rules.pdf?v=1#section-2">Rules</a></main>')
+            watches.run(paths, now=100000 + 86400, out=io.StringIO(), parked_path=str(self.root / "parked.json"))
+            self.assertEqual(watches.load_state(SID)["watches"]["source:rules"]["child"]["state"], "unchanged")
+
+            # Changing only ?v=1 to ?v=2 flags retargeted and keeps V1 until ack.
+            pages["/rules"] = (200, b'<main><a href="/rules.pdf?v=2">Rules</a></main>')
+            watches.run(paths, now=100000 + 2 * 86400, out=io.StringIO(), parked_path=str(self.root / "parked.json"))
+            self.assertEqual(child_dest.read_bytes(), b"%PDF-1.4\nV1\n")
+            child_ws = watches.load_state(SID)["watches"]["source:rules"]["child"]
+            self.assertEqual(child_ws["flag"], "retargeted")
+            self.assertIn("/rules.pdf?v=2", child_ws["reason"])
+            self.assertIn("/rules.pdf?v=1", child_ws["reason"])
+
+            watches.ack(SID, "rules")
+            watches.run(paths, now=100000 + 2 * 86400 + 10, out=io.StringIO(),
+                        parked_path=str(self.root / "parked.json"))
+            self.assertEqual(child_dest.read_bytes(), b"%PDF-1.4\nV2\n")
+            self.assertEqual(watches.load_state(SID)["watches"]["source:rules"]["child"]["target_url"],
+                             base + "/rules.pdf?v=2")
+
     def test_follow_collision_is_per_session_and_leaves_distinct_children_alone(self):
         paths = {k: str(self.root / k) for k in ("sessions", "status", "jobs", "projects")}
         for folder in paths.values():
@@ -936,23 +1005,23 @@ class SourceTests(unittest.TestCase):
         }, "groups": {}}
         s1_specs = [
             dict(self.w, label="one", url=self.base + "/one", dest=str(self.root / "reference" / "one.html"),
-                 follow={"link": r"\.pdf(?:\?|$)", "dest": str(self.root / "reference" / "one.pdf")}),
+                 follow={"link": r"\.pdf(?:[#?]|$)", "dest": str(self.root / "reference" / "one.pdf")}),
             dict(self.w, label="two", url=self.base + "/two", dest=str(self.root / "reference" / "two.html"),
-                 follow={"link": r"\.pdf(?:\?|$)", "dest": str(self.root / "reference" / "two.pdf")}),
+                 follow={"link": r"\.pdf(?:[#?]|$)", "dest": str(self.root / "reference" / "two.pdf")}),
             dict(self.w, label="unique", url=self.base + "/unique", dest=str(self.root / "reference" / "unique.html"),
-                 follow={"link": r"\.pdf(?:\?|$)", "dest": str(self.root / "reference" / "unique.pdf")}),
+                 follow={"link": r"\.pdf(?:[#?]|$)", "dest": str(self.root / "reference" / "unique.pdf")}),
         ]
         s2_spec = dict(self.w, label="peer", url=self.base + "/peer", dest=str(other_root / "peer.html"),
-                       follow={"link": r"\.pdf(?:\?|$)", "dest": str(other_root / "peer.pdf")})
+                       follow={"link": r"\.pdf(?:[#?]|$)", "dest": str(other_root / "peer.pdf")})
         (Path(paths["status"]) / "example-session.json").write_text(json.dumps({
             "session": "Example Session", "sessionId": SID, "updated": "1970-01-01T00:00:00Z", "watches": s1_specs}))
         (Path(paths["status"]) / "peer-session.json").write_text(json.dumps({
             "session": "Peer Session", "sessionId": other_sid, "updated": "1970-01-01T00:00:00Z", "watches": [s2_spec]}))
-        self.routes["/one"] = (200, b'<main><a href="/shared.pdf?ver=1">S</a></main>')
-        self.routes["/two"] = (200, b'<main><a href="/shared.pdf?ver=2">S</a></main>')
+        self.routes["/one"] = (200, b'<main><a href="/shared.pdf#a">S</a></main>')
+        self.routes["/two"] = (200, b'<main><a href="/shared.pdf#b">S</a></main>')
         self.routes["/unique"] = (200, b'<main><a href="/only.pdf">U</a></main>')
         self.routes["/peer"] = (200, b'<main><a href="/only.pdf">P</a></main>')
-        self.routes["/shared.pdf?ver=1"] = (200, b"%PDF-1.4\nSHARED\n")
+        self.routes["/shared.pdf"] = (200, b"%PDF-1.4\nSHARED\n")
         self.routes["/only.pdf"] = (200, b"%PDF-1.4\nONLY\n")
 
         def convert(path):
@@ -1023,8 +1092,10 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(sources.follow_candidate(w, page), "http://example.com/current.pdf?x=1&v=2")
         child = sources.child_watch(w, "http://example.com/current.pdf?x=1&v=2")
         self.assertEqual(child["expect"], "pdf")
-        self.assertEqual(sources._link_identity("http://example.com/current.pdf?v=2"),
-                         sources._link_identity("http://example.com/current.pdf?v=3"))
+        self.assertNotEqual(sources._link_identity("http://example.com/current.pdf?v=2"),
+                            sources._link_identity("http://example.com/current.pdf?v=3"))
+        self.assertEqual(sources._link_identity("http://example.com/current.pdf?v=2#one"),
+                         sources._link_identity("http://example.com/current.pdf?v=2#two"))
         child["_follow_host"] = "example.com"
 
         def offhost(cmd, **_kwargs):
