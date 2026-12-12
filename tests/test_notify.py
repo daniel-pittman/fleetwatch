@@ -261,8 +261,9 @@ class Settings(unittest.TestCase):
     def test_defaults(self):
         s = notify.parse_settings({})
         self.assertEqual((s.enabled, s.kinds, s.show_text, s.quiet_hours, s.poll_seconds),
-                         (True, notify.KINDS, False, None, 20))
-        self.assertEqual(notify.KINDS, ("stuck", "question", "due", "index", "watch"))
+                         (True, notify.DEFAULT_KINDS, False, None, 20))
+        self.assertEqual(notify.DEFAULT_KINDS, ("stuck", "question", "due", "index", "watch"))
+        self.assertEqual(notify.KINDS, notify.DEFAULT_KINDS + ("quiet",))
 
     def test_values(self):
         s = notify.parse_settings({"notify": {"enabled": False, "kinds": ["stuck"], "show_text": True,

@@ -73,7 +73,7 @@ def build(root, agents_file=None):
            upcoming=[{"what": "Dev deploy", "due": "2026-10-28", "kind": "deploy"},
                      {"what": "Team meeting", "due": "2026-10-19T10:00:00-06:00", "kind": "meeting"},
                      {"what": "Faculty interviews", "due": "2026-11-05", "kind": "milestone", "yours": True}])
-    status("quiet.json", session="Quiet One", updated=iso(-2 * 3600), cadence_min=30,
+    status("quiet.json", session="Quiet One", updated=iso(-2 * 3600), cadence_min=60,
            working_on="waiting on CI", upcoming=[{"what": "Write the ITS ticket", "yours": True}])
     status("helper.json", session="wt-helper-1", updated=iso(-60),
            questions=["Helper question that rolls up"])

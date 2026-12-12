@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from .views import needs_parts
 from .data import (BUCKET_LABELS, BUCKET_ORDER, DEFAULT_HORIZON_DAYS, ITEM_MARKER,
                    LOCAL_TZ, WIDTH, ago, build_view, clean, collect, day, due_label, human, is_utf8,
-                   plural, short_name, task_label, timeline_rows, trunc)
+                   plural, short_name, silent_text, task_label, timeline_rows, trunc)
 
 def to_json(sections, stale, now, window_s, warnings, horizon_days=DEFAULT_HORIZON_DAYS, groups=None):
     def rec(r):
@@ -166,7 +166,7 @@ def for_you_lines(x, now, width, utf8):
         right.append(("working", "32"))
     if x["busy_helpers"]:
         right.append((plural(x["busy_helpers"], "helper"), "36"))
-    if x["quiet"]:
+    if x["quiet"] and x["silent"] is None:
         right.append(("quiet: expected every %g min" % x["quiet"], "33"))
     if x["updated"] is not None:
         right.append(("updated %s ago" % human(now - x["updated"]), "2"))
@@ -181,6 +181,8 @@ def for_you_lines(x, now, width, utf8):
     name = trunc(name, max(width - rlen - 3 - len(lead) - len(tag), 10), utf8)
     gap = max(width - 1 - len(lead) - len(name) - len(tag) - rlen, 2)
     lines.append([(" ", None), (lead, "1;36"), (name, "1"), (tag, "2")] + [(" " * gap, None)] + rsegs)
+    if x["silent"] is not None:
+        lines += wrap_words(tokens(silent_text(x), "31"), width, "   ! ", 5, " " * 5)
     for c, secs in x["helper_stuck"]:
         lines += wrap_words(tokens("a helper is stuck on a prompt: %s for %s" % (clean(c["name"]), human(secs)), "31"),
                             width, "   ! ", 5, " " * 5)
