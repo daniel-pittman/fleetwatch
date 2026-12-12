@@ -32,6 +32,11 @@ HOOK_COMMAND_PREFIX = '"${CLAUDE_PLUGIN_ROOT}/hooks/fleetwatch-hook" '
 
 FAKE_FLEETWATCH = textwrap.dedent("""\
     #!/bin/sh
+    if [ "${FAKE_FLEETWATCH_EXIT}" = 2 ]; then
+        printf '%s\\n' 'fleetwatch: error: unrecognized arguments: hook' >&2
+        printf '%s\\n' 'partial output'
+        exit 2
+    fi
     printf '%s\\n' "$*"
     cat
 """)
@@ -145,6 +150,7 @@ class ClaudePluginTests(unittest.TestCase):
     def test_plugin_readme_documents_install_requirements_and_removal(self):
         readme = PLUGIN_README_PATH.read_text(encoding="utf-8")
         self.assertIn("optional", readme.lower())
+        self.assertIn("fleetwatch 1.13 or later", readme)
         self.assertIn("PATH", readme)
         self.assertIn("/plugin marketplace add daniel-pittman/fleetwatch", readme)
         self.assertIn("/plugin install fleetwatch@fleetwatch", readme)
@@ -199,6 +205,20 @@ class ClaudePluginTests(unittest.TestCase):
             self.assertEqual("", result.stdout)
             self.assertEqual("", result.stderr)
 
+    def test_wrapper_discards_output_from_an_older_cli(self):
+        with tempfile.TemporaryDirectory(prefix="fw-plugin-older-") as tmp:
+            home_dir = Path(tmp) / "home"
+            home_dir.mkdir()
+            bin_dir = Path(tmp) / "bin"
+            bin_dir.mkdir()
+            shared_executables.link(bin_dir, "fleetwatch", "claude-plugin-fake-fleetwatch", FAKE_FLEETWATCH)
+            env = {"HOME": str(home_dir), "PATH": str(bin_dir), "FAKE_FLEETWATCH_EXIT": "2"}
+            for name, _ in _expected_hooks():
+                with self.subTest(name=name):
+                    result = subprocess.run([str(WRAPPER_PATH), name], input="{}", env=env,
+                                            capture_output=True, text=True, timeout=10)
+                    self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+
     def test_hooks_json_commands_forward_to_fleetwatch_with_spaces_in_root(self):
         hooks_doc = _load_json(HOOKS_PATH)
         extracted = _extract_hooks_from_config(hooks_doc)
@@ -217,7 +237,7 @@ class ClaudePluginTests(unittest.TestCase):
                 "CLAUDE_PLUGIN_ROOT": str(spaced_root),
             }
             for hook_name, event, handler in extracted:
-                payload = json.dumps({"hook_event_name": event, "session_id": "demo-2", "cwd": "/Users/alex/widget"})
+                payload = json.dumps({"hook_event_name": event, "session_id": "demo-2", "cwd": "/Users/alex/widget"}) + "\n"
                 result = subprocess.run(
                     ["/bin/sh", "-c", handler["command"]],
                     input=payload,
