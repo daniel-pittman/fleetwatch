@@ -14,7 +14,8 @@ from . import data
 # flag word as stored -> words on the board; an unknown flag is ignored, never shown
 FLAG_WORDS = {"new": "new", "changed": "changed", "gone": "gone", "blocked": "blocked",
               "needs-signin": "needs sign-in", "stale": "stale", "due": "due",
-              "failed": "failed", "invalid": "invalid"}
+              "failed": "failed", "invalid": "invalid",
+              "retargeted": "retargeted", "collision": "collision"}
 LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,99}")
 OWNER_STATES = ("stopped", "quiet", "parked", "active")
 
