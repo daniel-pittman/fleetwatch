@@ -677,10 +677,11 @@ def process(w, ws, sid, now, raw=None, status=200, fetcher=None, indexer=None, s
     if outcome:
         ws["state"] = outcome
         ws["flag"] = outcome
-        if outcome in ("failed", "invalid"):
-            ws["retry_at"] = watches.iso(now + min(interval(w), 3600))
-        else:
+        ws["retry_at"] = watches.iso(now + min(interval(w), 3600))
+        if outcome in ("gone", "blocked"):
             ws["fetched_at"] = watches.iso(now)
+        if isinstance(ws.get("child"), dict):
+            ws["child"].pop("retarget_pending", None)
         return outcome
     try:
         keys = _rows(raw, w)
@@ -689,6 +690,8 @@ def process(w, ws, sid, now, raw=None, status=200, fetcher=None, indexer=None, s
         ws["flag"] = "invalid"
         ws["reason"] = str(e) or "rows unavailable"
         ws["retry_at"] = watches.iso(now + min(interval(w), 3600))
+        if isinstance(ws.get("child"), dict):
+            ws["child"].pop("retarget_pending", None)
         return "invalid"
     cursors = [_cursor(key) for key in keys] if keys is not None else None
     prior_cursor = ws.get("last_cursor")
@@ -756,6 +759,8 @@ def process(w, ws, sid, now, raw=None, status=200, fetcher=None, indexer=None, s
     except OSError as e:
         ws.update(state="failed", flag="failed", reason="could not publish source outputs: %s" % e)
         ws["retry_at"] = watches.iso(now + min(interval(w), 3600))
+        if isinstance(ws.get("child"), dict):
+            ws["child"].pop("retarget_pending", None)
         return "failed"
     mark_success()
     history = _history_dir(sid, w["label"])
@@ -924,6 +929,15 @@ def follow(w, ws, sid, now, fetcher=None, indexer=None, session_name=None, page=
         return None
     link = follow_candidate(w, page if page is not None else Path(w["dest"]).read_bytes())
     if not link:
+        ws["follow_spec_hash"] = _follow_spec_hash(w)
+        child_state = ws.get("child")
+        if isinstance(child_state, dict):
+            child_state.pop("retarget_pending", None)
+            if child_state.get("flag") == "collision":
+                child_state["flag"] = None
+                if child_state.get("state") == "collision":
+                    child_state["state"] = None
+                child_state.pop("reason", None)
         return None
     parent = dict(w, _follow_host=urlparse(w["url"]).netloc)
     child = child_watch(parent, link)
@@ -962,6 +976,7 @@ def follow(w, ws, sid, now, fetcher=None, indexer=None, session_name=None, page=
     hold_on_change = not has_target and not _target_accepted(child_state, link) and has_copy
     if child_payload is None:
         if skip_fetch:
+            child_state.pop("retarget_pending", None)
             return None
         outcome = process(child, child_state, sid, now, fetcher=fetcher, indexer=indexer,
                           session_name=session_name, hold_on_change=hold_on_change)
@@ -971,6 +986,7 @@ def follow(w, ws, sid, now, fetcher=None, indexer=None, session_name=None, page=
                           session_name=session_name, hold_on_change=hold_on_change)
         if child_reason:
             child_state["reason"] = child_reason
+    child_state.pop("retarget_pending", None)
     if outcome == "retargeted":
         return _flag_retargeted(w, child_state, link)
     if outcome in ("new", "changed", "unchanged"):

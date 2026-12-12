@@ -905,7 +905,10 @@ def run(paths=None, now=None, out=None, parked_path=None, gh=None, clock=time.ti
                                     collision=entry["collision"], skip_fetch=True)
                         except Exception as e:
                             state = "invalid"
-                            ws.update(state=state, flag=state, reason=str(e))
+                            ws.update(state=state, flag=state, reason=str(e),
+                                      retry_at=iso(now + min(sources.interval(w), 3600)))
+                            if isinstance(ws.get("child"), dict):
+                                ws["child"].pop("retarget_pending", None)
                     doc["watches"][key] = ws
                     doc.update(session=name, owner_state=who)
                     save_state(doc)
