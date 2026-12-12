@@ -222,7 +222,7 @@ Both hooks stay silent in helper sessions. Turn context requires the event's ses
 
 ### Other agent tools
 
-The hook commands read JSON on stdin and print JSON on stdout, so any tool with its own hook system can call them. Wire the same commands where the tool allows. Where it does not (Codex and others without an equivalent event), rely on the instructions above; the board works the same either way.
+Both hook commands speak Claude Code's hook format: they read its event JSON and transcript, find the session through Claude Code's own session records, and answer with the JSON Claude Code expects. Another agent tool with a hook system needs a small adapter that translates its events into that shape and back. Where a tool has no equivalent event (Codex and others), rely on the instructions above; the board works the same either way.
 
 ## The three layers
 

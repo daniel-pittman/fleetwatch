@@ -679,7 +679,12 @@ def agent_hook_checks(ctx, cwd=None):
     rows = []
     for name, event in AGENT_HOOKS:
         needle = "fleetwatch hook %s" % name
-        if any(needle in cmd for d in docs for cmd in _commands(d, event)):
+        manual = any(needle in cmd for d in docs for cmd in _commands(d, event))
+        if manual and plugin:
+            # Claude Code runs a plugin's hooks alongside the settings files' hooks, so both would fire.
+            rows.append(Check(HOOK_ITEM, name, WARN, "wired twice, by the plugin and under %s in settings; "
+                              "remove one so it runs once" % event))
+        elif manual:
             rows.append(Check(HOOK_ITEM, name, OK, "wired under %s" % event))
         elif plugin:
             rows.append(Check(HOOK_ITEM, name, OK, "wired by the fleetwatch Claude Code plugin"))

@@ -880,6 +880,15 @@ class AgentHooks(unittest.TestCase):
             self.assertEqual(r.status, deps.WARN)
             self.assertIn("fleetwatch hook --list", r.detail)
 
+    def test_a_hook_wired_by_the_plugin_and_by_hand_warns_once_per_hook(self):
+        self.write(self.home / ".claude" / "settings.json", {
+            "enabledPlugins": {deps.CLAUDE_PLUGIN_ID: True},
+            "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "fleetwatch hook status-question"}]}]}})
+        rows = self.rows()
+        self.assertEqual(rows["status-question"].status, deps.WARN)
+        self.assertIn("wired twice", rows["status-question"].detail)
+        self.assertEqual(rows["turn-context"].status, deps.OK)
+
     def test_a_hook_turned_off_in_settings_is_ok_not_unwired(self):
         (self.home / ".claude").mkdir()
         with mock.patch("fleetwatch.settings.hook_settings", return_value={"turn_context": False}):
@@ -941,7 +950,7 @@ class AgentHooks(unittest.TestCase):
 
     def test_effective_disable_all_hooks_warns_even_with_active_wiring(self):
         self.write(self.home / ".claude" / "settings.json",
-                   {**HOOK_SNIPPET, "enabledPlugins": {"fleetwatch@fleetwatch": True}, "disableAllHooks": True})
+                   {"enabledPlugins": {"fleetwatch@fleetwatch": True}, "disableAllHooks": True})
         self.write(self.cwd / ".claude" / "settings.json", {"disableAllHooks": False})
         self.assertEqual({r.status for r in self.rows().values()}, {deps.OK})
         self.write(self.cwd / ".claude" / "settings.local.json", {"disableAllHooks": True})
