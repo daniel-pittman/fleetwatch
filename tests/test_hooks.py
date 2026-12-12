@@ -2,7 +2,7 @@
 import io
 import json
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 import subprocess
 import sys
@@ -42,7 +42,7 @@ class HookCase(unittest.TestCase):
         self.enterContext(mock.patch.dict(os.environ, dict(
             values, PYTHONPATH=str(ROOT), FLEETWATCH_NO_MIGRATE="1")))
         os.environ.pop("FLEETWATCH_PS_CMD", None)
-        self.enterContext(mock.patch.object(data, "LOCAL_TZ", datetime.fromtimestamp(NOW).astimezone().tzinfo))
+        self.enterContext(mock.patch.object(data, "LOCAL_TZ", timezone.utc))
         self.config = self.root / "config/settings.toml"
         self.state = self.root / "state/fleetwatch/hooks"
         self.transcript = self.root / "example.jsonl"
