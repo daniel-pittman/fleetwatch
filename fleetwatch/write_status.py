@@ -20,9 +20,10 @@ from . import data, prune, settings, watches
 from .config import atomic_write
 
 FIELDS = ("persona", "cadence_min", "working_on", "questions", "upcoming", "remind", "watches", "scope")
-STAMPED = ("session", "sessionId", "updated", "unnamed")
+STAMPED = ("session", "sessionId", "updated", "unnamed", "cleared")
 DISPLAY_ONLY = ("hold_notes",)
 MAX_INPUT = 256 * 1024
+CLEARED_RETENTION_S = 14 * 24 * 3600
 HELPER_ENTRYPOINT = "sdk-"   # Claude Code records this for -p and SDK runs (resume.HELPER_ENTRYPOINT)
 
 
@@ -779,6 +780,34 @@ def _guard_protected_questions(old, doc, drops):
     return rest
 
 
+def prune_cleared(doc, stamp, revives=()):
+    """Keep recent clearance records, excluding IDs explicitly revived by this write."""
+    if "cleared" not in doc:
+        return
+    records = doc["cleared"]
+    cutoff = data.to_epoch(stamp) - CLEARED_RETENTION_S
+    doc["cleared"] = [
+        record for record in (records if isinstance(records, list) else [])
+        if isinstance(record, dict) and isinstance(record.get("id"), str)
+        and record["id"] not in revives and isinstance(record.get("by"), str)
+        and isinstance(record.get("at"), str)
+        and (at := data.to_epoch(record["at"])) is not None and at >= cutoff
+    ]
+
+
+def _guard_cleared(submitted, records):
+    """Refuse to resend a recently cleared item. Items without an ID cannot be matched."""
+    if not records:
+        return
+    by_id = {record["id"]: record for record in records}
+    for field, text_key in (("upcoming", "what"), ("questions", "q")):
+        for item in submitted.get(field, []):
+            if isinstance(item, dict) and (record := by_id.get(item.get("id"))):
+                raise StatusError("refusing to revive %r (%s), cleared at %s by fleetwatch status %s; use --revive %s"
+                                  % (shown(item[text_key], None), record["id"], shown(record["at"]),
+                                     shown(record["by"]), record["id"]), 2)
+
+
 def guard_changes(old, doc, drops, changes, submitted_count, submitted_reminders):
     """Check submitted due dates and protect stored items and reminders from silent loss or weakening."""
     old = old if isinstance(old, dict) else {}
@@ -1052,18 +1081,22 @@ def build_parser():
         prog="fleetwatch write-status",
         description="Write this session's status file from JSON on stdin (persona, cadence_min, "
                     "working_on, questions, upcoming, remind, watches, scope). "
+                    "Start a full write from the live file at fleetwatch write-status --print-path. "
                     "A takeover carries the old file forward. A write that omits upcoming is refused "
-                    "while a protected item is stored unless you explicitly drop it. Stored reminders and questions "
-                    "moved from another session are protected too. "
+                    "while a protected item is stored unless you explicitly drop it. Stored reminders and moved "
+                    "questions are protected too. Questions created by status carry via=\"status\" and require "
+                    "--drop or status question answer if omitted. "
                     "For single changes use fleetwatch status.")
     p.add_argument("--print-path", action="store_true", help="print the file it would write and exit")
     p.add_argument("--dry-run", action="store_true", help="print the JSON it would write and exit")
     p.add_argument("--force", action="store_true",
                    help="write even when this session looks like a helper (worktree lane or headless run)")
     p.add_argument("--drop", action="append", default=[], metavar="ID-OR-TEXT",
-                   help="allow removal of this protected upcoming item, reminder or moved question")
+                   help="allow removal of this protected upcoming item, reminder or question")
     p.add_argument("--change", action="append", default=[], metavar="ID-OR-TEXT",
                    help="allow changing the text, kind, or due date of this protected upcoming item")
+    p.add_argument("--revive", action="append", default=[], metavar="ID",
+                   help="allow resending this item after status cleared it in the past 14 days and remove its record")
     p.add_argument("--sessions-dir")
     p.add_argument("--status-dir")
     return p
@@ -1095,13 +1128,18 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
             payload = json.loads(raw)
         except ValueError as exc:
             raise StatusError("stdin is not valid JSON (%s)" % data.clean(exc)[:60]) from None
-        doc = build_document(validate(payload, sid, name), name, sid, now)
+        submitted = validate(payload, sid, name)
+        doc = build_document(submitted, name, sid, now)
         with locked(paths["status"]):
             taken, aside = [], []
             old = current(paths["status"], name, sid, paths["sessions"], taken, aside,
                           Caller(rec, ppids, paths.get("projects")))
             if taken:
                 doc = {**old, **doc}
+            if isinstance(old, dict) and "cleared" in old:
+                doc["cleared"] = old["cleared"]
+                prune_cleared(doc, doc["updated"], args.revive)
+                _guard_cleared(submitted, doc.get("cleared", []))
             if unnamed:
                 doc["unnamed"] = True
             else:

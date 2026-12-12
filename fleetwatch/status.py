@@ -334,6 +334,7 @@ def _write(paths, writes, doc, aside, stamp, parked):
     back to the exact path it was read from. Returns the files set aside, or `parked` if none were."""
     for out_doc, place in writes:
         out_doc["updated"] = stamp
+        write_status.prune_cleared(out_doc, stamp)
         if place is None:
             if parked is None:
                 parked = write_status.set_aside(paths["status"], aside)
@@ -489,9 +490,16 @@ def _hold_note(item):
     return ""
 
 
+def _record_clear(doc, item, kind, action, stamp):
+    if not isinstance(doc.get("cleared"), list):
+        doc["cleared"] = []
+    doc["cleared"].append({"id": item["id"], "kind": kind, "at": stamp, "by": f"{kind} {action}"})
+
+
 def _show(doc, out, as_json):
     if as_json:
         shown_doc = dict(doc)
+        shown_doc.pop("cleared", None)
         if "questions" in shown_doc:
             shown_doc["questions"] = data.public_questions(shown_doc["questions"])
         notes = []
@@ -572,6 +580,7 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
                 else:
                     index = _match(entries, args.match, "what")
                     item = entries.pop(index)
+                    _record_clear(doc, item, "todo", args.action, stamp)
                     message = "%s todo %s: %s" % ("completed" if args.action == "done" else "removed",
                                                   write_status.shown(item.get("id", "")),
                                                   write_status.shown(item["what"], None))
@@ -590,6 +599,7 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
                 else:
                     index = _match(entries, args.match, "q")
                     item = entries.pop(index)
+                    _record_clear(doc, item, "question", args.action, stamp)
                     message = "answered question %s: %s" % (write_status.shown(item.get("id", "")),
                                                              write_status.shown(item["q"], None))
             elif args.command == "working-on":
