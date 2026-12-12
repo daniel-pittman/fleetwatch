@@ -24,7 +24,7 @@ import subprocess
 import sys
 import tempfile
 from datetime import datetime, timezone
-from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
+from urllib.parse import urljoin, urlparse, urlunparse
 
 from . import __version__, data, runner, settings
 
@@ -635,7 +635,7 @@ def _refresh_file(target, sid, indexer, session_name=None, ws=None):
 
 
 def process(w, ws, sid, now, raw=None, status=200, fetcher=None, indexer=None, session_name=None,
-            capture=None):
+            capture=None, hold_on_change=False):
     """Run the same validation and storage pipeline for a fetch or a browser hand-off."""
     from . import watches
     if session_name is not None:
@@ -677,10 +677,11 @@ def process(w, ws, sid, now, raw=None, status=200, fetcher=None, indexer=None, s
     if outcome:
         ws["state"] = outcome
         ws["flag"] = outcome
-        if outcome in ("failed", "invalid"):
-            ws["retry_at"] = watches.iso(now + min(interval(w), 3600))
-        else:
+        ws["retry_at"] = watches.iso(now + min(interval(w), 3600))
+        if outcome in ("gone", "blocked"):
             ws["fetched_at"] = watches.iso(now)
+        if isinstance(ws.get("child"), dict):
+            ws["child"].pop("retarget_pending", None)
         return outcome
     try:
         keys = _rows(raw, w)
@@ -689,20 +690,9 @@ def process(w, ws, sid, now, raw=None, status=200, fetcher=None, indexer=None, s
         ws["flag"] = "invalid"
         ws["reason"] = str(e) or "rows unavailable"
         ws["retry_at"] = watches.iso(now + min(interval(w), 3600))
+        if isinstance(ws.get("child"), dict):
+            ws["child"].pop("retarget_pending", None)
         return "invalid"
-    ws.pop("reason", None)
-    def mark_success():
-        ws["fetched_at"] = watches.iso(now)
-        ws["due"] = False
-        ws.pop("due_since", None)
-        ws.pop("overdue", None)
-        ws.pop("retry_at", None)
-    if w.get("sensitive"):
-        existing_history = _history_dir(sid, w["label"])
-        if existing_history.exists():
-            shutil.rmtree(existing_history)
-    ws.pop("last_key", None)
-    ws.pop("rows_past", None)
     cursors = [_cursor(key) for key in keys] if keys is not None else None
     prior_cursor = ws.get("last_cursor")
     new_keys = (cursors[cursors.index(prior_cursor) + 1:] if prior_cursor in cursors else cursors) if cursors is not None else None
@@ -719,6 +709,21 @@ def process(w, ws, sid, now, raw=None, status=200, fetcher=None, indexer=None, s
             old_hash = None
     outputs_exist = all(Path(p).is_file() for p in [w["dest"]] + ([w["text"]] if w.get("text") else []))
     same = old_hash == digest and not new_keys
+    if hold_on_change and not same:
+        return "retargeted"
+    ws.pop("reason", None)
+    def mark_success():
+        ws["fetched_at"] = watches.iso(now)
+        ws["due"] = False
+        ws.pop("due_since", None)
+        ws.pop("overdue", None)
+        ws.pop("retry_at", None)
+    if w.get("sensitive"):
+        existing_history = _history_dir(sid, w["label"])
+        if existing_history.exists():
+            shutil.rmtree(existing_history)
+    ws.pop("last_key", None)
+    ws.pop("rows_past", None)
     state = "unchanged" if same and outputs_exist else "changed" if old_hash else "new"
     if state == "unchanged":
         mark_success()
@@ -754,6 +759,8 @@ def process(w, ws, sid, now, raw=None, status=200, fetcher=None, indexer=None, s
     except OSError as e:
         ws.update(state="failed", flag="failed", reason="could not publish source outputs: %s" % e)
         ws["retry_at"] = watches.iso(now + min(interval(w), 3600))
+        if isinstance(ws.get("child"), dict):
+            ws["child"].pop("retarget_pending", None)
         return "failed"
     mark_success()
     history = _history_dir(sid, w["label"])
@@ -847,12 +854,7 @@ def follow_candidate(w, page):
 
 
 def _link_identity(link):
-    parsed = urlparse(link)
-    noise = {"ver", "v", "cb", "cache", "cachebuster", "cachebust", "t", "ts",
-             "timestamp", "rnd", "random", "_", "sid", "session", "sessionid"}
-    query = urlencode([(key, value) for key, value in parse_qsl(parsed.query, keep_blank_values=True)
-                       if key.lower() not in noise])
-    return urlunparse(parsed._replace(query=query, fragment=""))
+    return urlunparse(urlparse(link)._replace(fragment=""))
 
 
 def _url_filename(url):
@@ -876,23 +878,37 @@ def _target_names(new_url, old_url):
     return data.clean(new_url).strip(), data.clean(old_url).strip()
 
 
+def _link_hash(link):
+    return hashlib.sha256(_link_identity(link).encode()).hexdigest()
+
+
+def _target_accepted(child_state, link):
+    accepted = child_state.get("accepted_target_url")
+    return isinstance(accepted, str) and bool(accepted) and _link_hash(accepted) == _link_hash(link)
+
+
+def _flag_retargeted(w, child_state, link):
+    old_url = child_state.get("target_url")
+    new_name, old_name = _target_names(link, old_url)
+    reason = ("now links %s, was %s: run fleetwatch watch ack %s to accept the new target"
+              % (new_name, old_name, w["label"]))
+    child_state.update(state="retargeted", flag="retargeted", reason=reason,
+                       pending_target_url=link, due=False)
+    child_state.pop("accepted_target_url", None)
+    child_state.pop("retarget_pending", None)
+    return "retargeted"
+
+
 def is_retargeted(ws, link):
     """Whether link resolves to a different target than the child's stored or accepted target."""
     if not link or not isinstance(ws, dict):
         return False
     child = ws.get("child") if isinstance(ws.get("child"), dict) else {}
-    new_hash = hashlib.sha256(_link_identity(link).encode()).hexdigest()
-    accepted = child.get("accepted_target_url")
-    if isinstance(accepted, str) and accepted:
-        if hashlib.sha256(_link_identity(accepted).encode()).hexdigest() == new_hash:
-            return False
+    if _target_accepted(child, link):
+        return False
     stored_url = child.get("target_url")
     if isinstance(stored_url, str) and stored_url:
-        return hashlib.sha256(_link_identity(stored_url).encode()).hexdigest() != new_hash
-    # State written before target_url was recorded keeps follow_link_hash once a child copy exists.
-    prior_hash = ws.get("follow_link_hash")
-    if isinstance(prior_hash, str) and prior_hash and (child.get("hash") or child.get("fetched_at")):
-        return prior_hash != new_hash
+        return _link_hash(stored_url) != _link_hash(link)
     return False
 
 
@@ -902,7 +918,7 @@ def record_target(ws, child_state, link):
     child_state.pop("pending_target_url", None)
     child_state.pop("accepted_target_url", None)
     child_state.pop("retarget_pending", None)
-    ws["follow_link_hash"] = hashlib.sha256(_link_identity(link).encode()).hexdigest()
+    ws["follow_link_hash"] = _link_hash(link)
     ws.pop("link_changed", None)
 
 
@@ -913,6 +929,15 @@ def follow(w, ws, sid, now, fetcher=None, indexer=None, session_name=None, page=
         return None
     link = follow_candidate(w, page if page is not None else Path(w["dest"]).read_bytes())
     if not link:
+        ws["follow_spec_hash"] = _follow_spec_hash(w)
+        child_state = ws.get("child")
+        if isinstance(child_state, dict):
+            child_state.pop("retarget_pending", None)
+            if child_state.get("flag") == "collision":
+                child_state["flag"] = None
+                if child_state.get("state") == "collision":
+                    child_state["state"] = None
+                child_state.pop("reason", None)
         return None
     parent = dict(w, _follow_host=urlparse(w["url"]).netloc)
     child = child_watch(parent, link)
@@ -930,16 +955,8 @@ def follow(w, ws, sid, now, fetcher=None, indexer=None, session_name=None, page=
         child_state.pop("retarget_pending", None)
         return "collision"
     if is_retargeted(ws, link):
-        old_url = child_state.get("target_url")
-        new_name, old_name = _target_names(link, old_url)
-        reason = ("now links %s, was %s: run fleetwatch watch ack %s to accept the new target"
-                  % (new_name, old_name, w["label"]))
-        child_state.update(state="retargeted", flag="retargeted", reason=reason,
-                           pending_target_url=link, due=False)
-        child_state.pop("accepted_target_url", None)
-        child_state.pop("retarget_pending", None)
-        return "retargeted"
-    link_hash = hashlib.sha256(_link_identity(link).encode()).hexdigest()
+        return _flag_retargeted(w, child_state, link)
+    link_hash = _link_hash(link)
     prior = ws.get("follow_link_hash")
     if child["method"] == "browser":
         if child_state.get("state") == "needs-signin":
@@ -953,17 +970,25 @@ def follow(w, ws, sid, now, fetcher=None, indexer=None, session_name=None, page=
         child_state.pop("pending_target_url", None)
         child_state.pop("retarget_pending", None)
         return outcome
+    # Without a recorded target URL, an existing saved copy must match the fetched document or hold for ack.
+    has_target = isinstance(child_state.get("target_url"), str) and bool(child_state.get("target_url"))
+    has_copy = bool(child_state.get("hash")) or Path(child["dest"]).is_file()
+    hold_on_change = not has_target and not _target_accepted(child_state, link) and has_copy
     if child_payload is None:
         if skip_fetch:
+            child_state.pop("retarget_pending", None)
             return None
         outcome = process(child, child_state, sid, now, fetcher=fetcher, indexer=indexer,
-                          session_name=session_name)
+                          session_name=session_name, hold_on_change=hold_on_change)
     else:
         status, raw = child_payload
         outcome = process(child, child_state, sid, now, raw=raw, status=status, indexer=indexer,
-                          session_name=session_name)
+                          session_name=session_name, hold_on_change=hold_on_change)
         if child_reason:
             child_state["reason"] = child_reason
+    child_state.pop("retarget_pending", None)
+    if outcome == "retargeted":
+        return _flag_retargeted(w, child_state, link)
     if outcome in ("new", "changed", "unchanged"):
         record_target(ws, child_state, link)
     return outcome
