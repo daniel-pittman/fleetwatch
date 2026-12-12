@@ -161,12 +161,68 @@ are enforced. See
      | fleetwatch write-status
    ```
 
-   `write-status` finds the session it runs under, stamps the name, id and time, and refuses a malformed item with a message that tells the session how to fix it, so sessions learn the format on their first try. The full format is under How sessions report.
+   `write-status` finds the session it runs under, stamps the name, id and time, and refuses a malformed item with a message that tells the session how to fix it, so sessions learn the format on their first try. The full format is under How sessions report. Hooks that back this block up are under What makes fleetwatch work.
 
 5. **Run the board.** `fleetwatch` in any terminal, or Control-Shift-F.
 6. **Optional: give a session a memory** (needs the extras). Session memory is opt-in, one session at a time. Leave it off for a private session: a session with no index still shows on the board, and nothing from its transcript is stored. A session can opt itself in, with no setup by hand: ask it to "give yourself a fleetwatch index in the work group", and it runs `fleetwatch index add --group work`, then `fleetwatch index refresh` (the first one downloads the models, see Install). `index add` finds the session it runs under and registers that session's own transcripts. From then on, the session searches its own memory with `fleetwatch search "what did we decide about retries"`. The recommended paragraph in the step 4 block makes every new session ask you this once, so no session is indexed without your yes.
 7. **Start the background jobs.** `fleetwatch install` installs and starts the index refresh, the watch run, notifications, the transcript archive and the plugin cache sweep, and retires older jobs they replace. Then `fleetwatch doctor` checks that everything is in place. See Background jobs.
 8. **Optional: check notifications.** `fleetwatch notify --test` sends one. See Notifications.
+
+## What makes fleetwatch work
+
+The board shows what sessions report, so it is only as good as the reporting. Two things make that reliable: instructions every session reads, and optional hooks that catch the two lapses instructions alone miss.
+
+### Instructions
+
+Put this in the instructions file your agent tool reads at startup: `CLAUDE.md` (user or project), `AGENTS.md` or `GEMINI.md`. It is the Quickstart step 4 block, condensed:
+
+```markdown
+## fleetwatch: report your status
+
+- Write your status at the start and the end of any work, and whenever your questions change:
+  `fleetwatch status working-on "Reviewing invoices"`.
+- Every question for me goes on the board the turn you ask it, an offer ("Should I ...?") included:
+  `fleetwatch status question add "Approve the refund?"`. When I reply, answer it in that same turn:
+  `fleetwatch status question answer ID`.
+- Dated things I must do myself: `fleetwatch status todo add "Send the form" --due YYYY-MM-DD`.
+- On a loop or schedule, send the full status to `fleetwatch write-status` on every firing, built
+  from the live file (`fleetwatch write-status --print-path`), never from a saved copy.
+- Keep `cadence_min` true: the interval you actually write at, no longer.
+```
+
+### Hooks
+
+Hooks run a small command at a fixed point in a session, so the reminder arrives whether or not the session remembers its instructions. They are optional, read the event as JSON on stdin, print their answer as JSON, and fail open: any error prints nothing and exits 0.
+
+| Hook | Claude Code event | What it does | The lapse it prevents |
+|---|---|---|---|
+| `fleetwatch hook status-question` | `Stop` | When a turn ends on a question and wrote no fleetwatch status, asks the session to put the question on the board, or to end if it was rhetorical. Fires once per turn at most. | A question asked in chat only, which the board never shows, so it waits unseen. |
+| `fleetwatch hook turn-context` | `UserPromptSubmit` | Adds one line to the turn: how old the session's status is (and whether it is overdue for its `cadence_min`), open questions, overdue to-dos. A session with no status yet is told once how to write one. | A session that forgets to report goes stale, or forgets it owes you an answer. |
+
+Both hooks stay silent in helper sessions. Turn context requires the event's session ID to match the calling session's ID.
+
+`[hooks] status_question` and `[hooks] turn_context` in `settings.toml` (both `true` by default once wired) turn a hook off without editing the agent tool's settings.
+
+**Wire them** by installing the optional Claude Code plugin (`/plugin marketplace add daniel-pittman/fleetwatch`, then `/plugin install fleetwatch@fleetwatch`), or by pasting what `fleetwatch hook --list` prints into `~/.claude/settings.json` (every session) or a project's `.claude/settings.json`:
+
+```json
+{
+  "hooks": {
+    "Stop": [
+      {"hooks": [{"type": "command", "command": "fleetwatch hook status-question", "timeout": 10}]}
+    ],
+    "UserPromptSubmit": [
+      {"hooks": [{"type": "command", "command": "fleetwatch hook turn-context", "timeout": 10}]}
+    ]
+  }
+}
+```
+
+`fleetwatch doctor` reports each hook under `agent hooks` and warns if it needs wiring or Claude Code's effective `disableAllHooks` is true. Doctor only reads Claude Code's settings files, including when run with `--fix`.
+
+### Other agent tools
+
+Both hook commands speak Claude Code's hook format: they read its event JSON and transcript, find the session through Claude Code's own session records, and answer with the JSON Claude Code expects. Another agent tool with a hook system needs a small adapter that translates its events into that shape and back. Where a tool has no equivalent event (Codex and others), rely on the instructions above; the board works the same either way.
 
 ## The three layers
 

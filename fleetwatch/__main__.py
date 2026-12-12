@@ -19,6 +19,7 @@ def build_parser():
                "  prune               move finished sessions' status files to .pruned/\n"
                "  write-status        write this session's status file from JSON on stdin\n"
                "  status              change this session's to-dos, questions, or work\n"
+               "  hook                run an agent hook or list the hooks and their settings\n"
                "  handover            --to | --from SESSION: fold this session's work into another\n"
                "  launch record       record a Codex or Antigravity launch from a Claude Code hook\n"
                "  bulletin            add | pending | sent: the fleet lessons bulletin\n"
@@ -82,6 +83,9 @@ def _dry_run(argv):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["hook"]:
+        from . import hooks
+        return hooks.main(argv[1:])
     if argv[:1] == ["presence"]:
         if argv[1:2] == ["setup"]:
             from . import presence

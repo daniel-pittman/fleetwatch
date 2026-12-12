@@ -84,6 +84,7 @@ def checks(ctx):
         rows.append(deps.Check("indexes", "failure streaks", deps.WARN, "could not be read: %s"
                                % deps._first_line(e)))
     rows += policy_checks()
+    rows += deps.agent_hook_checks(ctx)
     return rows
 
 

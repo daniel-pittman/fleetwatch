@@ -1,0 +1,18 @@
+{
+  "name": "fleetwatch",
+  "version": "1.12.1",
+  "description": "Optional Claude Code hooks for fleetwatch: reminds sessions to log open questions and keep status current.",
+  "author": {
+    "name": "Daniel Pittman",
+    "url": "https://github.com/daniel-pittman"
+  },
+  "homepage": "https://github.com/daniel-pittman/fleetwatch",
+  "repository": "https://github.com/daniel-pittman/fleetwatch",
+  "license": "MIT",
+  "keywords": [
+    "fleetwatch",
+    "hooks",
+    "dashboard",
+    "session-status"
+  ]
+}

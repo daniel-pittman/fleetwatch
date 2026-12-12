@@ -1,0 +1,24 @@
+{
+  "name": "fleetwatch",
+  "description": "Optional Claude Code plugins for fleetwatch.",
+  "owner": {
+    "name": "Daniel Pittman",
+    "url": "https://github.com/daniel-pittman"
+  },
+  "plugins": [
+    {
+      "name": "fleetwatch",
+      "source": "./integrations/claude-code",
+      "description": "Optional Claude Code hooks for fleetwatch: reminds sessions to log open questions and keep status current.",
+      "homepage": "https://github.com/daniel-pittman/fleetwatch",
+      "repository": "https://github.com/daniel-pittman/fleetwatch",
+      "license": "MIT",
+      "category": "productivity",
+      "tags": [
+        "fleetwatch",
+        "hooks",
+        "session-status"
+      ]
+    }
+  ]
+}
