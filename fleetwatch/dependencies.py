@@ -613,6 +613,72 @@ def index_checks(ctx):
     return out or [Check("indexes", "failure streaks", OK, "none at %d runs or %s" % (runs, data.ago(hours * 3600)))]
 
 
+# ---------------------------------------------------------------- recommended agent hooks
+
+# (name, the Claude Code event it belongs to); `fleetwatch hook --list` prints the same pairs.
+AGENT_HOOKS = (("status-question", "Stop"), ("turn-context", "UserPromptSubmit"))
+HOOK_ITEM = "agent hooks"
+PLUGIN_NAME = "fleetwatch"
+
+
+def _claude_settings(cwd):
+    """The Claude Code settings files that can wire a hook: user, project and project-local."""
+    home = Path(os.path.expanduser("~"))
+    return [home / ".claude" / "settings.json", Path(cwd) / ".claude" / "settings.json",
+            Path(cwd) / ".claude" / "settings.local.json"]
+
+
+def _read_json(path):
+    try:
+        data_ = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return {}
+    return data_ if isinstance(data_, dict) else {}
+
+
+def _commands(settings_json, event):
+    """Every hook command registered under `event` in one Claude Code settings document."""
+    hooks = settings_json.get("hooks")
+    groups = hooks.get(event) if isinstance(hooks, dict) else None
+    out = []
+    for group in groups if isinstance(groups, list) else []:
+        for h in (group.get("hooks") if isinstance(group, dict) else None) or []:
+            cmd = h.get("command") if isinstance(h, dict) else None
+            if isinstance(cmd, str):
+                out.append(cmd)
+    return out
+
+
+def _plugin_enabled(settings_json):
+    enabled = settings_json.get("enabledPlugins")
+    return isinstance(enabled, dict) and any(
+        isinstance(k, str) and k.split("@")[0] == PLUGIN_NAME and v for k, v in enabled.items())
+
+
+def agent_hook_checks(ctx, cwd=None):
+    """Recommended agent hooks, read from Claude Code's settings files (never written). Hooks are optional, so
+    a missing one is a warning, never a failure, and `doctor --fix` leaves them alone."""
+    cwd = cwd or os.getcwd()
+    home_claude = Path(os.path.expanduser("~")) / ".claude"
+    files = _claude_settings(cwd)
+    if not home_claude.is_dir() and not any(f.exists() for f in files):
+        return [Check(HOOK_ITEM, "wired", OK, "no Claude Code settings found; nothing to check")]
+    docs = [_read_json(f) for f in files]
+    plugin = any(_plugin_enabled(d) for d in docs)
+    rows = []
+    for name, event in AGENT_HOOKS:
+        needle = "fleetwatch hook %s" % name
+        if any(needle in cmd for d in docs for cmd in _commands(d, event)):
+            rows.append(Check(HOOK_ITEM, name, OK, "wired under %s" % event))
+        elif plugin:
+            rows.append(Check(HOOK_ITEM, name, OK, "wired by the fleetwatch Claude Code plugin"))
+        else:
+            rows.append(Check(HOOK_ITEM, name, WARN,
+                              "not wired; run fleetwatch hook --list for the snippet, or install the optional "
+                              "Claude Code plugin", "fleetwatch hook --list"))
+    return rows
+
+
 # ---------------------------------------------------------------- the docs page
 
 def markdown():
@@ -649,6 +715,11 @@ def markdown():
                                                    ", ".join("macOS" if p == "darwin" else "Linux" for p in t.platforms)
                                                    or "all"))
     lines += ["", "## Other checks", "",
+              "- **Agent hooks:** the optional Claude Code hooks `fleetwatch hook status-question` (on `Stop`) and "
+              "`fleetwatch hook turn-context` (on `UserPromptSubmit`) are looked for in `~/.claude/settings.json`, "
+              "`.claude/settings.json` and `.claude/settings.local.json` in the current folder, and as the "
+              "fleetwatch Claude Code plugin in `enabledPlugins`. A hook that is not wired is a warning, never a "
+              "failure, and `--fix` never edits those files. With no Claude Code settings the check passes.",
               "- **The archive:** `fleetwatch.archive.check()`: the last archive run (from `archive/last_run.json` "
               "in the state folder) never happened, failed or is older than twice its interval, or a live "
               "transcript last written before the last run started has no archive copy. A job installed less "

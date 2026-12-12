@@ -816,5 +816,93 @@ class Inventory(unittest.TestCase):
         self.assertEqual(services.signature(["/usr/bin/python3", "/x/refresh_all.py"]), ("refresh_all.py",))
 
 
+
+# ---------------------------------------------------------------- recommended agent hooks
+
+HOOK_SNIPPET = {"hooks": {
+    "Stop": [{"hooks": [{"type": "command", "command": "fleetwatch hook status-question", "timeout": 10}]}],
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "fleetwatch hook turn-context",
+                                     "timeout": 10}]}]}}
+
+
+class AgentHooks(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.home = Path(d.name).resolve() / "home"
+        self.cwd = Path(d.name).resolve() / "project"
+        self.home.mkdir()
+        self.cwd.mkdir()
+        p = mock.patch.dict(os.environ, {"HOME": str(self.home)})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def write(self, path, doc):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(doc if isinstance(doc, str) else json.dumps(doc), encoding="utf-8")
+
+    def rows(self):
+        return {r.check: r for r in deps.agent_hook_checks(None, cwd=self.cwd)}
+
+    def test_no_claude_code_settings_is_one_ok_row(self):
+        rows = deps.agent_hook_checks(None, cwd=self.cwd)
+        self.assertEqual([(r.item, r.status) for r in rows], [("agent hooks", deps.OK)])
+        self.assertIn("nothing to check", rows[0].detail)
+
+    def test_unwired_hooks_warn_and_never_fail(self):
+        (self.home / ".claude").mkdir()
+        rows = self.rows()
+        self.assertEqual(set(rows), {"status-question", "turn-context"})
+        for r in rows.values():
+            self.assertEqual(r.status, deps.WARN)
+            self.assertIn("fleetwatch hook --list", r.detail)
+
+    def test_wired_in_user_settings(self):
+        self.write(self.home / ".claude" / "settings.json", HOOK_SNIPPET)
+        self.assertEqual({r.status for r in self.rows().values()}, {deps.OK})
+
+    def test_wired_in_project_and_local_settings(self):
+        self.write(self.home / ".claude" / "settings.json", {})
+        self.write(self.cwd / ".claude" / "settings.json",
+                   {"hooks": {"Stop": HOOK_SNIPPET["hooks"]["Stop"]}})
+        self.write(self.cwd / ".claude" / "settings.local.json",
+                   {"hooks": {"UserPromptSubmit": HOOK_SNIPPET["hooks"]["UserPromptSubmit"]}})
+        self.assertEqual({r.status for r in self.rows().values()}, {deps.OK})
+
+    def test_the_right_event_is_required(self):
+        wrong = {"hooks": {"UserPromptSubmit": HOOK_SNIPPET["hooks"]["Stop"],
+                           "Stop": HOOK_SNIPPET["hooks"]["UserPromptSubmit"]}}
+        self.write(self.home / ".claude" / "settings.json", wrong)
+        self.assertEqual({r.status for r in self.rows().values()}, {deps.WARN})
+
+    def test_the_plugin_counts(self):
+        self.write(self.home / ".claude" / "settings.json",
+                   {"enabledPlugins": {"fleetwatch@fleetwatch": True}})
+        rows = self.rows()
+        self.assertEqual({r.status for r in rows.values()}, {deps.OK})
+        self.assertIn("plugin", rows["turn-context"].detail)
+
+    def test_a_disabled_plugin_does_not_count(self):
+        self.write(self.home / ".claude" / "settings.json",
+                   {"enabledPlugins": {"fleetwatch@fleetwatch": False}})
+        self.assertEqual({r.status for r in self.rows().values()}, {deps.WARN})
+
+    def test_unreadable_settings_are_ignored(self):
+        self.write(self.home / ".claude" / "settings.json", "{not json")
+        self.assertEqual({r.status for r in self.rows().values()}, {deps.WARN})
+
+    def test_doctor_reports_the_group_and_fix_leaves_the_files_alone(self):
+        settings_file = self.home / ".claude" / "settings.json"
+        self.write(settings_file, {"permissions": {}})
+        before = settings_file.read_bytes()
+        with mock.patch("os.getcwd", return_value=str(self.cwd)):
+            rows = [r for r in install_cli.checks(install_cli._context(io.StringIO()))
+                    if r.item == "agent hooks"]
+        self.assertEqual([r.status for r in rows], [deps.WARN, deps.WARN])
+        self.assertEqual(install_cli.fix(install_cli._context(io.StringIO()), rows), [])
+        self.assertEqual(settings_file.read_bytes(), before)
+        self.assertEqual(sorted(p.name for p in settings_file.parent.iterdir()), ["settings.json"])
+
+
 if __name__ == "__main__":
     unittest.main()

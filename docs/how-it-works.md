@@ -43,6 +43,11 @@ fleetwatch has three layers. Each one reads less than the one above it needs to 
   that resends the ID or the same content without an ID requires `--revive ID`, which removes
   its record. A transfer removes the arriving ID's record from the receiver's file. A rename
   takeover merges recent records from both files before carrying open items.
+- **Agent hooks** (optional) are small commands an agent tool runs at fixed events: `fleetwatch hook
+  status-question` on Claude Code's `Stop` and `fleetwatch hook turn-context` on `UserPromptSubmit`.
+  They read the event JSON on stdin, print JSON, fail open, and never load the search stack.
+  `fleetwatch doctor` reads Claude Code's settings files to report whether each is wired and never
+  writes them. See "What makes fleetwatch work" in the README.
 - **Snooze and done** (`S` and `x` on a to-do) write `snoozed_until` or `done_at` on the item
   in its owning session's status file, guarded by that file's session ID. The board never writes
   a file it cannot attribute. A refused write keeps a local hold in `state.json` and reports
