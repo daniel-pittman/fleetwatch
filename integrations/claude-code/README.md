@@ -6,8 +6,8 @@ You do not need this plugin to use fleetwatch. If you prefer to configure hooks 
 
 ## Requirements
 
-- `fleetwatch` installed and available on `PATH`.
-- If `fleetwatch` is not found on `PATH`, the hook wrapper prints nothing and exits `0` so your Claude Code sessions keep working without errors.
+- Install fleetwatch 1.13 or later and make it available on `PATH`.
+- The hook wrapper prints nothing and exits `0` if fleetwatch is missing or the hook command fails.
 
 ## What this plugin installs
 

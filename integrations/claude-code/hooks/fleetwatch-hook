@@ -1,6 +1,8 @@
 #!/bin/sh
-# Fail open when fleetwatch is not on PATH or no hook name is supplied, so
-# enabling this plugin never blocks or breaks a Claude Code session.
 [ "$#" -gt 0 ] || exit 0
-command -v fleetwatch >/dev/null 2>&1 || exit 0
-exec fleetwatch hook "$@"
+# A failing child must never return a blocking exit code or partial output.
+# The final dot preserves trailing newlines through command substitution.
+if output=$(fleetwatch hook "$@" 2>/dev/null && printf .); then
+    printf '%s' "${output%.}"
+fi
+exit 0

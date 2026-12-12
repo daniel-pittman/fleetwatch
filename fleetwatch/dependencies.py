@@ -618,11 +618,11 @@ def index_checks(ctx):
 # (name, the Claude Code event it belongs to); `fleetwatch hook --list` prints the same pairs.
 AGENT_HOOKS = (("status-question", "Stop"), ("turn-context", "UserPromptSubmit"))
 HOOK_ITEM = "agent hooks"
-PLUGIN_NAME = "fleetwatch"
+CLAUDE_PLUGIN_ID = "fleetwatch@fleetwatch"
 
 
 def _claude_settings(cwd):
-    """The Claude Code settings files that can wire a hook: user, project and project-local."""
+    """Claude Code settings files in ascending precedence: user, project, project-local."""
     home = Path(os.path.expanduser("~"))
     return [home / ".claude" / "settings.json", Path(cwd) / ".claude" / "settings.json",
             Path(cwd) / ".claude" / "settings.local.json"]
@@ -640,19 +640,12 @@ def _commands(settings_json, event):
     """Every hook command registered under `event` in one Claude Code settings document."""
     hooks = settings_json.get("hooks")
     groups = hooks.get(event) if isinstance(hooks, dict) else None
-    out = []
-    for group in groups if isinstance(groups, list) else []:
-        for h in (group.get("hooks") if isinstance(group, dict) else None) or []:
-            cmd = h.get("command") if isinstance(h, dict) else None
+    for group in groups if isinstance(groups, list) else ():
+        handlers = group.get("hooks") if isinstance(group, dict) else None
+        for handler in handlers if isinstance(handlers, list) else ():
+            cmd = handler.get("command") if isinstance(handler, dict) else None
             if isinstance(cmd, str):
-                out.append(cmd)
-    return out
-
-
-def _plugin_enabled(settings_json):
-    enabled = settings_json.get("enabledPlugins")
-    return isinstance(enabled, dict) and any(
-        isinstance(k, str) and k.split("@")[0] == PLUGIN_NAME and v for k, v in enabled.items())
+                yield cmd
 
 
 def _hook_turned_on(name):
@@ -673,7 +666,16 @@ def agent_hook_checks(ctx, cwd=None):
     if not home_claude.is_dir() and not any(f.exists() for f in files):
         return [Check(HOOK_ITEM, "wired", OK, "no Claude Code settings found; nothing to check")]
     docs = [_read_json(f) for f in files]
-    plugin = any(_plugin_enabled(d) for d in docs)
+    plugin = False
+    disable_all = False
+    for doc in docs:
+        enabled = doc.get("enabledPlugins")
+        if isinstance(enabled, dict) and CLAUDE_PLUGIN_ID in enabled:
+            plugin = enabled[CLAUDE_PLUGIN_ID] is True
+        disable_all = doc.get("disableAllHooks", disable_all) is True
+    if disable_all:
+        return [Check(HOOK_ITEM, name, WARN, "all hooks are turned off in Claude Code settings (disableAllHooks)")
+                for name, _ in AGENT_HOOKS]
     rows = []
     for name, event in AGENT_HOOKS:
         needle = "fleetwatch hook %s" % name
@@ -727,11 +729,12 @@ def markdown():
                                                    ", ".join("macOS" if p == "darwin" else "Linux" for p in t.platforms)
                                                    or "all"))
     lines += ["", "## Other checks", "",
-              "- **Agent hooks:** the optional Claude Code hooks `fleetwatch hook status-question` (on `Stop`) and "
-              "`fleetwatch hook turn-context` (on `UserPromptSubmit`) are looked for in `~/.claude/settings.json`, "
-              "`.claude/settings.json` and `.claude/settings.local.json` in the current folder, and as the "
-              "fleetwatch Claude Code plugin in `enabledPlugins`. A hook that is not wired is a warning, never a "
-              "failure, and `--fix` never edits those files. With no Claude Code settings the check passes.",
+              "- **Agent hooks.** Doctor checks for `fleetwatch hook status-question` on `Stop` and "
+              "`fleetwatch hook turn-context` on `UserPromptSubmit` in the user, project, and local Claude Code "
+              "settings files. It resolves `enabledPlugins.fleetwatch@fleetwatch` and `disableAllHooks` using "
+              "local settings first, then project, then user. Missing wiring and an effective "
+              "`disableAllHooks: true` produce warnings. With no Claude Code settings the check passes. "
+              "Doctor only reads these files, including when run with `--fix`.",
               "- **The archive:** `fleetwatch.archive.check()`: the last archive run (from `archive/last_run.json` "
               "in the state folder) never happened, failed or is older than twice its interval, or a live "
               "transcript last written before the last run started has no archive copy. A job installed less "

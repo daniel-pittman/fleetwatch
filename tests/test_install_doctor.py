@@ -19,7 +19,7 @@ os.environ.setdefault("FLEETWATCH_NO_MIGRATE", "1")
 sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from fleetwatch import dependencies as deps  # noqa: E402
-from fleetwatch import index_health, install_cli, notify, schedule, services, views  # noqa: E402
+from fleetwatch import index_health, install_cli, notify, schedule, services, settings, views  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 LEGACY_INDEX, LEGACY_ARCHIVE = "local.search-indexes.refresh", "local.claude-session-archive"
@@ -827,15 +827,28 @@ HOOK_SNIPPET = {"hooks": {
 
 class AgentHooks(unittest.TestCase):
     def setUp(self):
-        d = tempfile.TemporaryDirectory()
-        self.addCleanup(d.cleanup)
-        self.home = Path(d.name).resolve() / "home"
-        self.cwd = Path(d.name).resolve() / "project"
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.home = root / "home"
+        self.cwd = root / "project"
         self.home.mkdir()
         self.cwd.mkdir()
-        p = mock.patch.dict(os.environ, {"HOME": str(self.home)})
-        p.start()
-        self.addCleanup(p.stop)
+        folders = {
+            "FLEETWATCH_CONFIG_DIR": root / "config",
+            "XDG_DATA_HOME": root / "data",
+            "XDG_STATE_HOME": root / "state",
+            "FLEETWATCH_PROJECTS_DIR": root / "projects",
+            "FLEETWATCH_ARCHIVE_DIR": root / "archive" / "projects",
+            "CLAUDE_SESSION_ARCHIVE_DEST": root / "archive",
+            "FLEETWATCH_LAUNCH_AGENTS_DIR": root / "LaunchAgents",
+            "FLEETWATCH_SYSTEMD_USER_DIR": root / "systemd",
+            "FLEETWATCH_SESSIONS_DIR": root / "sessions",
+            "FLEETWATCH_STATUS_DIR": root / "status",
+            "FLEETWATCH_JOBS_DIR": root / "jobs",
+            "HOME": self.home,
+        }
+        self.enterContext(mock.patch.dict(os.environ, {key: str(path) for key, path in folders.items()}))
+        os.environ.pop("FLEETWATCH_LAUNCHCTL", None)
+        os.environ.pop("FLEETWATCH_SYSTEMCTL", None)
 
     def write(self, path, doc):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -843,6 +856,16 @@ class AgentHooks(unittest.TestCase):
 
     def rows(self):
         return {r.check: r for r in deps.agent_hook_checks(None, cwd=self.cwd)}
+
+    def test_paths_and_service_manager_are_isolated(self):
+        root = self.home.parent
+        self.assertEqual(Path(settings.settings_path()), root / "config" / "settings.toml")
+        self.assertEqual(Path(settings.state_dir()), root / "state" / "fleetwatch")
+        self.assertEqual(Path(settings.data_dir()), root / "data" / "fleetwatch")
+        self.assertEqual(deps.projects_dir(), root / "projects")
+        self.assertEqual(deps.archive_root(), root / "archive")
+        self.assertFalse(services.Manager("darwin").live)
+        self.assertFalse(services.Manager("linux").live)
 
     def test_no_claude_code_settings_is_one_ok_row(self):
         rows = deps.agent_hook_checks(None, cwd=self.cwd)
@@ -894,6 +917,49 @@ class AgentHooks(unittest.TestCase):
         self.write(self.home / ".claude" / "settings.json",
                    {"enabledPlugins": {"fleetwatch@fleetwatch": False}})
         self.assertEqual({r.status for r in self.rows().values()}, {deps.WARN})
+
+    def test_plugin_enablement_uses_local_then_project_then_user(self):
+        plugin = "fleetwatch@fleetwatch"
+        self.write(self.home / ".claude" / "settings.json", {"enabledPlugins": {plugin: True}})
+        project = self.cwd / ".claude" / "settings.json"
+        local = self.cwd / ".claude" / "settings.local.json"
+        self.write(project, {"enabledPlugins": {plugin: False}})
+        self.write(local, {"enabledPlugins": {"other@market": True}})
+        self.assertEqual({r.status for r in self.rows().values()}, {deps.WARN})
+        self.write(local, {"enabledPlugins": {plugin: True}})
+        self.assertEqual({r.status for r in self.rows().values()}, {deps.OK})
+        self.write(project, {"enabledPlugins": {plugin: True}})
+        self.write(local, {"enabledPlugins": {plugin: False}})
+        self.assertEqual({r.status for r in self.rows().values()}, {deps.WARN})
+
+    def test_only_boolean_true_for_the_full_plugin_id_counts(self):
+        for enabled in ({"fleetwatch@other": True}, {"fleetwatch": True},
+                        {"fleetwatch@fleetwatch": "true"}, {"fleetwatch@fleetwatch": 1}):
+            with self.subTest(enabled=enabled):
+                self.write(self.home / ".claude" / "settings.json", {"enabledPlugins": enabled})
+                self.assertEqual({r.status for r in self.rows().values()}, {deps.WARN})
+
+    def test_effective_disable_all_hooks_warns_even_with_active_wiring(self):
+        self.write(self.home / ".claude" / "settings.json",
+                   {**HOOK_SNIPPET, "enabledPlugins": {"fleetwatch@fleetwatch": True}, "disableAllHooks": True})
+        self.write(self.cwd / ".claude" / "settings.json", {"disableAllHooks": False})
+        self.assertEqual({r.status for r in self.rows().values()}, {deps.OK})
+        self.write(self.cwd / ".claude" / "settings.local.json", {"disableAllHooks": True})
+        rows = self.rows()
+        self.assertEqual({r.status for r in rows.values()}, {deps.WARN})
+        self.assertEqual({r.detail for r in rows.values()},
+                         {"all hooks are turned off in Claude Code settings (disableAllHooks)"})
+
+    def test_malformed_groups_do_not_abort_the_doctor_report(self):
+        hooks = {"Stop": [None, {"hooks": 1}, {"hooks": {"command": "fleetwatch hook status-question"}},
+                          {"hooks": [None, {"command": False}]}],
+                 "UserPromptSubmit": HOOK_SNIPPET["hooks"]["UserPromptSubmit"]}
+        self.write(self.home / ".claude" / "settings.json", {"hooks": hooks})
+        with mock.patch("os.getcwd", return_value=str(self.cwd)):
+            rows = install_cli.checks(install_cli._context(io.StringIO()))
+        self.assertTrue(any(r.item != "agent hooks" for r in rows))
+        self.assertEqual({r.check: r.status for r in rows if r.item == "agent hooks"},
+                         {"status-question": deps.WARN, "turn-context": deps.OK})
 
     def test_unreadable_settings_are_ignored(self):
         self.write(self.home / ".claude" / "settings.json", "{not json")

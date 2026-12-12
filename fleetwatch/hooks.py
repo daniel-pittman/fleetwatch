@@ -9,12 +9,12 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import data, settings
+from . import data, launch, settings, write_status
 
 
 HOOK_EVENTS = {"status-question": "Stop", "turn-context": "UserPromptSubmit"}
-STATUS_COMMAND = re.compile(r"(?<![\w-])fleetwatch\s+(?:status|write-status|persona\s+commit)(?![\w-])")
-CLOSERS = re.compile(r"""[\s*_`)"'’”»›]+$""")
+CLOSERS = """*_`)"'’”»›"""
+STATUS_PATH_FLAGS = frozenset({"--sessions-dir", "--status-dir"})
 REASON = (
     "Your reply ends on a question and this turn wrote no fleetwatch status. If it waits for the "
     'person\'s decision (an offer like "Should I ...?" counts), add it with fleetwatch status question '
@@ -56,10 +56,38 @@ def _ends_in_question(text, footer_pattern):
     last = paragraphs.pop().strip()
     if last.startswith("🤖") or (footer_pattern and footer_pattern.match(last)):
         last = paragraphs.pop().strip() if paragraphs else ""
-    return CLOSERS.sub("", last).endswith("?")
+    for char in reversed(last):
+        if not char.isspace() and char not in CLOSERS:
+            return char == "?"
+    return False
+
+
+def _is_status_write(tokens):
+    tokens = launch._strip_wrappers(tokens)
+    if len(tokens) < 2 or os.path.basename(tokens[0]) != "fleetwatch":
+        return False
+    verb, args = tokens[1], tokens[2:]
+    flags = args[:args.index("--")] if "--" in args else args
+    if "-h" in flags or "--help" in flags:
+        return False
+    if verb == "status":
+        subcommand = launch._first_positional(args, STATUS_PATH_FLAGS)
+        return subcommand not in (None, "show")
+    if verb == "write-status":
+        return "--print-path" not in flags and "--dry-run" not in flags
+    return verb == "persona" and args[:1] == ["commit"]
+
+
+def _wrote_status(block, failed_tools):
+    inputs = block.get("input")
+    command = inputs.get("command") if isinstance(inputs, dict) else None
+    if not isinstance(command, str) or "fleetwatch" not in command or block.get("id") in failed_tools:
+        return False
+    return any(_is_status_write(tokens) for tokens in launch._segments(command))
 
 
 def _unrecorded_question(transcript, final, footer_pattern):
+    failed_tools = set()
     for line in _reverse_lines(transcript):
         if not line.strip():
             continue
@@ -71,14 +99,19 @@ def _unrecorded_question(transcript, final, footer_pattern):
             continue
         content = entry["message"]["content"]
         if kind == "user":
-            if isinstance(content, str) or (isinstance(content, list) and not any(_blocks(content, "tool_result"))):
+            results = list(_blocks(content, "tool_result"))
+            if isinstance(content, str) or (isinstance(content, list) and not results):
                 return final is not None
+            for result in results:
+                tool_id = result.get("tool_use_id")
+                if result.get("is_error") is True and isinstance(tool_id, str):
+                    failed_tools.add(tool_id)
             continue
         if final is None:
             final = "\n\n".join(block["text"] for block in _blocks(content, "text"))
             if not _ends_in_question(final, footer_pattern):
                 return False
-        if any(STATUS_COMMAND.search(json.dumps(block["input"])) for block in _blocks(content, "tool_use")):
+        if any(_wrote_status(block, failed_tools) for block in _blocks(content, "tool_use")):
             return False
     return False
 
@@ -89,6 +122,14 @@ def _state_folder():
 
 def _one_line(text):
     return " ".join(data.clean(text).splitlines())
+
+
+def _calling_record(paths):
+    ancestry = data.Ancestry(paths["ps"], timeout=0.25)
+    try:
+        return write_status.find_record(paths["sessions"], ancestry, os.getppid())
+    except write_status.StatusError:
+        return None
 
 
 def _status_question(event, prefs):
@@ -105,10 +146,13 @@ def _status_question(event, prefs):
     with path.open("rb") as transcript:
         if not _unrecorded_question(transcript, final, footer_pattern):
             return None
-    stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
     sid, cwd = event["session_id"], event["cwd"]
     if not isinstance(sid, str) or not sid or not isinstance(cwd, str) or not cwd:
         return None
+    record = _calling_record(data.default_paths())
+    if record and write_status.helper_reason(record):
+        return None
+    stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
     folder = _state_folder()
     folder.mkdir(parents=True, exist_ok=True)
     with (folder / "status-question.log").open("a", encoding="utf-8") as log:
@@ -142,8 +186,12 @@ def _status_context(doc, now):
                      "replies (fleetwatch status question answer ID)")
     today = datetime.fromtimestamp(now, data.LOCAL_TZ).date()
     overdue = []
-    for raw in doc.get("upcoming") or ():
-        item = data.parse_upcoming_item(raw)
+    upcoming = doc.get("upcoming")
+    for raw in upcoming if isinstance(upcoming, list) else ():
+        try:
+            item = data.parse_upcoming_item(raw)
+        except (ValueError, TypeError, OverflowError):
+            continue
         due = item["due"]
         if raw.get("done") or data.status_item_hold(item, now) or due is None:
             continue
@@ -156,12 +204,15 @@ def _status_context(doc, now):
 
 
 def _turn_context(event):
-    from . import write_status
+    sid = event.get("session_id")
+    if not isinstance(sid, str) or not sid:
+        return None
     paths = data.default_paths()
-    name, sid = write_status.find_session(paths["sessions"], data.Ancestry(paths["ps"], timeout=0.25), os.getppid())
-    if event.get("session_id", sid) != sid:
+    record = _calling_record(paths)
+    if not record or record["sessionId"] != sid or write_status.helper_reason(record):
         return None
     # The name can be reused by another session. Require the ID stamped by the writer.
+    name, _ = write_status.status_name(record)
     target = Path(paths["status"]) / (write_status.slug(name) + ".json")
     try:
         doc = data.load_json(target)
@@ -176,12 +227,20 @@ def _turn_context(event):
     return {"hookSpecificOutput": {"hookEventName": HOOK_EVENTS["turn-context"], "additionalContext": context}}
 
 
+class _HookParser(argparse.ArgumentParser):
+    def error(self, message):
+        self.exit(2)
+
+
 def run(argv, stdin, out):
-    parser = argparse.ArgumentParser(prog="fleetwatch hook", description="Run an agent hook with JSON on stdin.")
+    parser = _HookParser(prog="fleetwatch hook", description="Run an agent hook with JSON on stdin.")
     commands = parser.add_mutually_exclusive_group(required=True)
     commands.add_argument("name", nargs="?", choices=HOOK_EVENTS)
     commands.add_argument("--list", action="store_true", help="print the snippet for Claude Code settings.json")
-    args = parser.parse_args(argv)
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit:
+        return 0
     if args.list:
         snippet = {event: [{"hooks": [{"type": "command", "command": "fleetwatch hook " + name, "timeout": 10}]}]
                    for name, event in HOOK_EVENTS.items()}
