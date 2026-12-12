@@ -43,6 +43,44 @@ class StatusIntent(Tree):
         with open(self.target, "rb") as fh:
             return fh.read()
 
+    def test_status_question_requires_drop_or_answer(self):
+        self.enterContext(mock.patch.dict(os.environ, {"HOME": self.tmp.name}))
+        stale = {"working_on": "Reviewing an estimate"}
+        for removal in ("drop ID", "drop text", "answer"):
+            with self.subTest(removal=removal):
+                self.assertEqual(self.command("question", "add", "Approve the estimate?")[0], 0)
+                item = self.doc()["questions"][0]
+                self.assertEqual(item["via"], "status")
+                before = self.raw()
+                code, out, err = self.write_status(stale)
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn("refusing to drop protected item 'Approve the estimate?'", err)
+                self.assertIn(item["id"], err)
+                self.assertEqual(self.write_status(stale, "--dry-run"), (2, "", err))
+                self.assertEqual(self.raw(), before)
+
+                if removal == "answer":
+                    self.assertEqual(self.command("question", "answer", item["id"])[0], 0)
+                    args = ()
+                else:
+                    args = ("--drop", item["id"] if removal == "drop ID" else item["q"])
+                code, _, err = self.write_status(stale, *args)
+                self.assertEqual(code, 0, err)
+                self.assertNotIn("questions", self.doc())
+
+    def test_full_write_preserves_question_protection_and_allows_ordinary_omission(self):
+        self.enterContext(mock.patch.dict(os.environ, {"HOME": self.tmp.name}))
+        self.assertEqual(self.command("question", "add", "Approve the estimate?")[0], 0)
+        stamped = self.doc()["questions"][0]
+        ordinary = "Which format should the report use?"
+        self.assertEqual(self.write_status({"questions": [stamped, ordinary]})[0], 0)
+        self.assertEqual(self.doc()["questions"], [stamped, ordinary])
+        self.assertEqual(self.write_status({"questions": [stamped["q"]]})[0], 0)
+        self.assertEqual(self.doc()["questions"], [stamped])
+        code, out, err = self.command("show", "--json")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["questions"], [{"q": stamped["q"], "id": stamped["id"]}])
+
     def test_untracked_wait_warning_follows_items_and_settings(self):
         config = Path(self.tmp.name) / "config"
         config.mkdir()
@@ -579,9 +617,11 @@ class StatusIntent(Tree):
 
     def test_rename_onto_stopped_name_guards_own_items(self):
         mine, bar, stopped = self.rename_onto_stopped_name()
-        code, out, err = self.write_status({"working_on": "renamed"})
-        self.assertEqual(code, 2, out)
-        self.assertIn("refusing to drop protected item 'Keep task'", err)
+        for fields, label in (({}, "Keep?"), ({"questions": ["Keep?"]}, "Keep task")):
+            with self.subTest(label=label):
+                code, out, err = self.write_status({"working_on": "renamed", **fields})
+                self.assertEqual(code, 2, out)
+                self.assertIn("refusing to drop protected item %r" % label, err)
         with open(bar, "rb") as fh:
             self.assertEqual(fh.read(), stopped)
         self.assertEqual(self.doc(), mine)
@@ -785,8 +825,8 @@ class StatusIntent(Tree):
         self.assertEqual(self.raw(), before)
 
     def test_write_status_reports_removed_questions_without_refusing(self):
-        self.command("question", "add", "Which form?")
-        ident = self.doc()["questions"][0]["id"]
+        ident = "0badf00d"
+        self.assertEqual(self.write_status({"questions": [{"id": ident, "q": "Which form?"}]})[0], 0)
         code, _, err = self.write_status({"questions": []})
         self.assertEqual(code, 0, err)
         self.assertIn("removed question %s: Which form?" % ident, err)

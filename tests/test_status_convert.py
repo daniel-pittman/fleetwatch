@@ -58,7 +58,7 @@ class StatusConvert(Tree):
         self.assertEqual(out.strip(), "raised to-do abcd1234 as a question")
         self.assertEqual(self.doc()["questions"][0], {"id": "abcd1234", "q": "Choose a date?",
                                                       "since": "2026-12-02T09:00:00-07:00", "moved_from": moved,
-                                                      "converted_at": stamp})
+                                                      "converted_at": stamp, "via": "status"})
         self.assertEqual(self.doc()["upcoming"], [])
 
     def test_custom_kind_and_missing_since_gets_current_time(self):
@@ -124,6 +124,7 @@ class StatusConvert(Tree):
                 self.assertEqual(self.command("todo", "to-question", "abcd1234", now=fixed)[0], 0)
                 question = self.doc()["questions"][0]
                 self.assertEqual(question["converted_at"], fixed.isoformat(timespec="seconds"))
+                self.assertEqual(question["via"], "status")
                 code, err = self.write({"upcoming": [resent]})
                 self.assertEqual(code, 0, err)
                 self.assertIn("kept abcd1234 as a question (converted 2026-12-08); answer it or convert it back "

@@ -130,7 +130,7 @@ def convert_at(doc, source, index, due=None, kind="checkin", now=None):
         if hold and hold[0] == "snoozed":
             raise write_status.StatusError("%s is snoozed until %s; unsnooze it first"
                                            % (ident, write_status.shown(old["snoozed_until"])), 2)
-        item = {"id": old["id"], "q": old["what"], "since": old.get("since") or stamp}
+        item = {"id": old["id"], "q": old["what"], "since": old.get("since") or stamp, "via": "status"}
         noun, message = "question", "raised to-do %s as a question" % ident
     if "moved_from" in old:
         item["moved_from"] = old["moved_from"]
@@ -491,7 +491,9 @@ def _hold_note(item):
 
 def _show(doc, out, as_json):
     if as_json:
-        shown_doc = copy.deepcopy(doc)
+        shown_doc = dict(doc)
+        if "questions" in shown_doc:
+            shown_doc["questions"] = data.public_questions(shown_doc["questions"])
         notes = []
         for item in shown_doc.get("upcoming") or []:
             if isinstance(item, dict):
@@ -578,7 +580,7 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
                 if args.action == "add":
                     text = _question_text(args.text)
                     used = {x.get("id") for x in entries if isinstance(x, dict)}
-                    item = {"q": text, "id": write_status.new_id(used)}
+                    item = {"q": text, "id": write_status.new_id(used), "via": "status"}
                     entries.append(item)
                     message = "added question %s: %s" % (item["id"], text)
                 elif args.action == "edit":

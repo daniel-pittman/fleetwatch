@@ -206,8 +206,8 @@ def validate(payload, sid=None, session_name=None):
             qs = []
             for x in val:
                 if isinstance(x, dict):
-                    if set(x) - {"q", "since", "id", "moved_from", "converted_at"}:
-                        raise StatusError("a question object takes only q, since, id, moved_from and converted_at")
+                    if set(x) - {"q", "since", "id", "moved_from", "converted_at", "via"}:
+                        raise StatusError("a question object takes only q, since, id, moved_from, converted_at and via")
                     q = {"q": _text(x.get("q"), "question")}
                     if x.get("since") is not None:
                         q["since"] = _when(x["since"], "since")
@@ -217,6 +217,10 @@ def validate(payload, sid=None, session_name=None):
                         q["moved_from"] = _check_moved_from(x["moved_from"])
                     if "converted_at" in x:
                         q["converted_at"] = _when(x["converted_at"], "converted_at")
+                    if "via" in x:
+                        if x["via"] != "status":
+                            raise StatusError('question via must be "status"')
+                        q["via"] = x["via"]
                     qs.append(q)
                 else:
                     qs.append(_text(x, "question"))
@@ -741,12 +745,15 @@ def _check_reminders(submitted, prior):
     return warnings
 
 
-def _guard_moved_questions(old, doc, drops):
-    """A stored question another session moved here (it carries `moved_from`) is protected from
-    omission like a stored to-do: a full write that leaves it out is refused unless --drop names it
-    by ID or text. Returns the selectors that named no such question, for the upcoming checks."""
+def _protected_question(item):
+    return isinstance(item, dict) and (item.get("moved_from") or item.get("via") == "status")
+
+
+def _guard_protected_questions(old, doc, drops):
+    """Refuse to omit moved or status-added questions unless --drop names them by ID or text.
+    Return the unused selectors for the upcoming checks."""
     before = old.get("questions", [])
-    before = [x for x in before if isinstance(x, dict) and x.get("moved_from")] if isinstance(before, list) else []
+    before = [x for x in before if _protected_question(x)] if isinstance(before, list) else []
     if not before:
         return drops
     after = doc.get("questions", [])
@@ -775,7 +782,7 @@ def _guard_moved_questions(old, doc, drops):
 def guard_changes(old, doc, drops, changes, submitted_count, submitted_reminders):
     """Check submitted due dates and protect stored items and reminders from silent loss or weakening."""
     old = old if isinstance(old, dict) else {}
-    drops = _guard_moved_questions(old, doc, drops)
+    drops = _guard_protected_questions(old, doc, drops)
     before = old.get("upcoming", [])
     before = before if isinstance(before, list) else []
     after = doc.get("upcoming", [])
@@ -884,11 +891,14 @@ def carry_ids(old, doc):
                                               data.status_item_hold({"snoozed_until": stored[hold_field]},
                                                                     time.time())):
                     entry[hold_field] = stored[hold_field]
-    # A moved question keeps its stamp when resent without it, so it stays protected (guard_changes).
-    stamps = {x["id"]: x["moved_from"] for x in prior if isinstance(x, dict) and x.get("id") and x.get("moved_from")}
+    # A question must keep its protection when the replacement supplies its ID alone.
+    protected = {x["id"]: x for x in prior if _protected_question(x) and x.get("id")}
     for entry in questions:
-        if isinstance(entry, dict) and entry.get("id") in stamps and "moved_from" not in entry:
-            entry["moved_from"] = stamps[entry["id"]]
+        if isinstance(entry, dict) and entry.get("id") in protected:
+            stored = protected[entry["id"]]
+            for stamp in ("moved_from", "via"):
+                if stamp in stored:
+                    entry.setdefault(stamp, stored[stamp])
 
 
 def _text_of(entry, text_key):
@@ -915,8 +925,8 @@ def keep_conversions(old, doc, drops):
             ident, text = item["id"], _text_of(item, text_key)
             named = [s for s in drops if s == ident or s.casefold() == text]
             if named:
-                # A converted to-do's --drop is for guard_changes; a moved question's for _guard_moved_questions.
-                if field == "questions" and not item.get("moved_from"):
+                # The guards consume --drop for to-dos and protected questions.
+                if field == "questions" and not _protected_question(item):
                     rest = [s for s in rest if s not in named]
                 continue
             resent = doc.get(other)

@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from .views import needs_parts
 from .data import (BUCKET_LABELS, BUCKET_ORDER, DEFAULT_HORIZON_DAYS, ITEM_MARKER,
                    LOCAL_TZ, WIDTH, ago, build_view, clean, collect, day, due_label, human, is_utf8,
-                   plural, short_name, task_label, timeline_rows, trunc)
+                   plural, public_questions, short_name, task_label, timeline_rows, trunc)
 
 def to_json(sections, stale, now, window_s, warnings, horizon_days=DEFAULT_HORIZON_DAYS, groups=None):
     def rec(r):
@@ -17,7 +17,7 @@ def to_json(sections, stale, now, window_s, warnings, horizon_days=DEFAULT_HORIZ
                "last_activity": datetime.fromtimestamp(r["last"], timezone.utc).isoformat() if r["last"] else None,
                "persona": sf.get("persona"), "working_on": sf.get("working_on"),
                "parent": parent["name"] if parent else None,
-               "questions": sf.get("questions") or [], "remind": sf.get("remind") or []}
+               "questions": public_questions(sf.get("questions")) or [], "remind": sf.get("remind") or []}
         if r.get("terminal_pid") is not None:
             out["terminal_pid"] = r["terminal_pid"]
         if groups is not None:
