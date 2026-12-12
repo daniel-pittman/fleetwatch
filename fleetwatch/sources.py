@@ -24,7 +24,7 @@ import subprocess
 import sys
 import tempfile
 from datetime import datetime, timezone
-from urllib.parse import urljoin, urlparse, urlunparse
+from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
 
 from . import __version__, data, runner, settings
 
@@ -853,8 +853,18 @@ def follow_candidate(w, page):
     return None
 
 
+# Query keys a site stamps on a link per render. They name the same document, so a change in them is not a new
+# follow target; leaving them in would hold every run at `retargeted`. `v` and `ver` are kept: on a document link
+# they can select a different version.
+_LINK_NOISE_KEYS = {"cb", "cache", "cachebuster", "cachebust", "t", "ts", "timestamp", "rnd", "random", "_",
+                    "sid", "session", "sessionid"}
+
+
 def _link_identity(link):
-    return urlunparse(urlparse(link)._replace(fragment=""))
+    parsed = urlparse(link)
+    query = urlencode([(k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True)
+                       if k.lower() not in _LINK_NOISE_KEYS])
+    return urlunparse(parsed._replace(query=query, fragment=""))
 
 
 def _url_filename(url):

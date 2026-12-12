@@ -945,6 +945,44 @@ class SourceTests(unittest.TestCase):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         return "http://127.0.0.1:%d" % server.server_address[1]
 
+    def test_follow_cache_buster_query_is_not_a_new_target(self):
+        state = {"ts": 1, "body": b"%PDF-1.4\nV1\n"}
+
+        def serve(path):
+            if path == "/guide":
+                return 200, ('<main><a href="/guide.pdf?ts=%d&amp;_=%d">Guide</a></main>'
+                             % (state["ts"], state["ts"])).encode()
+            if path.startswith("/guide.pdf?"):
+                return 200, state["body"]
+            return 404, b""
+
+        base = self._start_http_server(serve)
+        paths = {k: str(self.root / k) for k in ("sessions", "status", "jobs", "projects")}
+        for folder in paths.values():
+            Path(folder).mkdir(exist_ok=True)
+        child_dest = self.root / "reference" / "guide.pdf"
+        w = dict(self.w, label="guide", url=base + "/guide", dest=str(self.root / "reference" / "guide.html"),
+                 follow={"link": r"guide\.pdf", "dest": str(child_dest)})
+        (Path(paths["status"]) / "example-session.json").write_text(json.dumps({
+            "session": "Example Session", "sessionId": SID, "updated": "1970-01-01T00:00:00Z", "watches": [w]}))
+
+        def convert(path):
+            return Path(path).read_bytes().decode("latin-1")
+
+        with mock.patch("fleetwatch.memory.doc_corpus.to_markdown", side_effect=convert):
+            watches.run(paths, now=100000, out=io.StringIO(), parked_path=str(self.root / "parked.json"))
+            self.assertEqual(child_dest.read_bytes(), b"%PDF-1.4\nV1\n")
+            # A per-render cache-buster on the link is the same document, never a retarget.
+            for day in (1, 2, 3):
+                state["ts"] = 1 + day
+                if day == 3:
+                    state["body"] = b"%PDF-1.4\nV2\n"
+                watches.run(paths, now=100000 + day * 86400, out=io.StringIO(),
+                            parked_path=str(self.root / "parked.json"))
+                child_ws = watches.load_state(SID)["watches"]["source:guide"]["child"]
+                self.assertNotEqual(child_ws.get("flag"), "retargeted")
+            self.assertEqual(child_dest.read_bytes(), b"%PDF-1.4\nV2\n")
+
     def test_follow_version_query_change_flags_retargeted(self):
         pages = {
             "/rules": (200, b'<main><a href="/rules.pdf?v=1">Rules</a></main>'),
