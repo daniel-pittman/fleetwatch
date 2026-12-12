@@ -11,7 +11,7 @@ You do not need this plugin to use fleetwatch. If you prefer to configure hooks 
 
 ## What this plugin installs
 
-The plugin registers two command hooks in `hooks/hooks.json`, each with a 10-second timeout, invoked through `bin/fleetwatch-hook`:
+The plugin registers two command hooks in `hooks/hooks.json`, each with a 10-second timeout, invoked through `hooks/fleetwatch-hook`:
 
 | Event | Command | Purpose |
 | --- | --- | --- |

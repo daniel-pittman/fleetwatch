@@ -12,6 +12,7 @@ import tomllib
 import unittest
 from pathlib import Path
 
+from fleetwatch.hooks import HOOK_EVENTS
 from tests import shared_executables
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -20,17 +21,14 @@ MARKETPLACE_PATH = REPO_ROOT / ".claude-plugin" / "marketplace.json"
 PLUGIN_ROOT = REPO_ROOT / "integrations" / "claude-code"
 PLUGIN_MANIFEST_PATH = PLUGIN_ROOT / ".claude-plugin" / "plugin.json"
 HOOKS_PATH = PLUGIN_ROOT / "hooks" / "hooks.json"
-WRAPPER_PATH = PLUGIN_ROOT / "bin" / "fleetwatch-hook"
+WRAPPER_PATH = PLUGIN_ROOT / "hooks" / "fleetwatch-hook"
 PLUGIN_README_PATH = PLUGIN_ROOT / "README.md"
 
-# Contract with `fleetwatch hook --list`: each entry is (hook_name, claude_event).
-EXPECTED_HOOKS = (
-    ("status-question", "Stop"),
-    ("turn-context", "UserPromptSubmit"),
-)
+# The plugin must wire exactly the hooks `fleetwatch hook --list` reports: (hook_name, claude_event).
+EXPECTED_HOOKS = tuple(sorted(HOOK_EVENTS.items()))
 EXPECTED_TIMEOUT_S = 10
 KEBAB_CASE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
-HOOK_COMMAND_PREFIX = '"${CLAUDE_PLUGIN_ROOT}/bin/fleetwatch-hook" '
+HOOK_COMMAND_PREFIX = '"${CLAUDE_PLUGIN_ROOT}/hooks/fleetwatch-hook" '
 
 FAKE_FLEETWATCH = textwrap.dedent("""\
     #!/bin/sh
@@ -141,7 +139,7 @@ class ClaudePluginTests(unittest.TestCase):
     def test_wrapper_exists_and_is_executable(self):
         self.assertTrue(WRAPPER_PATH.is_file())
         mode = WRAPPER_PATH.stat().st_mode
-        self.assertTrue(mode & stat.S_IXUSR, "bin/fleetwatch-hook must have execute permission")
+        self.assertTrue(mode & stat.S_IXUSR, "hooks/fleetwatch-hook must have execute permission")
         self.assertTrue(os.access(WRAPPER_PATH, os.X_OK))
 
     def test_plugin_readme_documents_install_requirements_and_removal(self):
