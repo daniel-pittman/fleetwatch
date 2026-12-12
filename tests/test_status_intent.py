@@ -95,7 +95,8 @@ class StatusIntent(Tree):
                 self.assertEqual(self.write_status(payload, now=now)[0], 0)
                 self.assertEqual(self.command(kind, action, ident, now=now)[0], 0)
                 self.assertEqual(self.doc()["cleared"], [{"id": ident, "kind": kind, "at": stamp,
-                                                          "by": f"{kind} {action}"}])
+                                                          "by": f"{kind} {action}",
+                                                          "content_id": write_status.content_id(field, item)}])
                 before = self.raw()
                 code, out, err = self.write_status(payload, now=now)
                 self.assertEqual((code, out), (2, ""))
@@ -127,6 +128,46 @@ class StatusIntent(Tree):
                 self.assertEqual(code, 0, err)
                 self.assertEqual(self.doc()["cleared"], [cleared])
         self.assertEqual(self.doc()["questions"], [item])
+
+    def test_full_write_refuses_idless_replays_until_revived(self):
+        todo = {"what": "Review the estimate", "due": "2026-12-20", "kind": "todo"}
+        for kind, action, field, item in (("todo", "done", "upcoming", todo),
+                                          ("question", "answer", "questions", "Approve the estimate?")):
+            with self.subTest(field=field):
+                Path(self.target).unlink(missing_ok=True)
+                payload = {field: [item]}
+                self.assertEqual(self.write_status(payload)[0], 0)
+                self.assertEqual(self.doc()[field], [item])
+                self.assertEqual(self.command(kind, action, "estimate")[0], 0)
+                ident = self.doc()["cleared"][0]["id"]
+                before = self.raw()
+                code, _, err = self.write_status(payload)
+                self.assertEqual(code, 2, err)
+                self.assertIn(f"--revive {ident}", err)
+                self.assertEqual(self.raw(), before)
+                self.assertEqual(self.write_status(payload, "--revive", ident)[0], 0)
+                self.assertEqual(self.doc()[field], [item])
+                self.assertEqual(self.doc()["cleared"], [])
+
+    def test_bulk_clear_records_every_removed_item(self):
+        fields = {
+            "upcoming": [{"what": "First form", "due": "2026-12-20", "id": "aaaa1111"},
+                         {"what": "Second form", "due": "2026-12-21", "id": "aaaa2222"}],
+            "questions": [{"q": "First question?", "id": "bbbb1111"},
+                          {"q": "Second question?", "id": "bbbb2222"}],
+        }
+        for field, entries in fields.items():
+            with self.subTest(field=field):
+                Path(self.target).unlink(missing_ok=True)
+                self.assertEqual(self.write_status(fields)[0], 0)
+                self.assertEqual(self.command("clear", f"--{field}")[0], 0)
+                doc = self.doc()
+                self.assertEqual(doc[field], [])
+                self.assertCountEqual([x["id"] for x in doc.get("cleared", [])], [x["id"] for x in entries])
+                for item in entries:
+                    code, _, err = self.write_status({**fields, field: [item]})
+                    self.assertEqual(code, 2, err)
+                    self.assertIn(f"--revive {item['id']}", err)
 
     def test_clearance_records_expire_on_both_writers(self):
         now = datetime(2026, 12, 16, 9, tzinfo=timezone.utc)
@@ -687,6 +728,47 @@ class StatusIntent(Tree):
         code, out, err = self.command("working-on", "renamed")
         self.assertEqual(code, 0, err)
         self.assert_kept_own_file(mine, bar, stopped, out, err)
+
+    def test_rename_refuses_stale_snapshot_and_leaves_both_files_unchanged(self):
+        self.assertEqual(self.command("working-on", "Beta work")[0], 0)
+        beta = Path(self.target)
+        alpha = beta.with_name("alpha.json")
+        self.reg("Alpha", "sid-alpha", pid=2 ** 22 + 12345)
+        beta_ppids, self.ppids = self.ppids, {500: 2 ** 22 + 12345}
+        payload = {"questions": [{"q": "Approve the estimate?", "id": "aaaa1111"}]}
+        self.assertEqual(self.write_status(payload)[0], 0)
+        self.assertEqual(self.command("question", "answer", "aaaa1111")[0], 0)
+        self.ppids = beta_ppids
+        self.reg("Alpha", "sid-9", pid=300)
+        before = (alpha.read_bytes(), beta.read_bytes())
+        code, _, err = self.write_status(payload)
+        self.assertEqual(code, 2, err)
+        self.assertIn("--revive aaaa1111", err)
+        self.assertEqual((alpha.read_bytes(), beta.read_bytes()), before)
+        self.assertFalse(alpha.with_name(prune.PRUNED).exists())
+
+        self.assertEqual(self.write_status(json.loads(before[1]))[0], 0)
+        self.assertEqual(self.write_status(payload)[0], 2)
+        self.assertEqual(self.write_status(json.loads(alpha.read_bytes()))[0], 0)
+
+    def test_rename_carry_skips_cleared_ids_and_content_but_keeps_expired_items(self):
+        now = datetime(2026, 12, 16, 9, tzinfo=timezone.utc)
+        cleared = {"q": "Approve the estimate?", "id": "aaaa1111"}
+        expired = {"q": "Old question?", "id": "bbbb2222"}
+        self.assertEqual(self.write_status({"questions": [expired]}, now=now - timedelta(days=15))[0], 0)
+        self.assertEqual(self.command("question", "answer", expired["id"], now=now - timedelta(days=15))[0], 0)
+        self.assertEqual(self.write_status({"questions": [cleared]}, now=now)[0], 0)
+        self.assertEqual(self.command("question", "answer", cleared["id"], now=now)[0], 0)
+        self.status("alpha.json", session="Alpha", sessionId="sid-alpha", questions=[
+            {**cleared, "q": "An older version of the question?"}, cleared["q"],
+            {**cleared, "id": "cccc3333"}, expired])
+        self.reg("Alpha", "sid-9", pid=300)
+        self.target = os.path.join(self.paths["status"], "alpha.json")
+        self.assertEqual(self.command("working-on", "Beta work", now=now)[0], 0)
+        code, _, err = self.write_status(self.doc(), now=now)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.doc()["questions"], [expired])
+        self.assertEqual([x["id"] for x in self.doc()["cleared"]], [cleared["id"]])
 
     def test_rename_onto_stopped_name_keeps_own_items_via_write_status(self):
         mine, bar, stopped = self.rename_onto_stopped_name()

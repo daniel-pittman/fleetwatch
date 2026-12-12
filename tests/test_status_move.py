@@ -37,6 +37,12 @@ class StatusMove(Tree):
         with open(path) as fh:
             return json.load(fh)
 
+    def full_write(self, payload, pid):
+        out, err = io.StringIO(), io.StringIO()
+        code = write_status.run([], io.StringIO(json.dumps(payload)), out, err, paths=self.paths,
+                                ppids={500: pid}, start_pid=500)
+        return code, err.getvalue()
+
     def put(self, path, session, sid, **fields):
         doc = {"session": session, "sessionId": sid, "updated": "2026-12-01T08:00:00-07:00", **fields}
         Path(path).write_text(json.dumps(doc))
@@ -58,6 +64,38 @@ class StatusMove(Tree):
 
 
 class MoveTests(StatusMove):
+    def test_move_blocks_the_holders_snapshot_and_allows_the_receivers_live_file(self):
+        self.billing_session()
+        todo = {"id": "3ab96bfb", "what": "Print the bracket", "due": "2026-12-20", "kind": "todo"}
+        self.put(self.mine, "My Session", "sid-me", upcoming=[todo])
+        self.put(self.billing, "Billing API", "sid-bill", upcoming=[todo])
+        self.assertEqual(self.command("todo", "done", todo["id"], as_session={500: os.getpid()})[0], 0)
+        self.assertEqual(self.command("todo", "move", todo["id"], "--to", "Billing API")[0], 0)
+        with self.subTest(side="holder"):
+            code, err = self.full_write({"upcoming": [todo]}, 300)
+            self.assertEqual(code, 2, err)
+            self.assertIn("--revive 3ab96bfb", err)
+        with self.subTest(side="receiver"):
+            code, err = self.full_write(self.load(self.billing), os.getpid())
+            self.assertEqual(code, 0, err)
+            self.assertEqual(self.load(self.billing)["cleared"], [])
+
+    def test_pull_records_the_removal_and_revives_the_arriving_id(self):
+        self.billing_session(live=False)
+        question = {"id": "aa11bb22", "q": "Which form?"}
+        self.put(self.mine, "My Session", "sid-me", questions=[question])
+        self.assertEqual(self.command("question", "answer", question["id"])[0], 0)
+        self.put(self.billing, "Billing API", "sid-bill", questions=[question])
+        self.assertEqual(self.command("question", "pull", question["id"], "--from", "Billing API")[0], 0)
+        with self.subTest(side="holder"):
+            code, err = self.full_write({"questions": [question["q"]]}, DEAD_PID)
+            self.assertEqual(code, 2, err)
+            self.assertIn("--revive aa11bb22", err)
+        with self.subTest(side="receiver"):
+            code, err = self.full_write(self.load(self.mine), 300)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(self.load(self.mine)["cleared"], [])
+
     def test_move_todo_keeps_every_field_and_stamps_moved_from(self):
         self.billing_session()
         self.seed()

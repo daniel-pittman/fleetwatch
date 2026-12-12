@@ -704,7 +704,7 @@ def make_row(r, now):
     if isinstance(cad, (int, float)) and not isinstance(cad, bool) and cad > 0 and upd is not None:
         if now - upd > 1.5 * cad * 60:
             quiet = cad
-        if now - upd > SILENT_FACTOR * cad * 60:
+        if r["live"] and now - upd > SILENT_FACTOR * cad * 60:
             silent = (now - upd) / 60
     return {
         "r": r, "name": clean(r["name"]), "persona": clean(sf["persona"]) if sf.get("persona") else None,

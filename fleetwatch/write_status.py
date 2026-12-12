@@ -433,7 +433,7 @@ def is_fork_of_owner(caller, old_sid, sessions_dir):
         return False
 
 
-def current(folder, name, sid, sessions_dir=None, taken=None, aside=None, caller=None):
+def current(folder, name, sid, sessions_dir=None, taken=None, aside=None, caller=None, *, stamp=None):
     """The caller's status document: the file at its name, else a file holding its sessionId.
 
     When the name's file belongs to a stopped session and the caller already has a file of its
@@ -457,7 +457,7 @@ def current(folder, name, sid, sessions_dir=None, taken=None, aside=None, caller
                     raise StatusError("status file belongs to another live session; /rename one of the two sessions", 2)
             own = _own_file(folder, sid)
             if own is not None and aside is not None:
-                carried = carry(doc, own)
+                carried = carry(doc, own, stamp=stamp)
                 aside.append((ForkedSid(old_sid) if fork else old_sid, target, carried))
                 return own
             if taken is not None:
@@ -483,13 +483,19 @@ def _watch_ident(w):
     return "%s:%s" % (w.get("kind"), w["repo"].lower()) if isinstance(w.get("repo"), str) else None
 
 
-def carry(stopped, doc):
+def carry(stopped, doc, *, stamp=None):
     """Append the stopped document's open upcoming items, questions and watches to doc, in place.
 
     Items keep their ids. Without an id, the text must match, and upcoming items also match on kind
-    and due date. Done items and duplicate watches are skipped, as are watches past watches.MAX_WATCHES. Returns
-    {field: [carried entries]} for the fields that gained any."""
+    and due date. Respect both owners' recent clearance records when merging their open lists.
+    Done items and duplicate watches are skipped, as are watches past watches.MAX_WATCHES.
+    Returns {field: [carried entries]} for the fields that gained any."""
     carried = {}
+    if "cleared" in stopped or "cleared" in doc:
+        doc["cleared"] = [record for records in (doc.get("cleared"), stopped.get("cleared"))
+                          if isinstance(records, list) for record in records]
+        prune_cleared(doc, stamp or datetime.now().astimezone().isoformat(timespec="seconds"))
+    find_clearance = _cleared_matcher(doc.get("cleared", []))
 
     def present(entries, entry, text_key):
         if isinstance(entry, dict) and entry.get("id"):
@@ -500,12 +506,16 @@ def carry(stopped, doc):
         return any((x.get(text_key) if isinstance(x, dict) else x) == text for x in entries)
 
     for field, text_key in (("upcoming", "what"), ("questions", "q")):
+        if isinstance(doc.get(field), list):
+            doc[field] = [entry for entry in doc[field] if not find_clearance(field, entry)]
         theirs = stopped.get(field)
         if not isinstance(theirs, list):
             continue
         mine = doc.get(field) if isinstance(doc.get(field), list) else []
         for entry in theirs:
             if field == "upcoming" and (not isinstance(entry, dict) or entry.get("done")):
+                continue
+            if find_clearance(field, entry, check_content=True):
                 continue
             if field == "upcoming" and isinstance(entry, dict) and entry.get("id"):
                 same = [x for x in mine if isinstance(x, dict) and x.get("id") == entry["id"]]
@@ -574,6 +584,19 @@ def legacy_id(field, entry, used):
             used.add(value)
             return value
     return new_id(used)
+
+
+def content_id(field, entry):
+    """Hash a copy of the item content, without status metadata or its assigned ID."""
+    if field == "upcoming":
+        content = {"what": entry.get("what"), "kind": data.upcoming_kind(entry)}
+        if entry.get("due") is not None:
+            content["due"] = entry["due"]
+    else:
+        content = {"q": entry.get("q")} if isinstance(entry, dict) else {"q": entry}
+    if isinstance(entry, dict) and entry.get("since") is not None:
+        content["since"] = entry["since"]
+    return legacy_id(field, content, set())
 
 
 def ensure_ids(doc):
@@ -795,16 +818,40 @@ def prune_cleared(doc, stamp, revives=()):
     ]
 
 
-def _guard_cleared(submitted, records):
-    """Refuse to resend a recently cleared item. Items without an ID cannot be matched."""
-    if not records:
-        return
+def _cleared_matcher(records):
     by_id = {record["id"]: record for record in records}
+    by_content = {record["content_id"]: record for record in records
+                  if isinstance(record.get("content_id"), str)}
+    legacy = {record["id"]: record for record in records if not isinstance(record.get("content_id"), str)}
+
+    def match(field, item, *, check_content=False):
+        if not records or not (isinstance(item, dict) or field == "questions" and isinstance(item, str)):
+            return None
+        ident = item.get("id") if isinstance(item, dict) else None
+        if isinstance(ident, str) and ident in by_id:
+            return by_id[ident]
+        if ident and not check_content:
+            return None
+        if record := by_content.get(content_id(field, item)):
+            return record
+        if legacy:
+            # Records without a content hash can match IDs derived from the original entry.
+            content = {k: v for k, v in item.items() if k != "id"} if isinstance(item, dict) else {"q": item}
+            return legacy.get(legacy_id(field, content, set()))
+        return None
+
+    return match
+
+
+def _guard_cleared(submitted, records):
+    """Refuse to resend a recently cleared ID or the same content without an ID."""
+    find_clearance = _cleared_matcher(records)
     for field, text_key in (("upcoming", "what"), ("questions", "q")):
         for item in submitted.get(field, []):
-            if isinstance(item, dict) and (record := by_id.get(item.get("id"))):
+            if record := find_clearance(field, item):
+                text = item[text_key] if isinstance(item, dict) else item
                 raise StatusError("refusing to revive %r (%s), cleared at %s by fleetwatch status %s; use --revive %s"
-                                  % (shown(item[text_key], None), record["id"], shown(record["at"]),
+                                  % (shown(text, None), record["id"], shown(record["at"]),
                                      shown(record["by"]), record["id"]), 2)
 
 
@@ -1096,7 +1143,7 @@ def build_parser():
     p.add_argument("--change", action="append", default=[], metavar="ID-OR-TEXT",
                    help="allow changing the text, kind, or due date of this protected upcoming item")
     p.add_argument("--revive", action="append", default=[], metavar="ID",
-                   help="allow resending this item after status cleared it in the past 14 days and remove its record")
+                   help="remove this item's recent clearance record so its ID or ID-less content can be resent")
     p.add_argument("--sessions-dir")
     p.add_argument("--status-dir")
     return p
@@ -1133,7 +1180,7 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
         with locked(paths["status"]):
             taken, aside = [], []
             old = current(paths["status"], name, sid, paths["sessions"], taken, aside,
-                          Caller(rec, ppids, paths.get("projects")))
+                          Caller(rec, ppids, paths.get("projects")), stamp=doc["updated"])
             if taken:
                 doc = {**old, **doc}
             if isinstance(old, dict) and "cleared" in old:
