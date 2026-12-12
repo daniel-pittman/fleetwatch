@@ -1,6 +1,6 @@
 {
   "name": "fleetwatch",
-  "version": "1.12.1",
+  "version": "1.13.0",
   "description": "Optional Claude Code hooks for fleetwatch: reminds sessions to log open questions and keep status current.",
   "author": {
     "name": "Daniel Pittman",
