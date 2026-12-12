@@ -672,18 +672,350 @@ class SourceTests(unittest.TestCase):
     def test_follow_same_host(self):
         w = dict(self.w, follow={"link": r"policy-v\d+\.pdf", "dest": str(self.root / "reference" / "policy.pdf")})
         self.routes["/rules"] = (200, b'<body><a href="/policy-v2.pdf">Current</a></body>')
-        self.routes["/policy-v2.pdf"] = (200, b"%PDF-1.4\n")
-        with mock.patch("fleetwatch.memory.doc_corpus.to_markdown", return_value="PDF text"):
+        self.routes["/policy-v2.pdf"] = (200, b"%PDF-1.4\nv2\n")
+        with mock.patch("fleetwatch.memory.doc_corpus.to_markdown", return_value="PDF v2"):
             sources.process(w, self.ws, SID, 1000, fetcher=self.fetcher)
             self.assertEqual(sources.follow(w, self.ws, SID, 1000, fetcher=self.fetcher), "new")
-        self.assertTrue((self.root / "reference" / "policy.pdf").exists())
+        policy_dest = self.root / "reference" / "policy.pdf"
+        self.assertEqual(policy_dest.read_bytes(), b"%PDF-1.4\nv2\n")
+        self.assertEqual(self.ws["child"]["target_url"], "http://example.com/policy-v2.pdf")
         self.routes["/rules"] = (200, b'<body><a href="/policy-v3.pdf">Current</a></body>')
-        self.routes["/policy-v3.pdf"] = (200, b"%PDF-1.4\n")
+        self.routes["/policy-v3.pdf"] = (200, b"%PDF-1.4\nv3\n")
         captured = []
         self.assertEqual(sources.process(w, self.ws, SID, 2000, fetcher=self.fetcher, capture=captured), "unchanged")
-        with mock.patch("fleetwatch.memory.doc_corpus.to_markdown", return_value="PDF text"):
-            sources.follow(w, self.ws, SID, 2000, fetcher=self.fetcher, page=captured[0])
-        self.assertTrue(self.ws["link_changed"])
+        with mock.patch("fleetwatch.memory.doc_corpus.to_markdown", return_value="PDF v3"):
+            self.assertEqual(sources.follow(w, self.ws, SID, 2000, fetcher=self.fetcher, page=captured[0]),
+                             "retargeted")
+        self.assertEqual(self.ws["child"]["flag"], "retargeted")
+        self.assertIn("now links policy-v3.pdf, was policy-v2.pdf: run fleetwatch watch ack rules to accept the new target",
+                      self.ws["child"]["reason"])
+        self.assertEqual(policy_dest.read_bytes(), b"%PDF-1.4\nv2\n")
+
+    def test_follow_retargeted_holds_until_ack_and_stores_after(self):
+        paths = {k: str(self.root / k) for k in ("sessions", "status", "jobs", "projects")}
+        for folder in paths.values():
+            Path(folder).mkdir(exist_ok=True)
+        child_dest = self.root / "reference" / "handbook.pdf"
+        w = dict(self.w, label="handbook", url=self.base + "/handbook",
+                 dest=str(self.root / "reference" / "handbook.html"),
+                 follow={"link": r"\.pdf$", "dest": str(child_dest)})
+        (Path(paths["status"]) / "example-session.json").write_text(json.dumps({
+            "session": "Example Session", "sessionId": SID, "updated": "1970-01-01T00:00:00Z", "watches": [w]}))
+        self.routes["/handbook"] = (200, b'<main><a href="/a.pdf">Handbook</a></main>')
+        self.routes["/a.pdf"] = (200, b"%PDF-1.4\nA\n")
+        self.routes["/b.pdf"] = (200, b"%PDF-1.4\nB\n")
+        self.routes["/c.pdf"] = (200, b"%PDF-1.4\nC\n")
+        fetched = []
+
+        def tracked_fetch(url):
+            fetched.append(url)
+            return self.fetcher(url)
+
+        def convert(path):
+            return Path(path).read_bytes().decode("latin-1")
+
+        with mock.patch("fleetwatch.memory.doc_corpus.to_markdown", side_effect=convert):
+            # First-ever resolution stores normally and is not a retarget.
+            watches.run(paths, now=100000, out=io.StringIO(), parked_path=str(self.root / "parked.json"),
+                        fetcher=tracked_fetch)
+            self.assertEqual(child_dest.read_bytes(), b"%PDF-1.4\nA\n")
+            child_ws = watches.load_state(SID)["watches"]["source:handbook"]["child"]
+            self.assertEqual(child_ws["flag"], "new")
+            self.assertEqual(child_ws["target_url"], self.base + "/a.pdf")
+
+            # Target changes from a.pdf to b.pdf: no write, old copy intact, b.pdf not fetched.
+            fetched.clear()
+            self.routes["/handbook"] = (200, b'<main><a href="/b.pdf">Handbook</a></main>')
+            watches.run(paths, now=100000 + 86400, out=io.StringIO(), parked_path=str(self.root / "parked.json"),
+                        fetcher=tracked_fetch)
+            self.assertNotIn(self.base + "/b.pdf", fetched)
+            self.assertEqual(child_dest.read_bytes(), b"%PDF-1.4\nA\n")
+            child_ws = watches.load_state(SID)["watches"]["source:handbook"]["child"]
+            self.assertEqual(child_ws["flag"], "retargeted")
+            report = io.StringIO()
+            watches.print_report(SID, report, paths=paths)
+            self.assertIn("now links b.pdf, was a.pdf: run fleetwatch watch ack handbook to accept the new target",
+                          report.getvalue())
+
+            # A second run without ack still holds b.pdf.
+            watches.run(paths, now=100000 + 2 * 86400, out=io.StringIO(), parked_path=str(self.root / "parked.json"),
+                        fetcher=tracked_fetch)
+            self.assertEqual(child_dest.read_bytes(), b"%PDF-1.4\nA\n")
+            self.assertEqual(watches.load_state(SID)["watches"]["source:handbook"]["child"]["flag"], "retargeted")
+
+            # Ack accepts b.pdf; the next run fetches and stores b.pdf even before the next interval.
+            self.assertGreaterEqual(watches.ack(SID, "handbook"), 1)
+            watches.run(paths, now=100000 + 2 * 86400 + 10, out=io.StringIO(),
+                        parked_path=str(self.root / "parked.json"), fetcher=tracked_fetch)
+            self.assertEqual(child_dest.read_bytes(), b"%PDF-1.4\nB\n")
+            child_ws = watches.load_state(SID)["watches"]["source:handbook"]["child"]
+            self.assertEqual(child_ws["flag"], "changed")
+            self.assertEqual(child_ws["target_url"], self.base + "/b.pdf")
+
+            # Changing again to c.pdf triggers retargeted with b.pdf as old name; child-label ack also works.
+            self.routes["/handbook"] = (200, b'<main><a href="/c.pdf">Handbook</a></main>')
+            watches.run(paths, now=100000 + 3 * 86400 + 20, out=io.StringIO(), parked_path=str(self.root / "parked.json"),
+                        fetcher=tracked_fetch)
+            self.assertEqual(child_dest.read_bytes(), b"%PDF-1.4\nB\n")
+            report = io.StringIO()
+            watches.print_report(SID, report, paths=paths)
+            self.assertIn("now links c.pdf, was b.pdf: run fleetwatch watch ack handbook to accept the new target",
+                          report.getvalue())
+            self.assertGreaterEqual(watches.ack(SID, "handbook-follow"), 1)
+            watches.run(paths, now=100000 + 3 * 86400 + 30, out=io.StringIO(),
+                        parked_path=str(self.root / "parked.json"), fetcher=tracked_fetch)
+            self.assertEqual(child_dest.read_bytes(), b"%PDF-1.4\nC\n")
+
+    def test_follow_collision_writes_none_and_clears_after_exclude(self):
+        paths = {k: str(self.root / k) for k in ("sessions", "status", "jobs", "projects")}
+        for folder in paths.values():
+            Path(folder).mkdir(exist_ok=True)
+        names = ("alpha", "beta", "gamma")
+        specs = [
+            dict(self.w, label=name, url=self.base + "/" + name,
+                 dest=str(self.root / "reference" / (name + ".html")),
+                 follow={"link": r"\.pdf$", "dest": str(self.root / "reference" / (name + ".pdf"))})
+            for name in names
+        ]
+        status_file = Path(paths["status"]) / "example-session.json"
+        status_file.write_text(json.dumps({
+            "session": "Example Session", "sessionId": SID, "updated": "1970-01-01T00:00:00Z", "watches": specs}))
+        self.routes["/shared.pdf"] = (200, b"%PDF-1.4\nSHARED\n")
+        for name in names:
+            self.routes["/" + name] = (
+                200, ('<main><a href="/shared.pdf">Banner</a><a href="/%s.pdf">Own</a></main>' % name).encode())
+            self.routes["/%s.pdf" % name] = (200, ("%PDF-1.4\n" + name + "\n").encode())
+        fetched = []
+
+        def tracked_fetch(url):
+            fetched.append(url)
+            return self.fetcher(url)
+
+        def convert(path):
+            return Path(path).read_bytes().decode("latin-1")
+
+        with mock.patch("fleetwatch.memory.doc_corpus.to_markdown", side_effect=convert):
+            watches.run(paths, now=100000, out=io.StringIO(), parked_path=str(self.root / "parked.json"),
+                        fetcher=tracked_fetch)
+            self.assertNotIn(self.base + "/shared.pdf", fetched)
+            state = watches.load_state(SID)["watches"]
+            for name in names:
+                self.assertFalse((self.root / "reference" / (name + ".pdf")).exists())
+                self.assertEqual(state["source:" + name]["child"]["flag"], "collision")
+            report = io.StringIO()
+            watches.print_report(SID, report, paths=paths)
+            expected_msg = ("3 follow targets resolve to %s/shared.pdf: narrow follow.link or add follow.exclude"
+                            % self.base)
+            self.assertEqual(report.getvalue().count(expected_msg), 3)
+
+            # Ack does not clear collision; only fixing the pattern does.
+            self.assertEqual(watches.ack(SID), 3)  # parent "new" events only
+            state = watches.load_state(SID)["watches"]
+            for name in names:
+                self.assertEqual(state["source:" + name]["child"]["flag"], "collision")
+
+            # Adding follow.exclude makes the collided sources due immediately and stores each child's own PDF.
+            for spec in specs:
+                spec["follow"]["exclude"] = r"shared\.pdf"
+            status_file.write_text(json.dumps({
+                "session": "Example Session", "sessionId": SID, "updated": "1970-01-01T00:00:00Z", "watches": specs}))
+            watches.run(paths, now=100010, out=io.StringIO(), parked_path=str(self.root / "parked.json"),
+                        fetcher=tracked_fetch)
+            state = watches.load_state(SID)["watches"]
+            for name in names:
+                self.assertEqual((self.root / "reference" / (name + ".pdf")).read_bytes(),
+                                 ("%PDF-1.4\n" + name + "\n").encode())
+                self.assertEqual(state["source:" + name]["child"]["flag"], "new")
+                self.assertEqual(state["source:" + name]["child"]["target_url"], self.base + "/%s.pdf" % name)
+
+    def test_follow_exclude_skips_matching_links_and_refuses_bad_regex(self):
+        page = (b'<main><a href="/banner-guide.pdf">Banner</a>'
+                b'<a href="/archive/old.pdf">Old</a>'
+                b'<a href="/2026/handbook.pdf">Current</a></main>')
+        single = dict(self.w, follow={"link": r"\.pdf$", "exclude": r"banner",
+                                      "dest": str(self.root / "reference" / "doc.pdf")})
+        watches.validate([single])
+        self.assertEqual(sources.follow_candidate(single, page), "http://example.com/archive/old.pdf")
+        multi = dict(self.w, follow={"link": r"\.pdf$", "exclude": [r"banner", r"/archive/"],
+                                     "dest": str(self.root / "reference" / "doc.pdf")})
+        watches.validate([multi])
+        self.assertEqual(sources.follow_candidate(multi, page), "http://example.com/2026/handbook.pdf")
+        # Exclude does not match host names for plain patterns.
+        host_word = dict(self.w, follow={"link": r"\.pdf$", "exclude": r"example",
+                                         "dest": str(self.root / "reference" / "doc.pdf")})
+        self.assertEqual(sources.follow_candidate(host_word, page), "http://example.com/banner-guide.pdf")
+        for bad_exclude in ("[unclosed", ["ok", "(unclosed"], 42, True, ["ok", 42]):
+            bad = dict(self.w, follow={"link": r"\.pdf$", "exclude": bad_exclude,
+                                       "dest": str(self.root / "reference" / "doc.pdf")})
+            with self.assertRaisesRegex(watches.WatchError, "follow\\.exclude"):
+                watches.validate([bad])
+        bad_link = dict(self.w, follow={"link": "[unclosed", "dest": str(self.root / "reference" / "doc.pdf")})
+        with self.assertRaisesRegex(watches.WatchError, "follow\\.link"):
+            watches.validate([bad_link])
+
+    def test_follow_guards_over_local_http_server(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import threading
+
+        pages = {
+            "/p1": b'<main><a href="/shared.pdf">Site</a><a href="/doc1.pdf">One</a></main>',
+            "/p2": b'<main><a href="/shared.pdf">Site</a><a href="/doc2.pdf">Two</a></main>',
+            "/shared.pdf": b"%PDF-1.4\nSHARED\n",
+            "/doc1.pdf": b"%PDF-1.4\nDOC1\n",
+            "/doc2.pdf": b"%PDF-1.4\nDOC2\n",
+            "/doc1-v2.pdf": b"%PDF-1.4\nDOC1V2\n",
+        }
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = pages.get(self.path)
+                if body is None:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = "http://127.0.0.1:%d" % server.server_address[1]
+        paths = {k: str(self.root / k) for k in ("sessions", "status", "jobs", "projects")}
+        for folder in paths.values():
+            Path(folder).mkdir(exist_ok=True)
+        specs = [
+            dict(self.w, label="p1", url=base + "/p1", dest=str(self.root / "reference" / "p1.html"),
+                 follow={"link": r"\.pdf$", "dest": str(self.root / "reference" / "p1.pdf")}),
+            dict(self.w, label="p2", url=base + "/p2", dest=str(self.root / "reference" / "p2.html"),
+                 follow={"link": r"\.pdf$", "dest": str(self.root / "reference" / "p2.pdf")}),
+        ]
+        status_file = Path(paths["status"]) / "example-session.json"
+        status_file.write_text(json.dumps({
+            "session": "Example Session", "sessionId": SID, "updated": "1970-01-01T00:00:00Z", "watches": specs}))
+
+        def convert(path):
+            return Path(path).read_bytes().decode("latin-1")
+
+        with mock.patch("fleetwatch.memory.doc_corpus.to_markdown", side_effect=convert):
+            watches.run(paths, now=100000, out=io.StringIO(), parked_path=str(self.root / "parked.json"))
+            self.assertFalse((self.root / "reference" / "p1.pdf").exists())
+            self.assertFalse((self.root / "reference" / "p2.pdf").exists())
+            self.assertEqual(watches.load_state(SID)["watches"]["source:p1"]["child"]["flag"], "collision")
+            for spec in specs:
+                spec["follow"]["exclude"] = r"shared\.pdf"
+            status_file.write_text(json.dumps({
+                "session": "Example Session", "sessionId": SID, "updated": "1970-01-01T00:00:00Z", "watches": specs}))
+            watches.run(paths, now=100010, out=io.StringIO(), parked_path=str(self.root / "parked.json"))
+            self.assertEqual((self.root / "reference" / "p1.pdf").read_bytes(), b"%PDF-1.4\nDOC1\n")
+            self.assertEqual((self.root / "reference" / "p2.pdf").read_bytes(), b"%PDF-1.4\nDOC2\n")
+            pages["/p1"] = b'<main><a href="/shared.pdf">Site</a><a href="/doc1-v2.pdf">One v2</a></main>'
+            watches.run(paths, now=100010 + 86400, out=io.StringIO(), parked_path=str(self.root / "parked.json"))
+            self.assertEqual((self.root / "reference" / "p1.pdf").read_bytes(), b"%PDF-1.4\nDOC1\n")
+            self.assertEqual(watches.load_state(SID)["watches"]["source:p1"]["child"]["flag"], "retargeted")
+            watches.ack(SID, "p1")
+            watches.run(paths, now=100010 + 86400 + 10, out=io.StringIO(), parked_path=str(self.root / "parked.json"))
+            self.assertEqual((self.root / "reference" / "p1.pdf").read_bytes(), b"%PDF-1.4\nDOC1V2\n")
+
+    def test_follow_collision_is_per_session_and_leaves_distinct_children_alone(self):
+        paths = {k: str(self.root / k) for k in ("sessions", "status", "jobs", "projects")}
+        for folder in paths.values():
+            Path(folder).mkdir(exist_ok=True)
+        other_sid = "cccc0002-0000-4000-8000-000000000002"
+        other_root = self.root / "other-ref"
+        reg = {"indexes": {
+            "reference": {"group": "general", "owner_session_id": SID,
+                          "docs": [{"path": str(self.root / "reference"), "include": ["**/*.md"]}]},
+            "other": {"group": "general", "owner_session_id": other_sid,
+                      "docs": [{"path": str(other_root), "include": ["**/*.md"]}]},
+        }, "groups": {}}
+        s1_specs = [
+            dict(self.w, label="one", url=self.base + "/one", dest=str(self.root / "reference" / "one.html"),
+                 follow={"link": r"\.pdf(?:\?|$)", "dest": str(self.root / "reference" / "one.pdf")}),
+            dict(self.w, label="two", url=self.base + "/two", dest=str(self.root / "reference" / "two.html"),
+                 follow={"link": r"\.pdf(?:\?|$)", "dest": str(self.root / "reference" / "two.pdf")}),
+            dict(self.w, label="unique", url=self.base + "/unique", dest=str(self.root / "reference" / "unique.html"),
+                 follow={"link": r"\.pdf(?:\?|$)", "dest": str(self.root / "reference" / "unique.pdf")}),
+        ]
+        s2_spec = dict(self.w, label="peer", url=self.base + "/peer", dest=str(other_root / "peer.html"),
+                       follow={"link": r"\.pdf(?:\?|$)", "dest": str(other_root / "peer.pdf")})
+        (Path(paths["status"]) / "example-session.json").write_text(json.dumps({
+            "session": "Example Session", "sessionId": SID, "updated": "1970-01-01T00:00:00Z", "watches": s1_specs}))
+        (Path(paths["status"]) / "peer-session.json").write_text(json.dumps({
+            "session": "Peer Session", "sessionId": other_sid, "updated": "1970-01-01T00:00:00Z", "watches": [s2_spec]}))
+        self.routes["/one"] = (200, b'<main><a href="/shared.pdf?ver=1">S</a></main>')
+        self.routes["/two"] = (200, b'<main><a href="/shared.pdf?ver=2">S</a></main>')
+        self.routes["/unique"] = (200, b'<main><a href="/only.pdf">U</a></main>')
+        self.routes["/peer"] = (200, b'<main><a href="/only.pdf">P</a></main>')
+        self.routes["/shared.pdf?ver=1"] = (200, b"%PDF-1.4\nSHARED\n")
+        self.routes["/only.pdf"] = (200, b"%PDF-1.4\nONLY\n")
+
+        def convert(path):
+            return Path(path).read_bytes().decode("latin-1")
+
+        with mock.patch.object(indexes, "load_registry", return_value=reg), \
+             mock.patch("fleetwatch.memory.doc_corpus.to_markdown", side_effect=convert):
+            watches.run(paths, now=100000, out=io.StringIO(), parked_path=str(self.root / "parked.json"),
+                        fetcher=self.fetcher)
+        self.assertFalse((self.root / "reference" / "one.pdf").exists())
+        self.assertFalse((self.root / "reference" / "two.pdf").exists())
+        self.assertEqual((self.root / "reference" / "unique.pdf").read_bytes(), b"%PDF-1.4\nONLY\n")
+        self.assertEqual((other_root / "peer.pdf").read_bytes(), b"%PDF-1.4\nONLY\n")
+        s1_state = watches.load_state(SID)["watches"]
+        self.assertEqual(s1_state["source:one"]["child"]["flag"], "collision")
+        self.assertEqual(s1_state["source:two"]["child"]["flag"], "collision")
+        self.assertIn("2 follow targets resolve to http://example.com/shared.pdf",
+                      s1_state["source:one"]["child"]["reason"])
+        self.assertEqual(s1_state["source:unique"]["child"]["flag"], "new")
+        self.assertEqual(watches.load_state(other_sid)["watches"]["source:peer"]["child"]["flag"], "new")
+
+    def test_follow_retarget_reverts_cleanly_or_reflags_if_target_shifts_again_after_ack(self):
+        paths = {k: str(self.root / k) for k in ("sessions", "status", "jobs", "projects")}
+        for folder in paths.values():
+            Path(folder).mkdir(exist_ok=True)
+        child_dest = self.root / "reference" / "guide.pdf"
+        w = dict(self.w, label="guide", url=self.base + "/guide",
+                 dest=str(self.root / "reference" / "guide.html"),
+                 follow={"link": r"\.pdf$", "dest": str(child_dest)})
+        (Path(paths["status"]) / "example-session.json").write_text(json.dumps({
+            "session": "Example Session", "sessionId": SID, "updated": "1970-01-01T00:00:00Z", "watches": [w]}))
+        self.routes["/guide"] = (200, b'<main><a href="/a.pdf">A</a></main>')
+        self.routes["/a.pdf"] = (200, b"%PDF-1.4\nA\n")
+        self.routes["/b.pdf"] = (200, b"%PDF-1.4\nB\n")
+        self.routes["/c.pdf"] = (200, b"%PDF-1.4\nC\n")
+
+        def convert(path):
+            return Path(path).read_bytes().decode("latin-1")
+
+        with mock.patch("fleetwatch.memory.doc_corpus.to_markdown", side_effect=convert):
+            watches.run(paths, now=100000, out=io.StringIO(), parked_path=str(self.root / "parked.json"),
+                        fetcher=self.fetcher)
+            self.routes["/guide"] = (200, b'<main><a href="/b.pdf">B</a></main>')
+            watches.run(paths, now=100000 + 86400, out=io.StringIO(), parked_path=str(self.root / "parked.json"),
+                        fetcher=self.fetcher)
+            self.assertEqual(watches.load_state(SID)["watches"]["source:guide"]["child"]["flag"], "retargeted")
+            # Reverting back to a.pdf without ack clears retargeted.
+            self.routes["/guide"] = (200, b'<main><a href="/a.pdf">A</a></main>')
+            watches.run(paths, now=100000 + 2 * 86400, out=io.StringIO(), parked_path=str(self.root / "parked.json"),
+                        fetcher=self.fetcher)
+            self.assertIsNone(watches.load_state(SID)["watches"]["source:guide"]["child"]["flag"])
+            # Retarget to b.pdf, ack it, then shift to c.pdf before next run: reflags retargeted vs stored a.pdf.
+            self.routes["/guide"] = (200, b'<main><a href="/b.pdf">B</a></main>')
+            watches.run(paths, now=100000 + 3 * 86400, out=io.StringIO(), parked_path=str(self.root / "parked.json"),
+                        fetcher=self.fetcher)
+            watches.ack(SID, "guide")
+            self.routes["/guide"] = (200, b'<main><a href="/c.pdf">C</a></main>')
+            watches.run(paths, now=100000 + 3 * 86400 + 10, out=io.StringIO(),
+                        parked_path=str(self.root / "parked.json"), fetcher=self.fetcher)
+            child_ws = watches.load_state(SID)["watches"]["source:guide"]["child"]
+            self.assertEqual(child_ws["flag"], "retargeted")
+            self.assertIn("now links c.pdf, was a.pdf", child_ws["reason"])
+            self.assertEqual(child_dest.read_bytes(), b"%PDF-1.4\nA\n")
 
     def test_follow_unescapes_href_and_blocks_offhost_redirect(self):
         w = dict(self.w, follow={"link": r"current\.pdf", "dest": str(self.root / "reference" / "copy.pdf")})
