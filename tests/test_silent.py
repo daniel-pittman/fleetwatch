@@ -59,6 +59,22 @@ class Rows(unittest.TestCase):
         self.assertIsNone(by["No Cadence"]["silent"])
         self.assertIsNone(by["Fresh One"]["silent"])
 
+    def test_stopped_session_with_cadence_stays_out_of_needs(self):
+        e = Env()
+        self.addCleanup(e.tmp.cleanup)
+        e.reg("Ended Loop", "s1", pid=2 ** 22 + 12345, age=3000)
+        e.status("s1.json", session="Ended Loop", sessionId="s1", updated=iso(-3000), cadence_min=15)
+        view = view_of(e)
+        row, = view["rows"]
+        self.assertFalse(row["r"]["live"])
+        self.assertEqual(row["quiet"], 15)
+        self.assertIsNone(row["silent"])
+        self.assertFalse(row["for_you"])
+        self.assertEqual(view["for_you"], [])
+        with mock.patch.object(notify, "index_items", return_value=[]), \
+                mock.patch.object(notify, "watch_items", return_value=[]):
+            self.assertEqual(notify.observe(e.paths, NOW, ppids=e.ppids), [])
+
     def test_the_header_counts_silent_rows(self):
         from fleetwatch import views
         self.assertEqual(views.needs_parts(view_of(fleet())), [("1 silent", views.RED)])
@@ -107,21 +123,19 @@ class Notifying(unittest.TestCase):
         e.reg("Silent One", "s1")
         n = notify.Notifier(self.cfg(["quiet"]), backend, state={})
 
-        def write(age_min):
+        def write(updated):
             e.status("s1.json", session="Silent One", sessionId="s1", cadence_min=15,
-                     updated=data.datetime.fromtimestamp(NOW + 3600 - age_min * 60, data.LOCAL_TZ).isoformat())
+                     updated=data.datetime.fromtimestamp(updated, data.LOCAL_TZ).isoformat())
         t = NOW + 3600
-        write(5)
-        self.poll(e, n, t)                      # first poll seeds
-        write(50)
-        out = self.poll(e, n, t + 20)
+        write(t - 5 * 60)
+        self.poll(e, n, t)
+        out = self.poll(e, n, t + 46 * 60)
         self.assertEqual([m.text for m in out], ["Silent One has sent no status for a while"])
-        self.assertEqual(self.poll(e, n, t + 40), [])
-        write(5)
-        self.assertEqual(self.poll(e, n, t + 60), [])         # updated: below the line
-        write(50)
-        out = self.poll(e, n, t + 60 + notify.SESSION_LIMIT_S)
-        self.assertEqual(len(out), 1)                           # crossed again
+        self.assertEqual(self.poll(e, n, t + 47 * 60), [])
+        write(t + 48 * 60)
+        self.assertEqual(self.poll(e, n, t + 48 * 60), [])
+        out = self.poll(e, n, t + 94 * 60)
+        self.assertEqual(len(out), 1)
 
     def test_not_sent_when_kinds_omits_quiet(self):
         backend = mock.Mock()
@@ -137,7 +151,7 @@ class Board(unittest.TestCase):
     def test_needs_tab_shows_the_silent_row(self):
         w = World(bare=True)
         w.status("s1.json", session="Silent One", sessionId="s1", updated=standin.iso(-50 * 60), cadence_min=15)
-        w.reg("Silent One", "s1")
+        w.reg("Silent One", "s1", pid=os.getpid())
 
         async def go():
             app = fapp.FleetwatchApp(w.snapshot, interval=3600)

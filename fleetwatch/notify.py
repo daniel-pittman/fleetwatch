@@ -9,7 +9,7 @@ poll and compares them with what it saw before. A notification fires on these tr
     due       one of your dated items is due today (once per item per day) or overdue (once)
     index     an index problem appears, and again once when its failure streak passes the alert limits
     watch     a watch flag appears
-    quiet     a session's status has gone silent past 3x its cadence_min; once per silence, and again
+    quiet     a live session's status has gone silent past 3x its cadence_min; once per silence, and again
               only after the session has updated and gone silent again (off unless listed in kinds)
 
 Nothing already there when the first run starts is announced: that run records what it sees
@@ -198,7 +198,7 @@ def observe(paths, now, ppids=None):
         if x["stuck"] is not None or x["helper_stuck"]:
             items.append(Item("stuck", ("stuck", sid or name), name, sid, "stuck on a prompt"))
         if x["silent"] is not None:
-            items.append(Item("quiet", ("quiet", sid or name), name, sid, data.silent_text(x)))
+            items.append(Item("quiet", ("quiet", sid or name, x["updated"]), name, sid, data.silent_text(x)))
         for text, _since, _tag in x["qs"]:
             items.append(Item("question", ("question", sid or name, _hash(text)), name, sid, text))
         for t in x["tasks"]:
