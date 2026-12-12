@@ -991,6 +991,158 @@ class SourceTests(unittest.TestCase):
             self.assertEqual(watches.load_state(SID)["watches"]["source:rules"]["child"]["target_url"],
                              base + "/rules.pdf?v=2")
 
+    def test_follow_upgrade_from_1120_holds_changed_copy_after_404(self):
+        import hashlib
+        pages = {
+            "/rules": (200, b'<main><a href="/b.pdf">Rules</a></main>'),
+            "/b.pdf": (200, b"%PDF-1.4\nB\n"),
+        }
+        base = self._start_http_server(lambda path: pages.get(path, (404, b"")))
+        paths = {k: str(self.root / k) for k in ("sessions", "status", "jobs", "projects")}
+        for folder in paths.values():
+            Path(folder).mkdir(exist_ok=True)
+        child_dest = self.root / "reference" / "rules.pdf"
+        child_dest.parent.mkdir(parents=True, exist_ok=True)
+        child_dest.write_bytes(b"%PDF-1.4\nA\n")
+        parent_dest = self.root / "reference" / "rules.html"
+        parent_dest.write_bytes(b'<main><a href="/b.pdf">Rules</a></main>')
+        w = dict(self.w, label="rules", url=base + "/rules", dest=str(parent_dest),
+                 follow={"link": r"\.pdf$", "dest": str(child_dest)})
+        (Path(paths["status"]) / "example-session.json").write_text(json.dumps({
+            "session": "Example Session", "sessionId": SID, "updated": "1970-01-01T00:00:00Z", "watches": [w]}))
+        # Legacy 1.12.0 state after storing A then getting 404 on B: no target_url, hash is A, follow_link_hash is B.
+        a_hash = hashlib.sha256(b"%PDF-1.4\nA").hexdigest()
+        b_link_hash = hashlib.sha256((base + "/b.pdf").encode()).hexdigest()
+        doc = watches.empty_state(SID)
+        doc["watches"]["source:rules"] = {
+            "kind": "source", "label": "rules", "state": "unchanged",
+            "changed_at": watches.iso(100000), "fetched_at": watches.iso(100000 + 86400),
+            "due": False, "flag": "changed", "flags": [],
+            "hash": hashlib.sha256(b"Rules").hexdigest(), "events": [],
+            "follow_link_hash": b_link_hash, "link_changed": True,
+            "child": {
+                "label": "rules-follow", "state": "gone",
+                "changed_at": watches.iso(100000), "fetched_at": watches.iso(100000 + 86400),
+                "due": False, "flag": "gone", "hash": a_hash,
+                "size": len(b"%PDF-1.4\nA\n"), "events": [],
+            },
+        }
+        watches.save_state(doc)
+
+        def convert(path):
+            return Path(path).read_bytes().decode("latin-1")
+
+        with mock.patch("fleetwatch.memory.doc_corpus.to_markdown", side_effect=convert):
+            # B recovers with different content: must flag retargeted and hold A until ack.
+            watches.run(paths, now=100000 + 2 * 86400, out=io.StringIO(), parked_path=str(self.root / "parked.json"))
+            self.assertEqual(child_dest.read_bytes(), b"%PDF-1.4\nA\n")
+            child_ws = watches.load_state(SID)["watches"]["source:rules"]["child"]
+            self.assertEqual(child_ws["flag"], "retargeted")
+            self.assertEqual(child_ws["pending_target_url"], base + "/b.pdf")
+            self.assertIsNone(child_ws.get("target_url"))
+
+            # Ack accepts B and the next run replaces A with B.
+            watches.ack(SID, "rules")
+            watches.run(paths, now=100000 + 2 * 86400 + 10, out=io.StringIO(),
+                        parked_path=str(self.root / "parked.json"))
+            self.assertEqual(child_dest.read_bytes(), b"%PDF-1.4\nB\n")
+            child_ws = watches.load_state(SID)["watches"]["source:rules"]["child"]
+            self.assertEqual(child_ws["flag"], "changed")
+            self.assertEqual(child_ws["target_url"], base + "/b.pdf")
+
+    def test_follow_upgrade_from_1120_records_target_when_copy_matches(self):
+        import hashlib
+        pages = {
+            "/rules": (200, b'<main><a href="/a.pdf?v=1">Rules</a></main>'),
+            "/a.pdf?v=1": (200, b"%PDF-1.4\nA\n"),
+        }
+        base = self._start_http_server(lambda path: pages.get(path, (404, b"")))
+        paths = {k: str(self.root / k) for k in ("sessions", "status", "jobs", "projects")}
+        for folder in paths.values():
+            Path(folder).mkdir(exist_ok=True)
+        child_dest = self.root / "reference" / "rules.pdf"
+        child_dest.parent.mkdir(parents=True, exist_ok=True)
+        child_dest.write_bytes(b"%PDF-1.4\nA\n")
+        parent_dest = self.root / "reference" / "rules.html"
+        parent_dest.write_bytes(b'<main><a href="/a.pdf?v=1">Rules</a></main>')
+        w = dict(self.w, label="rules", url=base + "/rules", dest=str(parent_dest),
+                 follow={"link": r"a\.pdf", "dest": str(child_dest)})
+        (Path(paths["status"]) / "example-session.json").write_text(json.dumps({
+            "session": "Example Session", "sessionId": SID, "updated": "1970-01-01T00:00:00Z", "watches": [w]}))
+        # Legacy 1.12.0 state stripped ?v=1 when computing follow_link_hash and stored no target_url.
+        a_hash = hashlib.sha256(b"%PDF-1.4\nA").hexdigest()
+        old_stripped_hash = hashlib.sha256((base + "/a.pdf").encode()).hexdigest()
+        doc = watches.empty_state(SID)
+        doc["watches"]["source:rules"] = {
+            "kind": "source", "label": "rules", "state": "unchanged",
+            "changed_at": watches.iso(100000), "fetched_at": watches.iso(100000),
+            "due": False, "flag": None, "flags": [],
+            "hash": hashlib.sha256(b"Rules").hexdigest(), "events": [],
+            "follow_link_hash": old_stripped_hash,
+            "child": {
+                "label": "rules-follow", "state": "unchanged",
+                "changed_at": watches.iso(100000), "fetched_at": watches.iso(100000),
+                "due": False, "flag": None, "hash": a_hash,
+                "size": len(b"%PDF-1.4\nA\n"), "events": [],
+            },
+        }
+        watches.save_state(doc)
+
+        def convert(path):
+            return Path(path).read_bytes().decode("latin-1")
+
+        with mock.patch("fleetwatch.memory.doc_corpus.to_markdown", side_effect=convert):
+            watches.run(paths, now=100000 + 86400, out=io.StringIO(), parked_path=str(self.root / "parked.json"))
+            child_ws = watches.load_state(SID)["watches"]["source:rules"]["child"]
+            self.assertEqual(child_ws["state"], "unchanged")
+            self.assertIsNone(child_ws["flag"])
+            self.assertEqual(child_ws["target_url"], base + "/a.pdf?v=1")
+
+    def test_follow_upgrade_from_1120_404_first_with_no_copy_stores_normally(self):
+        import hashlib
+        pages = {
+            "/rules": (200, b'<main><a href="/b.pdf">Rules</a></main>'),
+            "/b.pdf": (200, b"%PDF-1.4\nB\n"),
+        }
+        base = self._start_http_server(lambda path: pages.get(path, (404, b"")))
+        paths = {k: str(self.root / k) for k in ("sessions", "status", "jobs", "projects")}
+        for folder in paths.values():
+            Path(folder).mkdir(exist_ok=True)
+        child_dest = self.root / "reference" / "rules.pdf"
+        parent_dest = self.root / "reference" / "rules.html"
+        parent_dest.parent.mkdir(parents=True, exist_ok=True)
+        parent_dest.write_bytes(b'<main><a href="/a.pdf">Rules</a></main>')
+        w = dict(self.w, label="rules", url=base + "/rules", dest=str(parent_dest),
+                 follow={"link": r"\.pdf$", "dest": str(child_dest)})
+        (Path(paths["status"]) / "example-session.json").write_text(json.dumps({
+            "session": "Example Session", "sessionId": SID, "updated": "1970-01-01T00:00:00Z", "watches": [w]}))
+        # Legacy 1.12.0 state after a 404 on first fetch: fetched_at and follow_link_hash set, no saved copy.
+        a_link_hash = hashlib.sha256((base + "/a.pdf").encode()).hexdigest()
+        doc = watches.empty_state(SID)
+        doc["watches"]["source:rules"] = {
+            "kind": "source", "label": "rules", "state": "new",
+            "changed_at": watches.iso(100000), "fetched_at": watches.iso(100000),
+            "due": False, "flag": "new", "flags": [],
+            "hash": hashlib.sha256(b"Rules").hexdigest(), "events": [],
+            "follow_link_hash": a_link_hash,
+            "child": {
+                "label": "rules-follow", "state": "gone",
+                "changed_at": None, "fetched_at": watches.iso(100000),
+                "due": False, "flag": "gone", "hash": None,
+            },
+        }
+        watches.save_state(doc)
+
+        def convert(path):
+            return Path(path).read_bytes().decode("latin-1")
+
+        with mock.patch("fleetwatch.memory.doc_corpus.to_markdown", side_effect=convert):
+            watches.run(paths, now=100000 + 86400, out=io.StringIO(), parked_path=str(self.root / "parked.json"))
+            self.assertEqual(child_dest.read_bytes(), b"%PDF-1.4\nB\n")
+            child_ws = watches.load_state(SID)["watches"]["source:rules"]["child"]
+            self.assertEqual(child_ws["flag"], "new")
+            self.assertEqual(child_ws["target_url"], base + "/b.pdf")
+
     def test_follow_collision_is_per_session_and_leaves_distinct_children_alone(self):
         paths = {k: str(self.root / k) for k in ("sessions", "status", "jobs", "projects")}
         for folder in paths.values():
