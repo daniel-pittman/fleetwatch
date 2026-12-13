@@ -33,7 +33,7 @@ CREDENTIAL_DENIES = ("Read(//proc/**)", "Read(./.git/**)", TEMP_DENY,
 # The first line of private-checkout-comment.txt, which port.py puts above the
 # two agent checkouts of a private repository.
 PRIVATE_CHECKOUT = "# The checkout keeps its credentials on this private repository"
-ACTION_PIN = "anthropics/claude-code-action@b316733c35db57a22f891345e735bf74e2ed4ac8"
+ACTION_PIN = "anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23"
 PORT_PATH = os.path.join(os.path.dirname(__file__), "..", "port.py")
 
 
@@ -1350,6 +1350,10 @@ class ReviewContextStepTests(unittest.TestCase):
         self.assertLess(ids.index("context"), names.index(CONFIG_STEP))
         self.assertLess(names.index(CONFIG_STEP), ids.index("claude-review"))
         self.assertNotIn("if", steps[names.index(CONFIG_STEP)])
+
+    def test_nested_config_restore_uses_base_attributes(self):
+        step = step_by_name(review_job(), CONFIG_STEP)
+        self.assertIn('git --literal-pathspecs --attr-source="$BASE_SHA" restore', step["run"])
 
     def test_a_human_authors_pr_keeps_its_title_and_body(self):
         r, outputs, ctx = self.run_step(FAKE_USER='{"login":"pal","id":30,"type":"User"}')
