@@ -279,10 +279,13 @@ class Snapshot:
         # name the first of two wins, and a helper falls back to its parent.
         self.send_records = {}
         for rows in list(self.sections.values()) + [stale]:
-            for r in rows:
-                found = self.send_records.setdefault(r.get("sessionId"), [])
-                if not any(r is x for x in found):
-                    found.append(r)
+            for row in rows:
+                for r in (row, row.get("terminal_record")):
+                    if r is None:
+                        continue
+                    found = self.send_records.setdefault(r.get("sessionId"), [])
+                    if not any(r is x for x in found):
+                        found.append(r)
         self.grouping = views.Grouping(
             {x["name"]: self.groups.of(x["name"], x["r"]["cwd"], x["r"]["sessionId"]) for x in self.view["rows"]},
             self.groups.names(), fallback=lambda name: self.groups.of(
@@ -3056,7 +3059,7 @@ class FleetwatchApp(ReviewGate, App):
             return None
         about = " ".join(node.head.plain[node.hang:].split()) if question is not None else None
         self.push_screen(
-            SendScreen(name, send_where(tty, sid), resume.short_folder(rec.get("cwd"), 70),
+            SendScreen(name, send_where(tty, sid, self.snapshot.send_records), resume.short_folder(rec.get("cwd"), 70),
                        lambda text: send.deliver(name, pid, sid, tty, text, paths,
                                                  **({"terminal_pid": rec["terminal_pid"], "job_id": rec["job_id"]}
                                                     if rec.get("terminal_pid") is not None else {})), about, check),

@@ -482,9 +482,7 @@ def build_records(paths, now, warnings, ppids=None, failed=None):
 
     records = []
     for r in by_key.values():
-        if id(r) in linked:
-            continue
-        if not isinstance(r["name"], str) or not r["name"]:
+        if id(r) not in linked and (not isinstance(r["name"], str) or not r["name"]):
             continue
         state = (r.get("registry_state") if r["pid_alive"] else None) \
             or r.get("job_state") or r["agent_state"] or r.get("registry_state") or "unknown"
@@ -497,7 +495,9 @@ def build_records(paths, now, warnings, ppids=None, failed=None):
         r["last"] = last
         if r["state_since"] is None:
             r["state_since"] = last
-        records.append(r)
+        # A linked terminal still needs its own state for review sends from its status items.
+        if id(r) not in linked:
+            records.append(r)
     attach_parents(records, read_ps(paths.get("ps") or "ps -axo pid=,ppid=", warnings) if ppids is None else ppids)
     return records
 
