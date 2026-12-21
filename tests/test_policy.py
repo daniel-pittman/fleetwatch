@@ -134,6 +134,11 @@ class PolicyTests(unittest.TestCase):
         self.assertIn("requires macOS", err.getvalue())
         self.assertEqual(self.file.read_bytes(), before)
 
+    def test_sudo_is_macos_only(self):
+        tool = next(tool for tool in dependencies.TOOLS if tool.name == "sudo")
+        self.assertTrue(tool.applies("darwin"))
+        self.assertFalse(tool.applies("linux"))
+
     def test_untrusted_old_content_is_shown(self):
         self.write('enforced = ["old"]\n')
         with mock.patch.object(policy.os, "geteuid", return_value=501):
@@ -283,6 +288,15 @@ class PolicyTests(unittest.TestCase):
         self.assertIn("helper missing", details)
         self.assertIn("yes", details)
         self.assertIn(hashlib.sha256(b"raw key").hexdigest()[:16], details)
+
+    def test_doctor_refuses_symlinked_helper(self):
+        helper = self.root / "helper"
+        helper.symlink_to(self.file)
+        rules = policy.Policy(trusted=True, helper=str(helper))
+        with mock.patch.object(policy, "load", return_value=rules):
+            rows = install_cli.policy_checks()
+        row = next(row for row in rows if row.item == "boundary policy" and row.check == "helper root-owned")
+        self.assertEqual(row.detail, "%s: no" % helper)
 
     def test_doctor_default_has_info_and_no_helper_warning(self):
         rows = install_cli.policy_checks()
