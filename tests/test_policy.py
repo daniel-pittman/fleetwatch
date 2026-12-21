@@ -22,6 +22,9 @@ class PolicyTests(unittest.TestCase):
         self.file = self.root / "policy.toml"
         self.enterContext(mock.patch.object(policy, "_system_path", return_value=self.file))
         self.enterContext(mock.patch.object(policy, "_presence_dir", return_value=self.root / "presence"))
+        # Enforcement runs only on macOS; these tests exercise its mechanics on any CI runner.
+        # A test that checks the off-macOS refusal patches the platform back inside itself.
+        self.enterContext(mock.patch.object(policy.sys, "platform", "darwin"))
         self.env = mock.patch.dict(os.environ, {"FLEETWATCH_POLICY_FILE": str(self.file)})
         self.env.start()
         self.addCleanup(self.env.stop)
