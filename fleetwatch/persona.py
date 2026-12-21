@@ -791,7 +791,7 @@ def cmd_commit(cfg, names, out, read_ids=()):
                 if ident not in found:
                     return fail(out, "usage", "unknown read id " + ident)
         had_pending = False
-        failed = False
+        failed = []
         for mod in cfg["modules"]:
             if names and mod["id"] not in names:
                 continue
@@ -803,7 +803,7 @@ def cmd_commit(cfg, names, out, read_ids=()):
                         _check_state_file(_state_path(folder, mod, kind))
             except PersonaError as exc:
                 emit(out, "FAIL", mod["id"], "(pending " + clean(exc)[:120] + ")")
-                failed = True
+                failed.append(mod["id"])
                 continue
             if pending is None:
                 emit(out, "KEPT", mod["id"], "(no clean read to commit)")
@@ -819,7 +819,7 @@ def cmd_commit(cfg, names, out, read_ids=()):
                     run_module(cfg, mod, "ack", own, base["checked_at"] if base else "", pending["mark"], own_ids)
                 except PersonaError as exc:
                     emit(out, "FAIL", "ack", mod["id"], "(" + clean(exc)[:120] + ")")
-                    failed = True
+                    failed.append(mod["id"])
                     continue
                 pending = {key: value for key, value in pending.items() if key != "mark"}
                 _atomic(path, pending)
@@ -827,7 +827,9 @@ def cmd_commit(cfg, names, out, read_ids=()):
                 os.replace(_state_path(folder, mod, "pending-summaries"), _state_path(folder, mod, "summaries"))
             os.replace(path, _state_path(folder, mod, "baseline"))
             emit(out, "COMMITTED", mod["id"], pending["checked_at"])
-        if not had_pending:
+        if failed:
+            emit(out, "FAIL", "commit", f"{len(failed)} module(s) not committed: {','.join(failed)}")
+        elif not had_pending:
             fail(out, "commit", "nothing pending")
         return 2 if failed or not had_pending else 0
 
