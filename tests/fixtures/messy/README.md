@@ -42,7 +42,21 @@ Transcripts (`status_corpus.py`):
 Index registry (`status_corpus.py`):
 
 - a protected and an unprotected index owned by an old session ID;
-- an index owned by a stopped session with no successor (it must not be flagged).
+- an index owned by a stopped session with no successor (it must not be flagged);
+- an index name with spaces or shell metacharacters: the registry refuses it, recorded as a guard
+  test (`test_invariant_index.py`).
+
+Index data (`index_kit.py`, `index/rollouts.py`):
+
+- a `search_config.yaml` that does not parse, one that is a list, and one that is a scalar;
+- Codex rollouts with a bad timestamp, a missing timestamp, zstd compression (needs `zstd`), a
+  damaged file, and an empty sessions folder.
+
+Names for the scrubber (`index/names.py`):
+
+- "SURNAME, Given-name" entries: plain, a lowercase or capital hyphen part, diacritics in the given
+  name or the surname, in brackets, before a stop. Surnames come from the package's own surname
+  data; given names from an invented syllable pool. Never a list of real people.
 
 Sources and docs (`sources/tree.py`):
 
