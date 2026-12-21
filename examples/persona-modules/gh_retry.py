@@ -27,11 +27,11 @@ def get(path):
         if result is not None and result.returncode == 0:
             return result, False
         if result is not None:
-            error = result.stderr.lower()
+            error = result.stderr.strip().lower()
             status = HTTP_STATUS.search(result.stderr)
             if status and 400 <= int(status.group(1)) < 500:
                 return result, False
-            if not ((status and int(status.group(1)) >= 500) or
+            if not ((status and int(status.group(1)) >= 500) or error == "eof" or error.endswith(": eof") or
                     any(phrase in error for phrase in NETWORK_ERRORS)):
                 return result, False
         if attempt == len(DELAYS):
