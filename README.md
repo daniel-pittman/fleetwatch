@@ -93,14 +93,16 @@ fleetwatch runs five background jobs, as launchd agents on macOS (in `~/Library/
 
 ### Boundary-enforced index groups
 
-`fleetwatch presence enforce GROUP` proposes a root-owned policy change, prints its diff, and
+On macOS, `fleetwatch presence enforce GROUP` proposes a root-owned policy change, prints its diff, and
 uses sudo to stream the final bytes into a root-owned temporary file beside the policy, then
 atomically replace it. `--dry-run` prints the diff without changing the file. Enforcing a group
 also pins its current index names in the policy; `release GROUP` removes those pins.
 Indexes added to the group later, including indexes moved into it by editing the registry, need
 `fleetwatch presence enforce GROUP` again. `fleetwatch index add` warns about an unpinned index,
 and `fleetwatch doctor` lists unpinned indexes in enforced groups.
-`fleetwatch presence enforce --index NAME` pins one index by name.
+`fleetwatch presence enforce --index NAME` pins one index by name under its registry group;
+`fleetwatch presence release --index NAME` removes that pin. On other platforms, enforce
+refuses without changing policy because local presence is unavailable.
 `fleetwatch presence grant GROUP --reader OTHER_GROUP` or `--extra-reader INDEX=SESSION`
 adds read grants for that group; `revoke` removes a grant, and `release` removes enforcement.
 An enforced index lets its owner session read silently only when its process is bound and the

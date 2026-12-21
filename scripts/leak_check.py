@@ -102,7 +102,7 @@ OS_BASICS = {
 _PROGRAM = r"[\"']([A-Za-z][\w.+-]*)"
 PROGRAM_FORMS = [re.compile(rx) for rx in (
     r"\bwhich\(\s*" + _PROGRAM + r"[\"']",
-    r"\b(?:run|run_cmd|Popen|check_output|check_call|call|CompletedProcess|exec\w*)\(\s*\[\s*" + _PROGRAM + r"[\"']",
+    r"\b(?:run|run_cmd|Popen|popen|check_output|check_call|call|CompletedProcess|exec\w*)\(\s*\[\s*" + _PROGRAM + r"[\"']",
     r"\b(?:cmd|argv|default|command)\s*=\s*\[\s*" + _PROGRAM + r"[\"']",
     r"(?:shlex\.split\(\s*os\.environ\.get\(\s*[\"']\w+|environ\.get\(\s*[\"']\w+_CMD)[\"']\s*,\s*" + _PROGRAM
     + r"(?=[\s\"'])",

@@ -119,6 +119,25 @@ class PolicyTests(unittest.TestCase):
             self.assertEqual(policy.main(["enforce", "--index", "other"], io.StringIO(),
                                          io.StringIO(), install), 0)
             self.assertTrue(policy.is_enforced("other", "open"))
+            self.assertEqual(policy.load().enforced_indexes["open"], ["other"])
+            self.assertEqual(policy.main(["release", "--index", "other"], io.StringIO(),
+                                         io.StringIO(), install), 0)
+            self.assertFalse(policy.is_enforced("other", "open"))
+
+    def test_enforce_off_macos_changes_nothing(self):
+        self.write('enforced = []\n')
+        before = self.file.read_bytes()
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(policy.os, "geteuid", return_value=501), \
+                mock.patch.object(policy.sys, "platform", "linux"):
+            self.assertEqual(policy.main(["enforce", "private"], out, err), 1)
+        self.assertIn("requires macOS", err.getvalue())
+        self.assertEqual(self.file.read_bytes(), before)
+
+    def test_sudo_is_macos_only(self):
+        tool = next(tool for tool in dependencies.TOOLS if tool.name == "sudo")
+        self.assertTrue(tool.applies("darwin"))
+        self.assertFalse(tool.applies("linux"))
 
     def test_untrusted_old_content_is_shown(self):
         self.write('enforced = ["old"]\n')
@@ -260,7 +279,7 @@ class PolicyTests(unittest.TestCase):
         self.write("helper")
         rules = policy.Policy(True, frozenset({"private"}), {}, b"raw key", str(self.file), None)
         with mock.patch.object(policy, "load", return_value=rules), \
-                mock.patch.object(policy, "_owned_by_root", return_value=True), \
+                mock.patch.object(presence, "_root_helper", return_value=True), \
                 mock.patch.object(presence, "available", return_value=(False, "helper missing")):
             rows = install_cli.policy_checks()
         details = " ".join(row.detail for row in rows)
@@ -269,6 +288,15 @@ class PolicyTests(unittest.TestCase):
         self.assertIn("helper missing", details)
         self.assertIn("yes", details)
         self.assertIn(hashlib.sha256(b"raw key").hexdigest()[:16], details)
+
+    def test_doctor_refuses_symlinked_helper(self):
+        helper = self.root / "helper"
+        helper.symlink_to(self.file)
+        rules = policy.Policy(trusted=True, helper=str(helper))
+        with mock.patch.object(policy, "load", return_value=rules):
+            rows = install_cli.policy_checks()
+        row = next(row for row in rows if row.item == "boundary policy" and row.check == "helper root-owned")
+        self.assertEqual(row.detail, "%s: no" % helper)
 
     def test_doctor_default_has_info_and_no_helper_warning(self):
         rows = install_cli.policy_checks()

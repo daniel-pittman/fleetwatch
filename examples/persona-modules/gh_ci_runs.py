@@ -12,9 +12,9 @@ import datetime
 import json
 import os
 import re
-import subprocess
 import sys
 import urllib.parse
+from gh_retry import get as gh_request
 
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
 MAX_RUNS = 500
@@ -29,11 +29,10 @@ def die(msg):
 
 def gh_get(path):
     try:
-        p = subprocess.run(["gh", "api", "--method", "GET", path], capture_output=True, text=True,
-                           timeout=60, stdin=subprocess.DEVNULL)
+        p, timed_out = gh_request(path)
     except FileNotFoundError:
         die("gh not found on PATH")
-    except subprocess.TimeoutExpired:
+    if timed_out:
         die("gh api timed out: " + path)
     if p.returncode != 0:
         die("gh api failed (exit %d): %s %s" % (p.returncode, path, p.stderr.strip()[:100]))
@@ -45,17 +44,24 @@ def gh_get(path):
 
 def read_runs(repo, start, limit):
     created = urllib.parse.quote(start.strftime(FMT) + "..*", safe="")
-    runs, total, page = [], None, 1
+    runs, seen, total, page = [], set(), None, 1
     while True:
         body = gh_get("repos/%s/actions/runs?created=%s&per_page=%d&page=%d" % (repo, created, PER_PAGE, page))
         if not isinstance(body, dict) or not isinstance(body.get("workflow_runs"), list) \
                 or not isinstance(body.get("total_count"), int):
             die("unexpected response shape: actions/runs")
         total = body["total_count"]
-        if total > limit or len(runs) + len(body["workflow_runs"]) > limit:
+        if total > limit:
             return None
-        runs.extend(body["workflow_runs"])
-        if not body["workflow_runs"] or len(runs) >= total:
+        for run in body["workflow_runs"]:
+            if not isinstance(run, dict) or type(run.get("id")) is not int:
+                die("malformed workflow run entry")
+            if run["id"] not in seen:
+                seen.add(run["id"])
+                runs.append(run)
+        if len(runs) > limit:
+            return None
+        if not body["workflow_runs"] or len(runs) >= total or len(body["workflow_runs"]) < PER_PAGE:
             break
         page += 1
     if len(runs) < total:
@@ -88,7 +94,7 @@ def main(argv):
     if start < hours_start:
         runs = read_runs(args.repo, start, MAX_RUNS - int(unread_start is not None))
         if runs is None:
-            unread_start, start = start, hours_start
+            unread_start, start = lookback, hours_start
     if runs is None:
         runs = read_runs(args.repo, hours_start, MAX_RUNS)
         if runs is None:
