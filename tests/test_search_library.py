@@ -402,6 +402,19 @@ class Errors(unittest.TestCase):
         with self.assertRaises(IndexStale):
             ix.search("ferry")
 
+    def test_show_and_show_around_refuse_an_unpublished_refresh(self):
+        from fleetwatch.memory import session_search
+        d = make_index(self.tmp.name, "show-pending", HARBOR)
+        engine.Index(d).build()
+        marker = d / "state" / "build-pending"
+        marker.parent.mkdir(parents=True)
+        marker.write_text('{"build_id": "unpublished", "fingerprint": "fp1"}')
+        for argv in (["show", "Saa11bb-EX-0001"],
+                     ["show", "Saa11bb-EX-0001", "--around", "1"]):
+            with self.subTest(argv=argv), self.assertRaises(SystemExit) as cm:
+                session_search.run(d, d, argv=argv)
+            self.assertIn("unfinished refresh", str(cm.exception))
+
     def test_no_silent_tfidf_fallback(self):
         d = make_index(self.tmp.name, "st", HARBOR)
         cfg = (d / "search_config.yaml").read_text().replace("backend: tfidf",
