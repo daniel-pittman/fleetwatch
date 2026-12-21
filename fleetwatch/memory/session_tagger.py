@@ -369,12 +369,21 @@ def corpus_file(r, corpus_dir, rules=DEFAULT_RULES):
         "%s.%s.md" % (r["id"], r["sender_kind"]))
 
 
-def write_corpus(records, cache, tc, corpus_dir, rules=DEFAULT_RULES, *, replaced=None):
+def write_corpus(records, cache, tc, corpus_dir, rules=DEFAULT_RULES, *, replaced=None,
+                 before_write=None):
     """Write one file per exchange; returns (n_records, n_changed). Files for exchanges that
     no longer exist are removed. Only a file whose text changed is touched. Day folders are
     local dates in rules.tz, which --level and date probes depend on. When supplied,
-    `replaced` collects the paths whose existing text was overwritten."""
-    wanted, changed = set(), 0
+    `replaced` collects the paths whose existing text was overwritten, and `before_write`
+    runs once immediately before the first file write or removal."""
+    wanted, changed, marked = set(), 0, False
+
+    def mark():
+        nonlocal marked
+        if not marked and before_write is not None:
+            before_write()
+            marked = True
+
     for i, r in enumerate(records):
         prev_id = records[i - 1]["id"] if i else None
         next_id = records[i + 1]["id"] if i + 1 < len(records) else None
@@ -388,6 +397,7 @@ def write_corpus(records, cache, tc, corpus_dir, rules=DEFAULT_RULES, *, replace
         text = render(r, prev_id, next_id, t, tc, rules)
         exists = path.exists()
         if not exists or path.read_text() != text:
+            mark()
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
             if exists and replaced is not None:
@@ -396,6 +406,7 @@ def write_corpus(records, cache, tc, corpus_dir, rules=DEFAULT_RULES, *, replace
     if corpus_dir.exists():
         for p in corpus_dir.rglob("*.md"):
             if p not in wanted:
+                mark()
                 p.unlink()
                 changed += 1
     return len(records), changed

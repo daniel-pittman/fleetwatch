@@ -677,9 +677,28 @@ class Index:
             return True
 
     def build_marker(self):
-        """Present from just before an engine build until it succeeds: a failed build leaves
-        it, so the next refresh rebuilds even when the corpus has not changed since."""
+        """Present from just before any corpus write until the matching engine build succeeds:
+        a crash or failed build leaves it, so search warns or refuses stale data and the next
+        refresh rebuilds even when the corpus has not changed since."""
         return self.state / "build-pending"
+
+    @staticmethod
+    def marker_is_additive_only(marker):
+        try:
+            return bool(json.loads(marker.read_text()).get("additive_only"))
+        except (OSError, ValueError, AttributeError):
+            return False
+
+    def write_build_marker(self, identity, additive_only=False):
+        """Write state/build-pending atomically so a crash never leaves a half-written file."""
+        self.state.mkdir(parents=True, exist_ok=True)
+        marker = self.build_marker()
+        doc = dict(identity, started=now_iso())
+        if additive_only:
+            doc["additive_only"] = True
+        tmp = marker.with_name(marker.name + ".tmp")
+        tmp.write_text(json.dumps(doc) + "\n")
+        os.replace(tmp, marker)
 
     @staticmethod
     def build_identity(data):
@@ -700,18 +719,21 @@ class Index:
 
     def finish_build(self, marker, identity):
         self.build_rules_file().write_text(json.dumps({"fingerprint": identity["fingerprint"]}))
-        marker.unlink()
+        marker.unlink(missing_ok=True)
 
-    def build_if(self, needed):
+    def build_if(self, needed, *, additive_only=False, prior_pending=None, pending_identity=None):
         """Build when `needed` or when an earlier build failed. Returns (built, seconds, line,
         retried) and raises what build() raises, leaving the marker for the next run."""
         marker = self.build_marker()
-        retried = marker.exists() and not self.published_since(marker)
+        retried = (marker.exists() and not self.published_since(marker)
+                   if prior_pending is None else prior_pending)
         if not (needed or retried):
             return False, 0, "", False
-        self.state.mkdir(parents=True, exist_ok=True)
-        identity = {"build_id": secrets.token_hex(16), "fingerprint": self.rules_fingerprint()}
-        marker.write_text(json.dumps(dict(identity, started=now_iso())) + "\n")
+        identity = pending_identity or {
+            "build_id": secrets.token_hex(16),
+            "fingerprint": self.rules_fingerprint(),
+        }
+        self.write_build_marker(identity, additive_only=additive_only)
         build_s, line = self.build()
         self.finish_build(marker, identity)
         return True, build_s, line, retried
@@ -847,6 +869,19 @@ class Index:
         t0 = time.time()
         private_dirs(ROOT, self.dir)
         self.state.mkdir(parents=True, exist_ok=True)
+        marker = self.build_marker()
+        prior_pending = marker.exists() and not self.published_since(marker)
+        prior_stale = prior_pending and not self.marker_is_additive_only(marker)
+        pending_identity = [None]
+
+        def mark_pending():
+            if pending_identity[0] is None:
+                pending_identity[0] = {
+                    "build_id": secrets.token_hex(16),
+                    "fingerprint": self.rules_fingerprint(),
+                }
+                self.write_build_marker(pending_identity[0], additive_only=False)
+
         info = dict(index=self.name, started=now_iso())
         cfgd = self.defaults
         records, skipped, st = self.transcripts(full=opts.full, plan=plan)
@@ -902,7 +937,8 @@ class Index:
         if st["new"] or st.get("removed") or orphaned or unwritten or tag_stats["tagged"] \
                 or rescrubbed or withheld_tags or rules_changed or opts.full or not corpus_session.exists():
             n_live, sess_changed = session_tagger.write_corpus(live, cache, self.tc, corpus_session,
-                                                               PARSE_RULES, replaced=replaced)
+                                                               PARSE_RULES, replaced=replaced,
+                                                               before_write=mark_pending)
         withheld_text = any(r.get("withheld") and p in replaced for p, r in paths)
         beat()
         t_write = time.time()
@@ -919,7 +955,8 @@ class Index:
             docs = doc_corpus.convert_docs(specs, self.dir / "corpus" / "docs",
                                            self.state / "docs-manifest.json", self.scanner,
                                            full=opts.full, opts=self.doc_options(), root=self.dir,
-                                           missing_hold_s=SETTINGS.docs_missing_hold_hours * 3600)
+                                           missing_hold_s=SETTINGS.docs_missing_hold_hours * 3600,
+                                           before_write=mark_pending)
         beat()
         t_docs = time.time()
         if st["new"] or st.get("removed") or docs["changed"] or docs["removed"] or docs.get("dropped"):
@@ -928,10 +965,18 @@ class Index:
         changed = sess_changed + len(docs["changed"]) + len(docs["removed"])
         beat()
         has_corpus = n_live > 0 or bool(docs["changed"]) or docs["unchanged"] > 0 or docs.get("held", 0) > 0
+        unsafe_old_db = bool(
+            st.get("removed") or withheld_text or withheld_tags or rescrubbed or orphaned
+            or docs["removed"] or rules_changed or st.get("dropped_new") or docs.get("dropped")
+        )
         if has_corpus:
             try:
                 built, build_s, idx_line, retried = self.build_if(
-                    changed or opts.build or rules_changed or not self.index_file.exists())
+                    changed or opts.build or rules_changed or not self.index_file.exists(),
+                    additive_only=not unsafe_old_db and not prior_stale,
+                    prior_pending=prior_pending,
+                    pending_identity=pending_identity[0],
+                )
             except BaseException:
                 # The old index still holds what this run removed or scrubbed: a session that
                 # left, a corpus file no live record backs, withheld or rescrubbed records, an
@@ -944,13 +989,13 @@ class Index:
                 # rules redact. A run that only added exchanges, grew one, or added or updated
                 # documents under the same rules keeps the old index: it is older than the
                 # corpus, never wider, and the next refresh rebuilds it.
-                if (st.get("removed") or withheld_text or withheld_tags or rescrubbed or orphaned
-                        or docs["removed"] or rules_changed or st.get("dropped_new") or docs.get("dropped")):
+                if unsafe_old_db:
                     self.index_file.unlink(missing_ok=True)
                 raise
         else:
             if self.index_file.exists():
                 self.index_file.unlink()
+            marker.unlink(missing_ok=True)
             built, build_s, idx_line, retried = False, 0, "", False
         info.update(
             finished=now_iso(), wall_s=round(time.time() - t0, 1),
@@ -1016,21 +1061,54 @@ class Index:
         # by the Session: line its header carries, not by its name.
         header = re.compile(r"(?m)^Session: %s$" % re.escape(sid))
         n_files = 0
+        marker = self.build_marker()
+        prior_pending = marker.exists() and not self.published_since(marker)
+        pending_identity = [None]
+
+        def mark_pending():
+            if pending_identity[0] is None:
+                pending_identity[0] = {
+                    "build_id": secrets.token_hex(16),
+                    "fingerprint": self.rules_fingerprint(),
+                }
+                self.write_build_marker(pending_identity[0], additive_only=False)
+
         corpus = self.dir / "corpus" / "session"
         for f in sorted(corpus.rglob("*.md")) if corpus.exists() else []:
             if header.search(f.read_text().partition("\n\n## ")[0]):
+                mark_pending()
                 f.unlink()
                 n_files += 1
-        built, build_s, _line, _retried = self.build_if(bool(n_files or ids))
+        built, build_s, _line, _retried = self.build_if(
+            bool(n_files or ids), additive_only=False,
+            prior_pending=prior_pending, pending_identity=pending_identity[0])
         return dict(index=self.name, session=sid, stored_files=stored, exchanges=len(ids),
                     corpus_files=n_files, tags=n_tags, built=built, build_s=build_s)
 
     def index_now(self, path, opts):
         t0 = time.time()
+        marker = self.build_marker()
+        prior_pending = marker.exists() and not self.published_since(marker)
+        prior_stale = prior_pending and not self.marker_is_additive_only(marker)
+        pending_identity = [None]
+
+        def mark_pending():
+            if pending_identity[0] is None:
+                pending_identity[0] = {
+                    "build_id": secrets.token_hex(16),
+                    "fingerprint": self.rules_fingerprint(),
+                }
+                self.write_build_marker(pending_identity[0], additive_only=False)
+
         docs = doc_corpus.convert_docs(self.docs_specs(), self.dir / "corpus" / "docs",
                                        self.state / "docs-manifest.json", self.scanner, only=path,
-                                       opts=self.doc_options(), root=self.dir)
-        built, build_s, _line, _retried = self.build_if(bool(docs["changed"] or docs["removed"]))
+                                       opts=self.doc_options(), root=self.dir,
+                                       before_write=mark_pending)
+        unsafe = bool(docs["removed"] or docs.get("dropped"))
+        built, build_s, _line, _retried = self.build_if(
+            bool(docs["changed"] or docs["removed"]),
+            additive_only=not unsafe and not prior_stale,
+            prior_pending=prior_pending, pending_identity=pending_identity[0])
         return dict(index=self.name, path=path, reconverted=docs["changed"],
                     unchanged=docs["unchanged"], errors=docs["errors"], built=built,
                     build_s=build_s, wall_s=round(time.time() - t0, 1))
@@ -1873,48 +1951,62 @@ def _run_all(reg, names, opts, caller=None, helping=None):
             if mark:
                 write_run_marker(started_ns, time.time(), done, error=str(e) or type(e).__name__)
             raise
-    if mark:
-        write_run_marker(started_ns, None, done, routing_s=routing_s, left=names)
     failed, skipped = [], []
-    for i, name in enumerate(names):
+    closed = False
+    error = None
+    try:
         if mark:
-            write_run_marker(started_ns, None, done, routing_s=routing_s, current=name, left=names[i + 1:])
-        if helping:
-            running = read_run_marker()
-            if name not in _marker_left(running) or running.get("started") != helping["started"]:
-                print("[%s] the running refresh run has reached it; skipped" % name, flush=True)
+            write_run_marker(started_ns, None, done, routing_s=routing_s, left=names)
+        for i, name in enumerate(names):
+            if mark:
+                write_run_marker(started_ns, None, done, routing_s=routing_s, current=name, left=names[i + 1:])
+            if helping:
+                running = read_run_marker()
+                if name not in _marker_left(running) or running.get("started") != helping["started"]:
+                    print("[%s] the running refresh run has reached it; skipped" % name, flush=True)
+                    skipped.append(name)
+                    continue
+            if mark and not (getattr(opts, "full", False) or getattr(opts, "build", False)) \
+                    and refreshed_since(name, started_ns):
+                print("[%s] refreshed by another run since this run started; skipped" % name, flush=True)
                 skipped.append(name)
                 continue
-        if mark and not (getattr(opts, "full", False) or getattr(opts, "build", False)) \
-                and refreshed_since(name, started_ns):
-            print("[%s] refreshed by another run since this run started; skipped" % name, flush=True)
-            skipped.append(name)
-            continue
-        entry = current_entry(reg, name)
-        if entry is None:
-            print("[%s] removed from the registry since this run started; skipped" % name, flush=True)
-            skipped.append(name)
-            continue
-        # The run was checked against the trust guard when it started; an index moved into a
-        # protected group since then is checked again before it is touched.
-        if agent and fleetwatch_settings.is_protected(entry.get("group"), protected_groups_now()):
-            print("[%s] refused: its group is protected and an agent started this run; skipped"
-                  % name, flush=True)
-            skipped.append(name)
-            continue
-        res = run_one(dict(reg, indexes=dict(reg["indexes"], **{name: entry})), name, opts)
-        if res == SKIPPED:
-            skipped.append(name)
-        elif res:
-            record_streak(name, None)
-            if refreshed_since(name, started_ns):
-                done.append(name)
+            entry = current_entry(reg, name)
+            if entry is None:
+                print("[%s] removed from the registry since this run started; skipped" % name, flush=True)
+                skipped.append(name)
+                continue
+            # The run was checked against the trust guard when it started; an index moved into a
+            # protected group since then is checked again before it is touched.
+            if agent and fleetwatch_settings.is_protected(entry.get("group"), protected_groups_now()):
+                print("[%s] refused: its group is protected and an agent started this run; skipped"
+                      % name, flush=True)
+                skipped.append(name)
+                continue
+            res = run_one(dict(reg, indexes=dict(reg["indexes"], **{name: entry})), name, opts)
+            if res == SKIPPED:
+                skipped.append(name)
+            elif res:
+                record_streak(name, None)
+                if refreshed_since(name, started_ns):
+                    done.append(name)
+            else:
+                failed.append(name)
+                record_streak(name, last_error(name))
+        t_end = time.time()
+        if mark:
+            write_run_marker(started_ns, t_end, done, routing_s=routing_s)
+            closed = True
+    except BaseException as e:
+        if isinstance(e, SystemExit):
+            error = "interrupted (exit %s)" % e.code if e.code else "interrupted"
         else:
-            failed.append(name)
-            record_streak(name, last_error(name))
-    t_end = time.time()
-    if mark:
-        write_run_marker(started_ns, t_end, done, routing_s=routing_s)
+            error = str(e) or type(e).__name__
+        raise
+    finally:
+        if mark and not closed:
+            write_run_marker(started_ns, time.time(), done, routing_s=routing_s,
+                             error=error or "interrupted")
     total_s = round(t_end - started, 1)
     print("=== run finished %s: %d ok, %d skipped, %d failed%s (total %.1fs, routing %.1fs)" % (
         now_iso(), len(names) - len(failed) - len(skipped), len(skipped), len(failed),

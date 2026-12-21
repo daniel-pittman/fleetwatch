@@ -27,7 +27,7 @@ class IndexMissing(SearchError):
 
 
 class IndexStale(SearchError):
-    """The index was built by a version of the engine with another schema."""
+    """The index was built under an older schema or its corpus changed before a rebuild finished."""
 
 
 class ModelMismatch(SearchError):

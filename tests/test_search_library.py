@@ -356,6 +356,34 @@ class Errors(unittest.TestCase):
         with self.assertRaises(IndexStale):
             ix.search("ferry")
 
+    def test_build_pending_marker_raises_index_stale(self):
+        import json
+        d = make_index(self.tmp.name, "pending", HARBOR)
+        ix = engine.Index(d)
+        identity = {"build_id": "abc123", "fingerprint": "fp1"}
+        with mock.patch.dict(os.environ, {engine.REFRESH_BUILD_ENV: json.dumps(identity)}):
+            ix.build()
+        marker = d / "state" / "build-pending"
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        # Unmatched pending marker raises IndexStale.
+        marker.write_text(json.dumps({"build_id": "other", "fingerprint": "fp1"}))
+        with self.assertRaises(IndexStale):
+            ix.search("ferry")
+        # Legacy plain-text marker also raises IndexStale.
+        marker.write_text("2026-04-01T10:00:00Z\n")
+        with self.assertRaises(IndexStale):
+            ix.search("ferry")
+        # Additive-only marker with different privacy rules fingerprint still raises IndexStale.
+        marker.write_text(json.dumps({"build_id": "other", "fingerprint": "fp2", "additive_only": True}))
+        with self.assertRaises(IndexStale):
+            ix.search("ferry")
+        # Additive-only marker under matching privacy rules remains searchable.
+        marker.write_text(json.dumps({"build_id": "other", "fingerprint": "fp1", "additive_only": True}))
+        self.assertTrue(ix.search("ferry").results)
+        # Marker whose identity matches published refresh_build is not stale.
+        marker.write_text(json.dumps(identity))
+        self.assertTrue(ix.search("ferry").results)
+
     def test_no_silent_tfidf_fallback(self):
         d = make_index(self.tmp.name, "st", HARBOR)
         cfg = (d / "search_config.yaml").read_text().replace("backend: tfidf",
