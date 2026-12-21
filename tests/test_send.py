@@ -1850,7 +1850,7 @@ class Board(AppWorld):
             self.assertEqual(seen[0][0], seen[1][0])
             self.assertEqual(seen[0][2], seen[1][2])
             self.assertNotEqual(seen[0][1], seen[1][1], "the destination line is what tells them apart")
-            self.assertEqual([x[1] for x in seen], ["to %s · %s" % (where[s][1][5:], s[:8]) for s in (a, b)])
+            self.assertEqual([x[1] for x in seen], ["to %s · %s" % (where[s][1][5:], s[:10]) for s in (a, b)])
         self.drive_tab("2", body)
         self.assertEqual([c["argv"][1] for c in self.rig.calls()], [TTY, TTY, self.TTY2, self.TTY2])
 
