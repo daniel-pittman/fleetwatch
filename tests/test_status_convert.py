@@ -62,8 +62,9 @@ class StatusConvert(Tree):
         self.assertEqual(self.doc()["upcoming"], [])
 
     def test_custom_kind_and_missing_since_gets_current_time(self):
-        self.assertEqual(self.command("question", "add", "Review proposal?")[0], 0)
-        item_id = self.doc()["questions"][0]["id"]
+        item_id = "abcd1234"
+        self.status("sample-project.json", session="Sample Project", sessionId="sample-sid",
+                    questions=[{"q": "Review proposal?", "id": item_id}])
         code, _, err = self.command("question", "to-todo", item_id, "--due", "2026-12-18",
                                     "--kind", "meeting")
         self.assertEqual(code, 0, err)

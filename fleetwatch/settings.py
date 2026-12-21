@@ -24,7 +24,7 @@ it, because a guess could scrub less than you asked for or rename every stored e
                                       # show. `--once` and `--json` keep their own --horizon window
 
     [status]
-    waiting_phrases = ["waiting on you"] # case-insensitive phrases in working_on; [] disables warnings
+    waiting_phrases = ["awaiting signoff"] # case-insensitive phrases in working_on; [] disables warnings
 
     [hooks]                            # settings for hooks wired in the agent tool
     status_question = true             # Stop: remind the agent to record its question, default true
@@ -348,30 +348,53 @@ DEFAULT_WAITING_PHRASES = ("waiting on you", "waiting for you", "needs your", "y
                            "your ok", "your approval")
 
 
-def waiting_phrases(raw=None):
+def waiting_phrases(raw=None, *, err=None):
     """Configured status wait phrases, extending the defaults; [] disables matching."""
     raw = load() if raw is None else raw
     table = raw.get("status")
-    value = table.get("waiting_phrases") if isinstance(table, dict) else None
+    if not isinstance(table, dict) or "waiting_phrases" not in table:
+        return DEFAULT_WAITING_PHRASES
+    value = table["waiting_phrases"]
     if value == []:
         return ()
     if not isinstance(value, list) or not all(isinstance(p, str) and p.strip() for p in value):
+        print("fleetwatch: warning: status.waiting_phrases must be a list of nonempty strings, "
+              "using the defaults", file=err if err is not None else sys.stderr)
         return DEFAULT_WAITING_PHRASES
     return DEFAULT_WAITING_PHRASES + tuple(p.strip() for p in value)
 
 
-def untracked_wait(doc, raw=None):
-    """True when working_on asks the person to act without an upcoming item or question."""
+def untracked_wait(doc, raw=None, *, err=None):
+    """Count the same done decisions as the board, including local holds on legacy items."""
+    import time
+    from . import config, data, holds
+
     working = doc.get("working_on")
-    open_items = any(isinstance(item, dict) and not item.get("done") and not item.get("done_at")
-                     for item in (doc.get("upcoming") or ()))
-    questions = any((question.strip() if isinstance(question, str) else
-                     question.get("q", "").strip() if isinstance(question, dict)
-                     and isinstance(question.get("q"), str) else "")
-                    for question in (doc.get("questions") or ()))
-    return (isinstance(working, str) and not open_items and not questions
-            and any(re.search(r"(?<!\w)" + re.escape(phrase) + r"(?!\w)", working, re.IGNORECASE)
-                    for phrase in waiting_phrases(raw)))
+    if not isinstance(working, str) or not any(
+            re.search(r"(?<!\w)" + re.escape(phrase) + r"(?!\w)", working, re.IGNORECASE)
+            for phrase in waiting_phrases(raw, err=err)):
+        return False
+    if data.items_of(doc.get("questions")):
+        return False
+    local = None
+    now = time.time()
+    upcoming = doc.get("upcoming")
+    for item in upcoming if isinstance(upcoming, list) else []:
+        if not isinstance(item, dict) or item.get("done") or item.get("done_at"):
+            continue
+        if data.status_item_hold(item, now):
+            return False  # A file snooze supersedes any local done mark.
+        if local is None:
+            local = holds.Holds(config.load_state()[0].get("holds"))
+        try:
+            legacy = data.item_key(doc.get("sessionId"), data.parse_upcoming_item(item))
+        except (ValueError, TypeError, OverflowError):
+            continue
+        key = data.hold_key(doc.get("session"), item) if item.get("id") else legacy
+        local.aliases[key] = legacy
+        if local.status(key, now) != (holds.DONE, None):
+            return False
+    return True
 
 
 def is_protected(group, protected):

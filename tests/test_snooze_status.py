@@ -104,14 +104,14 @@ class HoldFields(unittest.TestCase):
 
     def test_full_rewrite_keeps_holds_by_id_after_text_and_date_change(self):
         old = {"upcoming": [{"id": "aaaa1111", "what": "Review draft", "due": "2026-12-10",
-                             "kind": "todo", "snoozed_until": "2026-12-20"},
+                             "kind": "todo", "snoozed_until": "2099-12-20"},
                             {"id": "bbbb2222", "what": "Send plan", "due": "2026-12-11",
                              "kind": "todo", "done_at": "2026-12-07T10:00:00-07:00"}]}
         new = write_status.validate({"upcoming": [
             {"id": "aaaa1111", "what": "Review revised draft", "due": "2026-12-15"},
             {"id": "bbbb2222", "what": "Send plan", "due": "2026-12-12"}]})
         write_status.carry_ids(old, new)
-        self.assertEqual(new["upcoming"][0]["snoozed_until"], "2026-12-20")
+        self.assertEqual(new["upcoming"][0]["snoozed_until"], "2099-12-20")
         self.assertEqual(new["upcoming"][1]["done_at"], "2026-12-07T10:00:00-07:00")
 
     def test_full_rewrite_drops_expired_snooze(self):
@@ -143,7 +143,11 @@ class HoldFields(unittest.TestCase):
              "snoozed_until": "2000-01-01"}]}
         out = io.StringIO()
         status._show(doc, out, False)
-        self.assertNotIn("snoozed by you", out.getvalue())
+        self.assertNotIn("snoozed", out.getvalue())
+        out = io.StringIO()
+        status._show(doc, out, True)
+        self.assertNotIn("snoozed_until", json.loads(out.getvalue())["upcoming"][0])
+        self.assertIn("snoozed_until", doc["upcoming"][0])
 
     def test_status_show_text_handles_null_upcoming(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -168,16 +172,16 @@ class HoldFields(unittest.TestCase):
     def test_status_show_names_held_items_and_unsnooze_clears_field(self):
         doc = {"session": "Sample Project", "sessionId": "sample-sid", "upcoming": [
             {"id": "aaaa1111", "what": "Review draft", "due": "2026-12-10",
-             "snoozed_until": "2026-12-20"},
+             "snoozed_until": "2099-12-20"},
             {"id": "bbbb2222", "what": "Send plan", "due": "2026-12-11",
              "done_at": "2026-12-07T10:00:00-07:00"}]}
         out = io.StringIO()
         status._show(doc, out, False)
-        self.assertIn("snoozed by you until 2026-12-20", out.getvalue())
-        self.assertIn("marked done by you 2026-12-07", out.getvalue())
+        self.assertIn("snoozed until 2099-12-20", out.getvalue())
+        self.assertIn("marked done 2026-12-07", out.getvalue())
         json_out = io.StringIO()
         status._show(doc, json_out, True)
-        self.assertIn("snoozed by you until 2026-12-20", json_out.getvalue())
+        self.assertIn("snoozed until 2099-12-20", json_out.getvalue())
         args = status.parser().parse_args(["todo", "edit", "aaaa1111", "--unsnooze"])
         status._edit_todo(doc["upcoming"], args)
         self.assertNotIn("snoozed_until", doc["upcoming"][0])

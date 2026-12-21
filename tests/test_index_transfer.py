@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,7 +13,7 @@ import yaml
 
 os.environ.setdefault("FLEETWATCH_NO_MIGRATE", "1")
 
-from fleetwatch import index_cli, indexes, policy, settings  # noqa: E402
+from fleetwatch import data, index_cli, index_orphans, indexes, policy, search_cmd, settings, status, write_status  # noqa: E402
 from fleetwatch.memory import refresh  # noqa: E402
 from tests.test_presence_guard import standin  # noqa: E402
 
@@ -22,7 +23,7 @@ NEW = "cc33dd44-0000-4000-8000-000000000002"
 THIRD = "ee55ff66-0000-4000-8000-000000000003"
 
 
-class IndexTransfer(unittest.TestCase):
+class RegistryFixture(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -81,6 +82,8 @@ class IndexTransfer(unittest.TestCase):
     def result(self):
         return yaml.safe_load(self.file.read_text())["indexes"]["widget"]
 
+
+class IndexTransfer(RegistryFixture):
     def test_owner_session_transfers_and_preserves_fields(self):
         code, out, err = self.run_transfer("--add-transcripts", OLD)
         self.assertEqual((code, err), (0, ""))
@@ -330,3 +333,148 @@ class IndexTransfer(unittest.TestCase):
         code, _, err = self.run_transfer()
         self.assertEqual(code, 3)
         self.assertIn("exactly one registry.d entry", err)
+
+
+class Takeover(RegistryFixture):
+    def setUp(self):
+        super().setUp()
+        self.folder = self.home / "status"
+        self.folder.mkdir()
+        self.path = self.folder / "widget-review.json"
+        self.projects = self.home / "projects"
+        (self.projects / "example").mkdir(parents=True)
+        self.enterContext(mock.patch.dict(os.environ, {
+            "FLEETWATCH_STATUS_DIR": str(self.folder), "FLEETWATCH_PROJECTS_DIR": str(self.projects)}))
+        self.who = indexes.Caller("session", ("Widget Review", NEW))
+        self.path.write_text(json.dumps({"session": "Widget Review", "sessionId": OLD}))
+
+    def login(self, sid):
+        path = self.projects / "example" / (sid + ".jsonl")
+        path.write_text(json.dumps({"type": "session-owner", "via": "login", "sessionId": sid,
+                                    "forkedFrom": {"sessionId": OLD}}) + "\n")
+        return path
+
+    def update(self, payload=None, preview=False):
+        out, err = io.StringIO(), io.StringIO()
+        if payload is not None:
+            code = write_status.run(["--dry-run"] if preview else [], io.StringIO(json.dumps(payload)), out, err,
+                                    ppids={}, start_pid=990002)
+        else:
+            code = status.run(["working-on", "Check the draft"], out, err, ppids={}, start_pid=990002)
+        self.assertEqual(code, 0, err.getvalue())
+        return out.getvalue() + err.getvalue()
+
+    def questions(self):
+        return json.loads(self.path.read_text()).get("questions", [])
+
+    def diagnostics(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(index_cli.main(["status"]), 0)
+        return output.getvalue(), " ".join(row.detail for row in index_orphans.doctor_checks())
+
+    def test_login_takeover_never_moves_indexes_and_only_explicit_transfers_clear_questions(self):
+        self.login(NEW)
+        protected = self.file.with_name("grades.yaml")
+        protected.write_text(yaml.safe_dump({"indexes": {"grades": dict(self.entry, group="ferpa")}}))
+        before = self.file.read_bytes(), protected.read_bytes()
+        output = self.update()
+        self.assertIn("/login continuation", output)
+        self.assertIn("group ferpa", output)
+        self.assertIn("owner must run this at a terminal", output)
+        self.assertIn("group work", output)
+        self.assertEqual((self.file.read_bytes(), protected.read_bytes()), before)
+        questions = self.questions()
+        self.assertEqual(len(questions), 2)
+        self.update({"questions": [], "taken_over_from": [THIRD]})
+        self.assertEqual(self.questions(), questions)
+        self.assertEqual(json.loads(self.path.read_text())["taken_over_from"], [OLD])
+        for report in self.diagnostics():
+            self.assertIn("Widget Review took over", report)
+            self.assertIn("index transfer grades", report)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(search_cmd.main(["--index", "grades", "draft"]), 3)
+        self.assertIn("owned by your previous session ID " + OLD, err.getvalue())
+        for question in questions:
+            argv = shlex.split(question["q"].split(": ", 1)[1])
+            self.assertIn(shlex.join(argv), output)
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                self.assertEqual(index_cli.main(argv[2:]), 3 if argv[3] == "grades" else 0)
+        self.assertEqual(self.result()["owner_session_id"], NEW)
+        self.assertEqual(protected.read_bytes(), before[1])
+        self.assertEqual(len(self.questions()), 1)
+        self.who = indexes.Caller("owner")
+        index_cli.transfer_index("grades", THIRD)
+        self.assertEqual(len(self.questions()), 1)
+        index_cli.transfer_index("grades", NEW)
+        self.assertEqual(self.questions(), [])
+        for report in self.diagnostics():
+            self.assertNotIn("orphaned", report)
+
+    def test_full_takeover_and_next_write_reconcile_ownership(self):
+        before = self.file.read_bytes()
+        payload = {"taken_over_from": [THIRD]}
+        self.assertEqual(write_status.validate(payload), {})
+        self.assertIn("index transfer widget", self.update(payload, preview=True))
+        self.assertFalse(self.questions())
+        self.assertIn("index transfer widget", self.update(payload))
+        self.assertEqual(self.file.read_bytes(), before)
+        self.assertEqual(len(self.questions()), 1)
+        self.entry["owner_session_id"] = THIRD
+        self.write_entry()
+        self.update()
+        self.assertEqual(self.questions(), [])
+
+    def test_forged_login_cannot_take_a_live_file_read_or_reveal_a_protected_index(self):
+        self.entry["group"] = "ferpa"
+        self.write_entry()
+        self.login(NEW)
+        with mock.patch.object(data, "pid_alive", return_value=True):
+            self.assertEqual(status.run(["working-on", "Change"], io.StringIO(), io.StringIO(),
+                                        ppids={}, start_pid=990002), 2)
+            self.assertEqual(index_orphans.doctor_checks(), [])
+        self.update()
+        self.who = indexes.Caller("session", ("Widget Archive", THIRD))
+        self.login(THIRD)
+        with mock.patch.object(data, "pid_alive", side_effect=lambda pid: pid == 990003):
+            for report in self.diagnostics():
+                self.assertIn("1 orphaned index", report)
+                for secret in ("widget", "ferpa", OLD, NEW):
+                    self.assertNotIn(secret, report)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(search_cmd.main(["--index", "widget", "draft"]), 3)
+            self.assertNotIn("previous session ID", err.getvalue())
+            self.assertNotIn("index transfer", err.getvalue())
+
+    def test_preexisting_login_only_informs_owner_and_read_is_bounded(self):
+        self.path.unlink()
+        transcript = self.login(NEW)
+        with mock.patch.object(data, "pid_alive", side_effect=lambda pid: pid == 990002):
+            self.assertNotIn("index transfer", self.diagnostics()[1])
+            self.who = indexes.Caller("owner")
+            for report in self.diagnostics():
+                self.assertIn("Widget Review reports a /login continuation", report)
+            transcript.write_text(" " * write_status.FORK_TAIL_BYTES + "\n" + transcript.read_text())
+            self.assertNotIn("orphaned", self.diagnostics()[1])
+
+    def test_rename_preserves_the_record_and_repeated_takeovers_are_bounded(self):
+        prior = ["old-%d" % n for n in range(index_orphans.MAX_PREVIOUS)]
+        self.path.write_text(json.dumps({"session": "Widget Review", "sessionId": OLD,
+                                         "taken_over_from": prior}))
+        (self.folder / "mine.json").write_text(json.dumps({"session": "Mine", "sessionId": NEW}))
+        self.assertIn("index transfer widget", self.update())
+        self.assertEqual(json.loads(self.path.read_text())["taken_over_from"], prior[1:] + [OLD])
+        before = self.questions()
+        self.assertEqual(len(before), 1)
+        self.path.write_text(json.dumps(dict(json.loads(self.path.read_text()), sessionId=OLD)))
+        self.update({})
+        self.assertEqual(self.questions(), before)
+        self.assertEqual(json.loads(self.path.read_text())["taken_over_from"], prior[1:] + [OLD])
+
+    def test_command_quotes_every_argument_as_one_shell_word(self):
+        values = ["a' ; echo other", "$(example)", "two words"]
+        self.assertEqual(shlex.split(index_orphans.command(*values)),
+                         ["fleetwatch", "index", "transfer", values[0],
+                          "--to-session", values[1], "--add-transcripts", values[2]])

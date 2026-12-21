@@ -8,7 +8,7 @@ import sys
 import time
 from datetime import datetime
 
-from . import data, holds, prune, settings, write_status
+from . import data, holds, index_orphans, prune, settings, write_status
 
 
 class _RemovedTheirs(argparse.Action):
@@ -322,7 +322,7 @@ def _transfer(args, doc, name, sid, paths, stamp):
                     write_status.shown(clash.get(text_key, ""), None), text), 2)
     transferred_ids = {held[index]["id"] for index in picked}
     for index in sorted(picked, reverse=True):
-        _record_clear(holder, held[index], noun, f"{noun} {args.action}", stamp)
+        _record_clear(holder, held[index], noun, ("handover" if getattr(args, "handover", False) else f"{noun} {args.action}"), stamp)
         del held[index]
     kept.extend(arriving)
     previous_cleared = receiver.get("cleared")
@@ -371,7 +371,7 @@ def transfer_items(paths, name, unnamed, sid, other, action, now=None, dry_run=F
     --all`, except that an empty list is not an error. Returns ({"todo": n, "question": n}, lines),
     one line per item. With dry_run nothing is written."""
     stamp = (now or datetime.now().astimezone()).isoformat(timespec="seconds")
-    counts, lines = {}, []
+    counts, lines, index_notes = {}, [], []
 
     def notes(parked):
         # parked is None until the caller's own file is written; only then did a takeover happen
@@ -379,7 +379,7 @@ def transfer_items(paths, name, unnamed, sid, other, action, now=None, dry_run=F
             return []
         out = [write_status.aside_line(old_sid, path) for old_sid, path, _ in parked]
         out += [write_status.took_over_line(old_sid) for old_sid in taken]
-        return out + write_status.carry_watch_state(taken + [old_sid for old_sid, _p, _c in parked], sid)
+        return out + index_notes + write_status.carry_watch_state(taken + [old_sid for old_sid, _p, _c in parked], sid)
 
     with write_status.locked(paths["status"]):
         doc, taken, aside = _my_doc(paths, name, unnamed, sid, stamp, caller)
@@ -387,10 +387,12 @@ def transfer_items(paths, name, unnamed, sid, other, action, now=None, dry_run=F
         parked = None
         for command in ("todo", "question"):
             args = argparse.Namespace(command=command, action=action, all=True, match=None, other=other,
-                                      allow_empty=True)
+                                      allow_empty=True, handover=True)
             try:
                 message, writes = _transfer(args, doc, name, sid, paths, stamp)
                 if not dry_run:
+                    if parked is None and any(place is None for _, place in writes):
+                        index_notes.extend(index_orphans.sync(doc, doc, taken, aside, stamp))
                     parked = _write(paths, writes, doc, aside, stamp, parked)
             except (write_status.StatusError, OSError, ValueError) as exc:
                 if dry_run or not any(counts.values()):
@@ -426,9 +428,9 @@ def _edit_todo(entries, args, now=None):
     index = _match(entries, args.match, "what")
     # The `yours` key was removed in 1.5; an item stored before that still carries it.
     old = {k: v for k, v in entries[index].items() if k != "yours"}
-    if old.get("due") is None and args.due is None and not (args.snooze is not None or args.unsnooze or args.undone):
+    if old.get("due") is None and args.due is None and (args.text is not None or args.kind is not None):
         raise write_status.StatusError(
-            "to-do %s has no due date; give --due (YYYY-MM-DD or an ISO date-time with an offset)"
+            "to-do %s has no due date; give --due (YYYY-MM-DD or an ISO date-time, local if no offset)"
             % write_status.shown(old.get("id", "")), 2)
     candidate = dict(old)
     for key, value in (("due", args.due), ("what", args.text), ("kind", args.kind)):
@@ -488,9 +490,9 @@ def _show_scope(doc, out):
 def _hold_note(item):
     status_hold = data.status_item_hold(item, time.time())
     if status_hold and status_hold[0] == "done":
-        return "marked done by you %s" % item["done_at"][:10]
+        return "marked done %s" % item["done_at"][:10]
     if status_hold and status_hold[0] == "snoozed":
-        return "snoozed by you until %s" % item["snoozed_until"]
+        return "snoozed until %s" % item["snoozed_until"]
     return ""
 
 
@@ -506,11 +508,17 @@ def _show(doc, out, as_json):
     if as_json:
         shown_doc = dict(doc)
         shown_doc.pop("cleared", None)
+        shown_doc.pop(index_orphans.HISTORY, None)
         if "questions" in shown_doc:
             shown_doc["questions"] = data.public_questions(shown_doc["questions"])
         notes = []
+        if isinstance(shown_doc.get("upcoming"), list):
+            shown_doc["upcoming"] = copy.deepcopy(shown_doc["upcoming"])
         for item in shown_doc.get("upcoming") or []:
             if isinstance(item, dict):
+                if "snoozed_until" in item and not data.status_item_hold(
+                        {"snoozed_until": item["snoozed_until"]}, time.time()):
+                    del item["snoozed_until"]
                 if note := _hold_note(item):
                     notes.append({"id": item.get("id"), "note": note})
         if notes:
@@ -595,7 +603,7 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
                 if args.action == "add":
                     text = _question_text(args.text)
                     used = {x.get("id") for x in entries if isinstance(x, dict)}
-                    item = {"q": text, "id": write_status.new_id(used), "via": "status"}
+                    item = {"q": text, "id": write_status.new_id(used), "via": "status", "since": stamp}
                     entries.append(item)
                     message = "added question %s: %s" % (item["id"], text)
                 elif args.action == "edit":
@@ -614,6 +622,9 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
             elif args.command == "scope":
                 if args.setting is None:
                     raise write_status.StatusError("use fleetwatch status scope AREA off or on", 2)
+                if args.setting == "on" and args.area.strip().casefold() == "everyone":
+                    print("scope: everyone is always on", file=out)
+                    return 0
                 key = write_status.scope_key(args.area)
                 scope = write_status.validate_scope(doc.get("scope", {}))
                 if args.setting == "off":
@@ -637,10 +648,13 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
                 # No write, and no stopped session's file moved aside for a write that never happens.
                 print(message, file=out)
                 return 0
-            waiting_warning = args.command == "working-on" and settings.untracked_wait(doc)
-            parked = _write(paths, writes, doc, aside, stamp, None) or []
-            if not any(place is None for _, place in writes):
+            index_notes = []
+            if any(place is None for _, place in writes):
+                index_notes = index_orphans.sync(doc, doc, taken, aside, stamp)
+            else:
                 taken = []
+            waiting_warning = args.command == "working-on" and settings.untracked_wait(doc, err=err)
+            parked = _write(paths, writes, doc, aside, stamp, None) or []
             unmoved = write_status.carry_watch_state(taken + [old_sid for old_sid, _p, _c in parked], sid)
         print(message, file=out)
         if waiting_warning:
@@ -653,7 +667,7 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
                 print(note, file=out)
         if taken:
             print(write_status.took_over_line(taken[0]), file=out)
-        for line in unmoved:
+        for line in index_notes + unmoved:
             print("fleetwatch status: warning: " + line, file=err)
         return 0
     except (write_status.StatusError, OSError, ValueError) as exc:

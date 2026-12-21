@@ -155,16 +155,17 @@ def cmd_list(reg, args):
 
 def cmd_status(reg, args):
     r = indexes.refresh()
+    from . import index_orphans
     full_reg = reg
+    caller = indexes.classify_caller()
     name = args[0] if args else None
     if name:
-        _guard(reg, name)
+        _guard(reg, name, caller)
         if name not in reg["indexes"]:
             raise IndexesError("no index %r in the registry (see `fleetwatch index list`)" % name)
         reg = dict(reg, indexes={name: reg["indexes"][name]})
     else:
         # Show only indexes the caller may read.
-        caller = indexes.classify_caller()
         verdicts = {n: indexes.read_refusal(reg, caller, n) for n in reg["indexes"]}
         shown = {n: e for n, e in reg["indexes"].items()
                  if verdicts[n] in (None, indexes.NEEDS_PRESENCE)}
@@ -176,6 +177,8 @@ def cmd_status(reg, args):
         if needs:
             print("needs presence: %s" % ", ".join(sorted(needs)))
     r.cmd_status(reg, full_reg=full_reg)
+    for line in index_orphans.advisories(full_reg, caller, name):
+        print(line)
     return 0
 
 
@@ -1215,9 +1218,10 @@ def _transfer_refusal(reg, name, target, caller, records):
     return None
 
 
-def owned_indexes(session_id):
+def owned_indexes(session_id, reg=None):
     """Names of the registered indexes whose recorded owner session is `session_id`."""
-    reg = indexes.load_registry()
+    if reg is None:
+        reg = indexes.load_registry()
     return sorted(n for n, e in reg["indexes"].items()
                   if isinstance(e, dict) and e.get("owner_session_id") == session_id)
 
@@ -1333,6 +1337,9 @@ def transfer_index(name, to_session, add_transcripts=(), dry_run=False, sessions
             if entry_file.read_bytes() != text:
                 raise Refused("refused: registry entry changed during transfer; nothing was changed")
             config.atomic_write(str(entry_file), yaml.safe_dump(changed, sort_keys=False))
+    if not dry_run:
+        from . import index_orphans
+        index_orphans.transferred(name, to_session)
     return "%s index %s from %s (%s) to %s (%s), group %s" % (
         "would transfer" if dry_run else "transferred", name, old_name, old_id, new_name, to_session,
         entry.get("group"))

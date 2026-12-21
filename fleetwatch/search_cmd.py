@@ -185,7 +185,8 @@ def main(argv):
             raise IndexesError("no index %r in the registry (see `fleetwatch index list`)" % name)
         why = indexes.read_refusal(reg, caller, name, prompt=True)
         if why:
-            print("fleetwatch search: " + why, file=sys.stderr)
+            from . import index_orphans
+            print("fleetwatch search: " + why + index_orphans.refusal_hint(reg, caller, name), file=sys.stderr)
             return 3
         loc = indexes.locate(reg, name)
         from .memory import session_search

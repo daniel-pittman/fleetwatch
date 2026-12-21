@@ -135,7 +135,7 @@ class WriteStatus(Tree):
         self.assertEqual(code, 0)
         target = os.path.join(self.paths["status"], "my-session.json")
         doc = read(target)
-        self.assertEqual((doc["session"], doc["sessionId"], doc["working_on"], doc["questions"]),
+        self.assertEqual((doc["session"], doc["sessionId"], doc["working_on"], [q["q"] for q in doc["questions"]]),
                          ("My Session", "sid-9", "hello", ["q1"]))
         self.assertRegex(doc["updated"], r"T\d\d:\d\d:\d\d[+-]\d\d:\d\d$")
         self.assertNotIn("persona", doc)
