@@ -697,6 +697,11 @@ class TimelineTests(unittest.TestCase):
         self.assertEqual([(g["what"], g["kind"], g["due"]) for g in got],
                          [("#643 ITS", "todo", None), ("second", "todo", None)])
 
+    def test_clean_drops_separators_and_formatting_but_preserves_joined_emoji(self):
+        self.assertEqual(data.clean("one\u2028\u2029\u202e\u2066\u200dword\tok\n"), "oneword ok ")
+        for emoji in ("👩‍💻", "👩🏽‍💻", "🏳️‍🌈", "👨‍👩‍👧‍👦"):
+            self.assertEqual(data.clean(emoji), emoji)
+
     def test_clean_on_what(self):
         evil = "\x1b[2J\x1b]0;x\x07"
         got = data.session_upcoming({"upcoming": [{"what": "go" + evil, "due": "2026-10-21"}]}, "A", [])

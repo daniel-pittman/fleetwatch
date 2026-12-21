@@ -10,6 +10,7 @@ import shlex
 import subprocess
 import sys
 import time
+import unicodedata
 from datetime import date as date_cls, datetime, time as time_cls
 
 from .settings import DEFAULT_BOARD_INTERVAL_S, LOCAL_TZ, archive_root
@@ -578,9 +579,24 @@ def human(seconds):
 _CONTROL = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
+def _emoji_joiner(text, i):
+    """Keep a zero-width joiner between pictographs, including a skin tone or emoji selector."""
+    left = i - 1
+    if left >= 0 and text[left] == "\ufe0f":
+        left -= 1
+    if left >= 0 and "\U0001f3fb" <= text[left] <= "\U0001f3ff":
+        left -= 1
+    return (left >= 0 and i + 1 < len(text)
+            and unicodedata.category(text[left]) == unicodedata.category(text[i + 1]) == "So")
+
+
 def clean(value):
-    """Untrusted text for the terminal: tabs and newlines become spaces, other C0/C1 controls go."""
-    return _CONTROL.sub("", str(value).replace("\t", " ").replace("\n", " "))
+    """Keep untrusted text on one terminal line without directional overrides."""
+    text = _CONTROL.sub("", str(value).replace("\t", " ").replace("\n", " "))
+    if text.isascii():
+        return text
+    return "".join(c for i, c in enumerate(text) if unicodedata.category(c) not in ("Zl", "Zp", "Cf")
+                   or (c == "\u200d" and _emoji_joiner(text, i)))
 
 
 def day(ts):
