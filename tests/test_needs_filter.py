@@ -164,6 +164,7 @@ class NeedsFilterTests(unittest.TestCase):
                 app.say("sample status")
                 await self.choose(app, pilot, "q")
                 self.assertIn("1 warning", self.header(app))
+                self.assertEqual(app.query_one("#top").render().overflow, "ellipsis")
                 self.assertEqual(app.status_text, "sample status")
                 self.assertIn("sample status", app.query_one("#status", fapp.Static).render().plain)
                 self.assertIn("b blocked (stuck on a prompt)", dict(fapp.HELP_KEYS)["f"])

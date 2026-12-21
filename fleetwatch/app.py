@@ -1436,7 +1436,7 @@ class NeedsFilterScreen(ModalScreen):
 
     DEFAULT_CSS = """
     NeedsFilterScreen { align: center middle; }
-    NeedsFilterScreen #picker { width: 48; max-width: 90%; height: auto; max-height: 90%;
+    NeedsFilterScreen #picker { width: 60; max-width: 90%; height: auto; max-height: 90%;
                                 border: round $primary; padding: 0 1; background: $surface; }
     NeedsFilterScreen OptionList { height: auto; max-height: 10; border: none; padding: 0; }
     """
@@ -2135,7 +2135,8 @@ class FleetwatchApp(ReviewGate, App):
             room = self.size.width - 2
             shown = next((h for h in (snap.header, snap.header_mid) if h.cell_len <= room), snap.header_short)
             if self.active == 0 and self.needs_filter != "all":
-                shown = Text("Needs you · " + self.needs_filter_summary(), style="bold", no_wrap=True)
+                shown = Text("Needs you · " + self.needs_filter_summary(), style="bold",
+                             no_wrap=True, overflow="ellipsis")
                 warnings = len({data.clean(w) for w in snap.warnings})
                 if warnings:
                     shown.append(" · " + data.plural(warnings, "warning"), style="yellow")

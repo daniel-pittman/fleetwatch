@@ -7,7 +7,7 @@ from rich.text import Text
 from collections import Counter
 
 from .config import OTHER
-from .data import (ITEM_MARKER, LOCAL_TZ, NEEDS_STATES, TASK_KINDS, address, ago, build_view, clean,
+from .data import (ITEM_MARKER, LOCAL_TZ, TASK_KINDS, address, ago, build_view, clean,
                    date_label, day, dedup_key,
                    due_label, has_overdue, ident, items_of, plural, short_name, short_name_with, suffix_pattern,
                    silent_text, task_label, timeline_rows)
@@ -298,11 +298,8 @@ def needs_nodes(view, now, sort="oldest"):
         bits = []
         if x.get("gone"):
             bits.append(("not running", DIM))
-        elif x["stuck"] is None:
-            if x["r"]["live"] and x["r"]["state"] in NEEDS_STATES:
-                bits.append((x["r"]["state"], RED))
-            else:
-                bits.append(session_state(x))      # a stuck session says so below, with its age
+        elif x["stuck"] is None and not x.get("prompt_hidden"):
+            bits.append(session_state(x))
         if x["stuck"] is not None:
             bits.append(("stuck on a prompt %s" % ago(x["stuck"]), RED))
         elif x["helper_stuck"]:
@@ -381,13 +378,16 @@ def filtered_needs(view, choice):
         if not matches[choice]:
             continue
         row = dict(x)
+        if choice not in ("blocked", "urgent"):
+            # Removing a prompt from the filter must not relabel a waiting session as idle.
+            row.update(prompt_hidden=x["stuck"] is not None, stuck=None, helper_stuck=[], silent=None)
         kinds = {"urgent": {"overdue"}, "overdue": {"overdue"}, "due today": {"today"},
                  "blocked": set(), "questions": set(),
                  "to-dos": set(TASK_KINDS)}[choice]
         row["tasks"] = [t for t in x["tasks"] if t["kind"] in kinds]
         if choice != "questions":
-            for field in ("qs", "q_helpers", "q_keys", "q_tell"):
-                row[field] = []
+            for key in ("qs", "q_helpers", "q_keys", "q_tell"):
+                row[key] = []
         rows.append(row)
     return dict(view, for_you=rows)
 
