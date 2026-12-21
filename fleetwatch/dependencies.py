@@ -678,6 +678,10 @@ def agent_hook_checks(ctx, cwd=None):
                 for name, _ in AGENT_HOOKS]
     rows = []
     for name, event in AGENT_HOOKS:
+        if not _hook_turned_on(name):
+            rows.append(Check(HOOK_ITEM, name, OK, "turned off in settings.toml ([hooks] %s = false)"
+                              % name.replace("-", "_")))
+            continue
         needle = "fleetwatch hook %s" % name
         manual = any(needle in cmd for d in docs for cmd in _commands(d, event))
         if manual and plugin:
@@ -688,9 +692,6 @@ def agent_hook_checks(ctx, cwd=None):
             rows.append(Check(HOOK_ITEM, name, OK, "wired under %s" % event))
         elif plugin:
             rows.append(Check(HOOK_ITEM, name, OK, "wired by the fleetwatch Claude Code plugin"))
-        elif not _hook_turned_on(name):
-            rows.append(Check(HOOK_ITEM, name, OK, "turned off in settings.toml ([hooks] %s = false)"
-                              % name.replace("-", "_")))
         else:
             rows.append(Check(HOOK_ITEM, name, WARN,
                               "not wired; run fleetwatch hook --list for the snippet, or install the optional "
