@@ -84,6 +84,22 @@ class RegistryFixture(unittest.TestCase):
 
 
 class IndexTransfer(RegistryFixture):
+    def test_terminal_correction_removes_mistaken_reader_and_keeps_history(self):
+        self.entry["group"] = "ferpa"
+        self.write_entry()
+        self.who = indexes.Caller("owner")
+        index_cli.transfer_index("widget", THIRD, add_transcripts=[OLD])
+        self.assertIsNone(indexes.read_refusal(indexes.load_registry(),
+                          indexes.Caller("session", ("Widget Archive", THIRD)), "widget"))
+        index_cli.transfer_index("widget", NEW, remove_transcripts=[THIRD])
+        result = self.result()
+        self.assertEqual(result["owner_session_id"], NEW)
+        self.assertEqual(result["transcripts"]["sessions"], [OLD, NEW])
+        self.assertIsNotNone(indexes.read_refusal(indexes.load_registry(),
+                             indexes.Caller("session", ("Widget Archive", THIRD)), "widget"))
+        self.assertIsNone(indexes.read_refusal(indexes.load_registry(),
+                          indexes.Caller("session", ("Widget Review", NEW)), "widget"))
+
     def test_owner_session_transfers_and_preserves_fields(self):
         code, out, err = self.run_transfer("--add-transcripts", OLD)
         self.assertEqual((code, err), (0, ""))
@@ -372,6 +388,51 @@ class Takeover(RegistryFixture):
         with contextlib.redirect_stdout(output):
             self.assertEqual(index_cli.main(["status"]), 0)
         return output.getvalue(), " ".join(row.detail for row in index_orphans.doctor_checks())
+
+    def test_managed_advisory_refuses_answer_move_and_write_conversion(self):
+        self.login(NEW)
+        self.update()
+        item = self.questions()[0]
+        out, err = io.StringIO(), io.StringIO()
+        self.assertEqual(status.run(["question", "answer", item["id"]], out, err,
+                                    ppids={}, start_pid=990002), 2)
+        self.assertIn("transfer the index", err.getvalue())
+        self.assertEqual(self.questions()[0]["id"], item["id"])
+        payload = {"upcoming": [{"id": item["id"], "what": item["q"],
+                                 "kind": "checkin", "due": "2026-12-31"}]}
+        out, err = io.StringIO(), io.StringIO()
+        self.assertEqual(write_status.run([], io.StringIO(json.dumps(payload)), out, err,
+                                          ppids={}, start_pid=990002), 2)
+        self.assertIn("transfer the index", err.getvalue())
+        self.who = indexes.Caller("owner")
+        index_cli.transfer_index("widget", NEW)
+        self.assertEqual(self.questions(), [])
+
+    def test_shared_registry_file_prints_manual_transfer_instruction(self):
+        self.file.write_text(yaml.safe_dump({"indexes": {"widget": self.entry,
+                                                           "other": dict(self.entry)}}))
+        self.login(NEW)
+        output = self.update()
+        self.assertIn("by hand", output)
+        self.assertNotIn("fleetwatch index transfer widget", output)
+
+    def test_advisory_is_hidden_from_other_sessions(self):
+        self.login(NEW)
+        self.update()
+        item = self.questions()[0]
+        self.who = indexes.Caller("session", ("Widget Archive", THIRD))
+        self.assertEqual(data.public_questions([item], NEW), [])
+        self.who = indexes.Caller("session", ("Widget Review", NEW))
+        self.assertEqual(data.public_questions([item], NEW)[0]["q"], item["q"])
+
+    def test_reconciled_advisory_prints_removal(self):
+        self.login(NEW)
+        self.update()
+        self.entry["owner_session_id"] = NEW
+        self.write_entry()
+        output = self.update()
+        self.assertIn("removed index ownership advisory", output)
+        self.assertEqual(self.questions(), [])
 
     def test_login_takeover_never_moves_indexes_and_only_explicit_transfers_clear_questions(self):
         self.login(NEW)

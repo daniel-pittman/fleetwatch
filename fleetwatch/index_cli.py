@@ -6,7 +6,7 @@
     build NAME                        rebuild the search engine's index only
     retag NAME [--all] | discover | triage NAME
     forget NAME SESSION_ID [--force]  remove one session from an index (records, tags, corpus)
-    transfer NAME --to-session SESSION_ID [--add-transcripts ID ...]
+    transfer NAME --to-session SESSION_ID [--add-transcripts ID ...] [--remove-transcripts ID ...]
     add [--session NAME] --group G [--docs PATH ... --include GLOB ... --exclude GLOB ...]
     docs add NAME --docs PATH [--include GLOB ...] [--exclude GLOB ...] [--label L]
              [--allow-name FOLDER ...] [--deep-ok]
@@ -1185,7 +1185,7 @@ def _session_records(sessions_dir, keep_names=()):
         prior = records.get(sid)
         live = prune.live_now({"sessions": str(folder)}, time.time(), sid, "")
         if prior is None or mtime >= prior[2]:
-            records[sid] = (data.clean(record.get("name", "")).strip(),
+            records[sid] = (record.get("name", ""),
                             live or bool(prior and prior[1]), mtime)
         elif live:
             records[sid] = (prior[0], True, prior[2])
@@ -1238,7 +1238,7 @@ def _transfer_access_refusal(before, after, ids, records):
 
 
 def transfer_index(name, to_session, add_transcripts=(), dry_run=False, sessions_dir=None,
-                   presence_checked=False):
+                   presence_checked=False, remove_transcripts=()):
     """Hand index `name` to `to_session` under `_transfer_refusal`'s rules; returns the message to
     print. Raises Refused when the transfer is not allowed or cannot be verified. With dry_run it
     makes every check and writes nothing."""
@@ -1247,7 +1247,7 @@ def transfer_index(name, to_session, add_transcripts=(), dry_run=False, sessions
         raise Refused("refused: unknown index %r" % name)
     if not r.SESSION_ID_RE.fullmatch(to_session):
         raise Refused("refused: malformed target session id %r" % to_session)
-    for sid in add_transcripts:
+    for sid in [*add_transcripts, *remove_transcripts]:
         if not r.SESSION_ID_RE.fullmatch(sid):
             raise Refused("refused: malformed transcript session id %r" % sid)
     from . import config
@@ -1283,12 +1283,14 @@ def transfer_index(name, to_session, add_transcripts=(), dry_run=False, sessions
         if why:
             raise Refused(why)
         old_name, old_id = entry.get("owner_session"), entry.get("owner_session_id")
-        if old_id == to_session:
+        if old_id == to_session and not remove_transcripts and not add_transcripts:
             return "index %s: nothing to change" % name
         transcripts = entry.get("transcripts")
         if not isinstance(transcripts, dict) or not isinstance(transcripts.get("sessions"), list):
             raise Refused("refused: index %r has no transcripts.sessions list to extend" % name)
         if caller.kind != "owner":
+            if remove_transcripts:
+                raise Refused("refused: only the owner at a terminal may correct transcript access")
             for sid in add_transcripts:
                 if sid != old_id:
                     raise Refused("refused: only the owner at a terminal may add other sessions' transcripts")
@@ -1309,6 +1311,10 @@ def transfer_index(name, to_session, add_transcripts=(), dry_run=False, sessions
         new_entry["owner_session_id"] = to_session
         new_entry["owner_session"] = new_name
         sessions = new_entry["transcripts"]["sessions"]
+        for sid in remove_transcripts:
+            if sid == to_session or sid not in sessions:
+                raise Refused("refused: removal must name a listed session other than the new owner")
+            sessions.remove(sid)
         for sid in [to_session] + list(add_transcripts):
             if sid not in sessions:
                 sessions.append(sid)
@@ -1348,13 +1354,16 @@ def transfer_index(name, to_session, add_transcripts=(), dry_run=False, sessions
 def cmd_transfer(reg, args):
     ap = argparse.ArgumentParser(
         prog="fleetwatch index transfer",
-        description="Move an index to a known session. Only the owner at a terminal may transfer a protected index; a session transfer cannot give the target or an added transcript id new read access (a former owner may keep read access through transcripts.sessions until that is changed).")
+        description="Move an index to a known session. Only the owner at a terminal may transfer a protected index or remove a mistaken transcript ID. A former owner's history remains unless explicitly corrected.")
     ap.add_argument("name")
     ap.add_argument("--to-session", required=True, metavar="SESSION_ID")
     ap.add_argument("--add-transcripts", nargs="+", action="extend", default=[], metavar="ID",
                     help="additional session IDs; a session may name only the current owner ID")
+    ap.add_argument("--remove-transcripts", nargs="+", action="extend", default=[], metavar="ID",
+                    help="remove mistakenly added session IDs (terminal owner only)")
     a = ap.parse_args(args)
-    print(transfer_index(a.name, a.to_session, a.add_transcripts))
+    print(transfer_index(a.name, a.to_session, a.add_transcripts,
+                         remove_transcripts=a.remove_transcripts))
     return 0
 
 
