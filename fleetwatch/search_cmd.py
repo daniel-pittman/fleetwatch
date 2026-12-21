@@ -236,9 +236,11 @@ def run_all(reg, caller, argv):
     if needs_presence:
         summary += "; search presence-check indexes one at a time with --index NAME"
     print(summary, file=sys.stderr)
+    if failed:
+        return 1
     if searched:
         return 0
-    return 1 if failed else 3
+    return 3
 
 
 def main(argv):
@@ -266,8 +268,13 @@ def main(argv):
         loc = indexes.locate(reg, name)
         from .memory import session_search
         session_search.arm_memory_cap()
-        run_index(loc, rest)
+        try:
+            run_index(loc, rest)
+        except yaml.YAMLError as e:
+            filename = ("search_config.yaml" if (loc.cfg_dir / "search_config.yaml").exists()
+                        else "search_overrides.yaml")
+            raise IndexesError("%s: %s" % (filename, str(e).splitlines()[0])) from e
         return 0
-    except IndexesError as e:
+    except (IndexesError, yaml.YAMLError, OSError, ValueError) as e:
         print("fleetwatch search: %s" % e, file=sys.stderr)
         return 2

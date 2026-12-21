@@ -68,6 +68,10 @@ from . import antigravity_parse, codex_parse, doc_corpus, routing, session_parse
 from .privacy_scan import RuleSet, Scanner, protected_ready
 
 LOCK_STALE_S = 3600
+
+
+class UnfinishedRefresh(RuntimeError):
+    """A partial operation must wait for the full corpus reconciliation."""
 # run_one and run_plain return True, False, or SKIPPED when another process holds the index's
 # lock. SKIPPED is truthy, so a caller that only asks whether the index failed reads a skip as
 # no failure; one that counts successes or failure streaks must test for it.
@@ -701,7 +705,7 @@ class Index:
         """Write state/build-pending atomically so a crash never leaves a half-written file."""
         self.state.mkdir(parents=True, exist_ok=True)
         marker = self.build_marker()
-        doc = dict(identity, started=now_iso())
+        doc = dict(identity, started=now_iso(), writer_pid=os.getpid())
         if additive_only:
             doc["additive_only"] = True
         tmp = marker.with_name(marker.name + ".tmp")
@@ -879,7 +883,7 @@ class Index:
         self.state.mkdir(parents=True, exist_ok=True)
         marker = self.build_marker()
         prior_pending = marker.exists() and not self.published_since(marker)
-        prior_stale = prior_pending and not self.marker_is_additive_only(marker)
+        prior_stale = prior_pending
         pending_identity = [None]
 
         def mark_pending():
@@ -942,11 +946,12 @@ class Index:
         wanted = {p for p, _ in paths}
         orphaned, unwritten = bool(on_disk - wanted), bool(wanted - on_disk)
         replaced = set()
-        if st["new"] or st.get("removed") or orphaned or unwritten or tag_stats["tagged"] \
+        if prior_pending or st["new"] or st.get("removed") or orphaned or unwritten or tag_stats["tagged"] \
                 or rescrubbed or withheld_tags or rules_changed or opts.full or not corpus_session.exists():
             n_live, sess_changed = session_tagger.write_corpus(live, cache, self.tc, corpus_session,
                                                                PARSE_RULES, replaced=replaced,
-                                                               before_write=mark_pending)
+                                                               before_write=mark_pending,
+                                                               force=prior_pending)
         withheld_text = any(r.get("withheld") and p in replaced for p, r in paths)
         beat()
         t_write = time.time()
@@ -962,7 +967,7 @@ class Index:
         if specs or (self.state / "docs-manifest.json").exists():
             docs = doc_corpus.convert_docs(specs, self.dir / "corpus" / "docs",
                                            self.state / "docs-manifest.json", self.scanner,
-                                           full=opts.full, opts=self.doc_options(), root=self.dir,
+                                           full=opts.full or prior_pending, opts=self.doc_options(), root=self.dir,
                                            missing_hold_s=SETTINGS.docs_missing_hold_hours * 3600,
                                            before_write=mark_pending)
         beat()
@@ -1071,6 +1076,8 @@ class Index:
         n_files = 0
         marker = self.build_marker()
         prior_pending = marker.exists() and not self.published_since(marker)
+        if prior_pending:
+            raise UnfinishedRefresh("unfinished refresh; run fleetwatch index refresh %s first" % self.name)
         pending_identity = [None]
 
         def mark_pending():
@@ -1087,9 +1094,14 @@ class Index:
                 mark_pending()
                 f.unlink()
                 n_files += 1
-        built, build_s, _line, _retried = self.build_if(
-            bool(n_files or ids), additive_only=False,
-            prior_pending=prior_pending, pending_identity=pending_identity[0])
+        if not any((self.dir / "corpus").rglob("*.md")):
+            self.index_file.unlink(missing_ok=True)
+            marker.unlink(missing_ok=True)
+            built, build_s = False, 0
+        else:
+            built, build_s, _line, _retried = self.build_if(
+                bool(n_files or ids), additive_only=False,
+                prior_pending=prior_pending, pending_identity=pending_identity[0])
         return dict(index=self.name, session=sid, stored_files=stored, exchanges=len(ids),
                     corpus_files=n_files, tags=n_tags, built=built, build_s=build_s)
 
@@ -1097,6 +1109,8 @@ class Index:
         t0 = time.time()
         marker = self.build_marker()
         prior_pending = marker.exists() and not self.published_since(marker)
+        if prior_pending:
+            raise UnfinishedRefresh("unfinished refresh; run fleetwatch index refresh %s first" % self.name)
         prior_stale = prior_pending and not self.marker_is_additive_only(marker)
         pending_identity = [None]
 
@@ -1697,7 +1711,7 @@ def main(argv=None):
             except Exception:
                 reg = None
             sys.exit(str(e) + not_selected_hint(sys.argv[1:] if argv is None else list(argv), reg))
-        except (UnknownIndex, routing.RoutingError) as e:
+        except (UnknownIndex, routing.RoutingError, UnfinishedRefresh) as e:
             sys.exit(str(e))
 
 

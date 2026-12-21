@@ -9,6 +9,7 @@ import sys
 import unittest
 
 from tests.fixtures.messy import harness
+from tests import shared_executables
 
 MODULE = """#!%s
 import json, os, sys
@@ -26,10 +27,8 @@ for line in case["lines"]:
 class PersonaCommitWithFailedAck(unittest.TestCase):
     def setUp(self):
         self.h = harness.Home(self)
-        module = self.h.root / "modules" / "inbox.py"
-        module.parent.mkdir()
-        module.write_text(MODULE % sys.executable)
-        module.chmod(0o700)
+        module = shared_executables.script("journey/persona-commit", MODULE % sys.executable)
+        (self.h.root / "modules").mkdir()
         self.case = self.h.root / "modules" / "case.json"
         # "alpha" sorts and runs first, so its failure lands above the later COMMITTED line.
         self.case.write_text(json.dumps({

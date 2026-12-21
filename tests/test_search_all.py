@@ -139,7 +139,7 @@ class AllSearch(unittest.TestCase):
                 (_ for _ in ()).throw(OSError("missing data")) if loc.name == "mine"
                 else self.config(loc))):
             code, out, err = self.run_search(caller, "lantern", "--all")
-        self.assertEqual(code, 0, err)
+        self.assertEqual(code, 1, err)
         self.assertEqual([r["index"] for r in json.loads(self.run_search(
             caller, "lantern", "--all", "--json")[1])], ["shared", "mine"])
         self.assertIn("index 'mine' failed: missing data", err)
@@ -162,7 +162,7 @@ class AllSearch(unittest.TestCase):
                 with mock.patch.object(indexes, "search_config", side_effect=lambda loc, b=bad_cfg: (
                         b(loc) if loc.name == "mine" else self.config(loc))):
                     code, out, err = self.run_search(caller, "lantern", "--all")
-                self.assertEqual(code, 0, err)
+                self.assertEqual(code, 1, err)
                 self.assertIn("index 'mine' failed:", err)
                 self.assertIn("1 indexes searched", err)
                 self.assertIn("1 failed", err)
@@ -173,6 +173,18 @@ class AllSearch(unittest.TestCase):
         self.assertEqual(out, "")
         self.assertIn("0 indexes searched", err)
         self.assertIn("2 failed", err)
+
+    def test_single_index_bad_config_has_one_line_error(self):
+        caller = indexes.Caller("session", ("Alex", SID))
+        (self.root / "mine").mkdir()
+        (self.root / "mine" / "search_config.yaml").write_text("broken")
+        with mock.patch.object(search_cmd, "run_index",
+                               side_effect=yaml.YAMLError("broken mapping\nmore detail")):
+            code, out, err = self.run_search(caller, "--index", "mine", "lantern")
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "")
+        self.assertEqual(err.count("\n"), 1)
+        self.assertIn("search_config.yaml: broken mapping", err)
 
     def test_all_option_parsing_respects_double_dash_and_option_values(self):
         self.assertEqual(search_cmd.take_target(["--", "--all"]), (None, False, ["--", "--all"]))
