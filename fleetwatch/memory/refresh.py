@@ -921,7 +921,7 @@ class Index:
             tag_stats = session_tagger.tag_records(live, cache, self.tc, tags_path, usage_path,
                                                    budget, str(self.dir), self.scanner,
                                                    force=opts.retag_all, beat=beat,
-                                                   tz=PARSE_RULES.tz)
+                                                   tz=PARSE_RULES.tz, index_name=self.name)
             if tag_stats["tagged"] or first_run or rescrubbed or withheld_tags:
                 session_tagger.compact_tags(tags_path, cache)
         elif rescrubbed or withheld_tags:
