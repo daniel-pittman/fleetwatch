@@ -425,7 +425,7 @@ def gather(paths, window_s, horizon):
     prune_settings, prune_warning = config.load_prune()
     warnings += [prune_warning] if prune_warning else []
     plan = prune.make_plan(paths, now, records, prune_settings)
-    return Snapshot(sections, stale, now, warnings, horizon, iterm.jump_context(), groups, cfg_warning, plan,
+    return Snapshot(sections, stale, now, warnings, horizon, iterm.jump_context(use_cache=True), groups, cfg_warning, plan,
                     resume.held_map(records), index_health.load(), watches.board_rows(now), persona.board_health(now),
                     look_ahead=settings.look_ahead_days())
 
@@ -3639,7 +3639,7 @@ def gather_jump(paths, window_s, horizon, state_path=None):
     records = data.build_records(paths, now, warnings)
     sections, stale = data.classify(records, now, window_s, True)
     groups, cfg_warning = config.load_groups()
-    snap = Snapshot(sections, stale, now, warnings, horizon, iterm.jump_context(), groups, cfg_warning,
+    snap = Snapshot(sections, stale, now, warnings, horizon, iterm.jump_context(use_cache=True), groups, cfg_warning,
                     look_ahead=settings.look_ahead_days())
     state, _ = config.load_state(state_path)
     snap.derive(holds.Holds(state.get("holds")))

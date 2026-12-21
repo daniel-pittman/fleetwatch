@@ -292,7 +292,7 @@ class Wiring(unittest.TestCase):
     def test_gather_reads_the_look_ahead_each_poll_and_leaves_the_horizon_alone(self):
         w = World()
         self.addCleanup(w.close)
-        with mock.patch.object(fapp.iterm, "jump_context", lambda: {"ttys": {}, "iterm": None, "err": None}):
+        with mock.patch.object(fapp.iterm, "jump_context", return_value={"ttys": {}, "iterm": None, "err": None}):
             self.assertIsNone(fapp.gather(w.paths, 86400, 21).look_ahead)
             self.put("[board]\nhorizon_days = 7\n")
             snap = fapp.gather(w.paths, 86400, 21)
