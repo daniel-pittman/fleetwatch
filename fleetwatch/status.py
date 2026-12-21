@@ -426,7 +426,7 @@ def _edit_todo(entries, args, now=None):
     index = _match(entries, args.match, "what")
     # The `yours` key was removed in 1.5; an item stored before that still carries it.
     old = {k: v for k, v in entries[index].items() if k != "yours"}
-    if old.get("due") is None and args.due is None and not (args.snooze is not None or args.unsnooze or args.undone):
+    if old.get("due") is None and args.due is None and (args.text is not None or args.kind is not None):
         raise write_status.StatusError(
             "to-do %s has no due date; give --due (YYYY-MM-DD or an ISO date-time with an offset)"
             % write_status.shown(old.get("id", "")), 2)
@@ -488,9 +488,9 @@ def _show_scope(doc, out):
 def _hold_note(item):
     status_hold = data.status_item_hold(item, time.time())
     if status_hold and status_hold[0] == "done":
-        return "marked done by you %s" % item["done_at"][:10]
+        return "marked done %s" % item["done_at"][:10]
     if status_hold and status_hold[0] == "snoozed":
-        return "snoozed by you until %s" % item["snoozed_until"]
+        return "snoozed until %s" % item["snoozed_until"]
     return ""
 
 
@@ -509,8 +509,13 @@ def _show(doc, out, as_json):
         if "questions" in shown_doc:
             shown_doc["questions"] = data.public_questions(shown_doc["questions"])
         notes = []
+        if isinstance(shown_doc.get("upcoming"), list):
+            shown_doc["upcoming"] = copy.deepcopy(shown_doc["upcoming"])
         for item in shown_doc.get("upcoming") or []:
             if isinstance(item, dict):
+                if "snoozed_until" in item and not data.status_item_hold(
+                        {"snoozed_until": item["snoozed_until"]}, time.time()):
+                    del item["snoozed_until"]
                 if note := _hold_note(item):
                     notes.append({"id": item.get("id"), "note": note})
         if notes:

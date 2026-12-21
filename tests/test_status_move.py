@@ -317,6 +317,16 @@ class PullTests(StatusMove):
         self.assertEqual((self.load(old)["sessionId"], self.load(old)["upcoming"]), ("sid-bill-old", []))
         self.assertIn("5e5e5e5e", {x["id"] for x in self.load(self.mine)["upcoming"]})
 
+    def test_board_write_refuses_an_older_copy(self):
+        self.seed()
+        doc = self.load(self.billing)
+        newer = Path(self.billing).with_name("renamed.json")
+        newer.write_text(json.dumps(dict(doc, session="Renamed", updated="2099-01-01T01:00:00Z")))
+        before = newer.read_bytes()
+        with self.assertRaises(write_status.StatusError):
+            write_status.write_document_at(self.billing, doc, "sid-bill")
+        self.assertEqual(newer.read_bytes(), before)
+
     def test_write_document_at_refuses_a_file_of_another_session(self):
         self.seed()
         doc = dict(self.load(self.billing), working_on="replaced")

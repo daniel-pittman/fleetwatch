@@ -66,6 +66,16 @@ class StatusIntent(Tree):
             write_status.guard_changes({"questions": [{"q": "Keep?", "via": "status"}]},
                                        {"questions": [{"q": "Different?"}]}, [], [], 0, False)
 
+    def test_conflicting_full_write_holds_are_reported(self):
+        item = {"what": "Check draft", "id": "aaaa1111", "due": "2099-01-01"}
+        self.assertEqual(self.write_status({"upcoming": [dict(item, snoozed_until="2099-02-01")]})[0], 0)
+        for edit in ({"snoozed_until": "2099-03-01"}, {"done_at": "2026-01-01T12:00:00Z"}):
+            code, _, err = self.write_status({"upcoming": [{**item, **edit}]})
+            self.assertEqual(code, 0, err)
+            self.assertIn("kept stored snoozed_until for aaaa1111", err)
+            self.assertEqual(self.doc()["upcoming"][0]["snoozed_until"], "2099-02-01")
+            self.assertNotIn("done_at", self.doc()["upcoming"][0])
+
     def test_status_question_requires_drop_or_answer(self):
         stale = {"working_on": "Reviewing an estimate"}
         for removal in ("drop ID", "drop text", "answer"):
@@ -1345,7 +1355,8 @@ class StatusEdit(Tree):
     def test_editing_a_stored_undated_todo_needs_a_due_date(self):
         self.store(upcoming=[{"what": "Old undated", "id": "0badf00d", "kind": "milestone"}])
         before = self.raw()
-        for field in (("--text", "Renamed"), ("--kind", "meeting")):
+        for field in (("--text", "Renamed"), ("--kind", "meeting"), ("--text", "New", "--snooze", "3d"),
+                      ("--kind", "todo", "--unsnooze"), ("--text", "New", "--undone")):
             code, _, err = self.command("todo", "edit", "0badf00d", *field)
             self.assertEqual(code, 2, field)
             self.assertIn("--due", err)

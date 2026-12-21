@@ -154,6 +154,8 @@ def _check_upcoming_shape(x):
                           % shown(x.get("what", "?"), None))
     if x.get("done") is not None and not isinstance(x["done"], bool):
         raise StatusError("bad upcoming item: done must be a boolean")
+    if "snoozed_until" in x and "done_at" in x:
+        raise StatusError("bad upcoming item: give either snoozed_until or done_at")
     if "snoozed_until" in x:
         try:
             if not isinstance(x["snoozed_until"], str) or date.fromisoformat(x["snoozed_until"]).isoformat() != x["snoozed_until"]:
@@ -932,7 +934,7 @@ def guard_changes(old, doc, drops, changes, submitted_count, submitted_reminders
     return removed, warnings
 
 
-def carry_ids(old, doc):
+def carry_ids(old, doc, notes=None):
     """A full write keeps IDs when the caller supplies the same item without its ID."""
     old = old if isinstance(old, dict) else {}
     upcoming, questions = doc.get("upcoming", []), doc.get("questions", [])
@@ -982,12 +984,15 @@ def carry_ids(old, doc):
         if isinstance(entry, dict) and entry.get("id") in held_up:
             if "since" not in entry and "since" in held_up[entry["id"]]:
                 entry["since"] = held_up[entry["id"]]["since"]
-            for hold_field in ("snoozed_until", "done_at"):
-                stored = held_up[entry["id"]]
-                if hold_field in stored and (hold_field != "snoozed_until" or
-                                              data.status_item_hold({"snoozed_until": stored[hold_field]},
-                                                                    time.time())):
-                    entry[hold_field] = stored[hold_field]
+            stored = held_up[entry["id"]]
+            hold = data.status_item_hold(stored, time.time())
+            if hold:
+                field, other = ("done_at", "snoozed_until") if hold[0] == "done" else ("snoozed_until", "done_at")
+                if notes is not None and (other in entry or field in entry and entry[field] != stored[field]):
+                    notes.append("kept stored %s for %s, ignoring the submitted hold. "
+                                 "Use fleetwatch status todo edit to change it" % (field, shown(entry["id"])))
+                entry.pop(other, None)
+                entry[field] = stored[field]
     # A question must keep its protection when the replacement supplies its ID alone.
     protected = {x["id"]: x for x in prior if _protected_question(x) and x.get("id")}
     for entry in questions:
@@ -1140,8 +1145,19 @@ def write_document_at(path, doc, expect_sid):
     if expect_sid is not None and (not isinstance(found, dict) or found.get("sessionId") != expect_sid):
         raise StatusError("status file %s no longer belongs to session %s; nothing written to it"
                           % (label, shown(expect_sid)), 2)
+    # A board snapshot may still point at the file under the session's previous name.
+    for other in glob.glob(os.path.join(glob.escape(os.path.dirname(path)), "*.json")):
+        if os.path.abspath(other) == os.path.abspath(path):
+            continue
+        try:
+            copy_doc = data.load_json(other)
+        except (OSError, ValueError):
+            continue
+        if isinstance(copy_doc, dict) and copy_doc.get("sessionId") == sid:
+            if found is None or (data.to_epoch(copy_doc.get("updated")) or 0) >= (data.to_epoch(found.get("updated")) or 0):
+                raise StatusError("another status file for this session may be newer, refresh before editing", 2)
     atomic_write(path, _document_json(doc) + "\n")
-    return path, _remove_copies(os.path.dirname(path), path, sid)
+    return path, []
 
 
 def build_parser():
@@ -1223,7 +1239,7 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
             for field, entries in carried.items():
                 doc[field] = list(doc.get(field, [])) + [x for x in entries if not _holds(doc.get(field, []), x)]
             drops, kept_notes = keep_conversions(old, doc, args.drop)
-            carry_ids(old, doc)
+            carry_ids(old, doc, kept_notes)
             removed_q = removed_questions(old, doc)
             removed, warnings = guard_changes(old, doc, drops, args.change,
                                               len(payload.get("upcoming", [])), "remind" in payload)
