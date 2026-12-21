@@ -582,12 +582,30 @@ class FoldList(ScrollView, can_focus=True):
             self.scroll_to(y=b - height + 1, animate=False, immediate=True)
 
     def move_to(self, key):
+        """Reveal a folded row before selecting it so actions target the requested row."""
         if key is None:
-            return
+            return False
+
+        def path(nodes, trail):
+            for node in nodes:
+                if node.key == key:
+                    return trail
+                found = path(node.children, trail + [node.key])
+                if found is not None:
+                    return found
+            return None
+
+        if key not in self._by_key:
+            trail = path(self.nodes, [])
+            if trail is None:
+                return False
+            for parent in trail:
+                self.set_open(parent, True)
         self.cursor, self.displaced = key, False
         self._layout()
         self._repaint()
         self._reveal()
+        return True
 
     def move(self, delta):
         if not self._order:
@@ -2825,23 +2843,9 @@ class FleetwatchApp(ReviewGate, App):
 
     def find_row(self, entry):
         """Put the cursor on the chosen row (opening what hides it) and press Enter on it."""
-        lst = self.current
-
-        def path(nodes, trail):
-            for n in nodes:
-                if n.key == entry["key"]:
-                    return trail
-                found = path(n.children, trail + [n.key])
-                if found is not None:
-                    return found
-            return None
-        trail = path(lst.nodes, [])
-        if trail is None:
+        if not self.current.move_to(entry["key"]):
             self.say("that row is gone")
             return
-        for key in trail:
-            lst.set_open(key, True)
-        lst.move_to(entry["key"])
         self.action_enter()
 
     def resume_find_entries(self):
