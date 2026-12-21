@@ -79,7 +79,9 @@ def checks(ctx):
     rows += deps.duplicate_checks(ctx)
     rows += deps.archive_checks(ctx)
     try:
+        from . import index_orphans
         rows += deps.index_checks(ctx)
+        rows += index_orphans.doctor_checks()
     except Exception as e:    # an index registry that cannot be read must not stop the other checks
         rows.append(deps.Check("indexes", "failure streaks", deps.WARN, "could not be read: %s"
                                % deps._first_line(e)))

@@ -8,7 +8,7 @@ import sys
 import time
 from datetime import datetime
 
-from . import data, holds, prune, settings, write_status
+from . import data, holds, index_orphans, prune, settings, write_status
 
 
 class _RemovedTheirs(argparse.Action):
@@ -371,7 +371,7 @@ def transfer_items(paths, name, unnamed, sid, other, action, now=None, dry_run=F
     --all`, except that an empty list is not an error. Returns ({"todo": n, "question": n}, lines),
     one line per item. With dry_run nothing is written."""
     stamp = (now or datetime.now().astimezone()).isoformat(timespec="seconds")
-    counts, lines = {}, []
+    counts, lines, index_notes = {}, [], []
 
     def notes(parked):
         # parked is None until the caller's own file is written; only then did a takeover happen
@@ -379,7 +379,7 @@ def transfer_items(paths, name, unnamed, sid, other, action, now=None, dry_run=F
             return []
         out = [write_status.aside_line(old_sid, path) for old_sid, path, _ in parked]
         out += [write_status.took_over_line(old_sid) for old_sid in taken]
-        return out + write_status.carry_watch_state(taken + [old_sid for old_sid, _p, _c in parked], sid)
+        return out + index_notes + write_status.carry_watch_state(taken + [old_sid for old_sid, _p, _c in parked], sid)
 
     with write_status.locked(paths["status"]):
         doc, taken, aside = _my_doc(paths, name, unnamed, sid, stamp, caller)
@@ -391,6 +391,8 @@ def transfer_items(paths, name, unnamed, sid, other, action, now=None, dry_run=F
             try:
                 message, writes = _transfer(args, doc, name, sid, paths, stamp)
                 if not dry_run:
+                    if parked is None and any(place is None for _, place in writes):
+                        index_notes.extend(index_orphans.sync(doc, doc, taken, aside, stamp))
                     parked = _write(paths, writes, doc, aside, stamp, parked)
             except (write_status.StatusError, OSError, ValueError) as exc:
                 if dry_run or not any(counts.values()):
@@ -506,6 +508,7 @@ def _show(doc, out, as_json):
     if as_json:
         shown_doc = dict(doc)
         shown_doc.pop("cleared", None)
+        shown_doc.pop(index_orphans.HISTORY, None)
         if "questions" in shown_doc:
             shown_doc["questions"] = data.public_questions(shown_doc["questions"])
         notes = []
@@ -645,10 +648,13 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
                 # No write, and no stopped session's file moved aside for a write that never happens.
                 print(message, file=out)
                 return 0
+            index_notes = []
+            if any(place is None for _, place in writes):
+                index_notes = index_orphans.sync(doc, doc, taken, aside, stamp)
+            else:
+                taken = []
             waiting_warning = args.command == "working-on" and settings.untracked_wait(doc, err=err)
             parked = _write(paths, writes, doc, aside, stamp, None) or []
-            if not any(place is None for _, place in writes):
-                taken = []
             unmoved = write_status.carry_watch_state(taken + [old_sid for old_sid, _p, _c in parked], sid)
         print(message, file=out)
         if waiting_warning:
@@ -661,7 +667,7 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
                 print(note, file=out)
         if taken:
             print(write_status.took_over_line(taken[0]), file=out)
-        for line in unmoved:
+        for line in index_notes + unmoved:
             print("fleetwatch status: warning: " + line, file=err)
         return 0
     except (write_status.StatusError, OSError, ValueError) as exc:

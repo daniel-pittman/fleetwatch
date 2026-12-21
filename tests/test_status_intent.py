@@ -731,7 +731,7 @@ class StatusIntent(Tree):
         code, out, err = self.command("working-on", "new")
         self.assertEqual(code, 0, err)
         self.assertIn("took over status file from session sid-9 (no longer running)", out)
-        expected = {**previous, "sessionId": "sid-new", "working_on": "new"}
+        expected = {**previous, "sessionId": "sid-new", "working_on": "new", "taken_over_from": ["sid-9"]}
         expected["updated"] = self.doc()["updated"]
         self.assertEqual(self.doc(), expected)
 

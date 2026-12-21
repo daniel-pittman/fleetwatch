@@ -16,11 +16,11 @@ from collections import Counter
 from datetime import date, datetime, timezone
 import uuid
 
-from . import data, prune, settings, watches
+from . import data, index_orphans, prune, settings, watches
 from .config import atomic_write
 
 FIELDS = ("persona", "cadence_min", "working_on", "questions", "upcoming", "remind", "watches", "scope")
-STAMPED = ("session", "sessionId", "updated", "unnamed", "cleared")
+STAMPED = ("session", "sessionId", "updated", "unnamed", "cleared", "taken_over_from")
 DISPLAY_ONLY = ("hold_notes",)
 MAX_INPUT = 256 * 1024
 CLEARED_RETENTION_S = 14 * 24 * 3600
@@ -320,6 +320,10 @@ class ForkedSid(str):
     """A session id on `taken` or `aside` whose file the caller took over as the owner's fork."""
 
 
+class LoginSid(str):
+    """A stopped owner identified by a login continuation after takeover was already allowed."""
+
+
 class Caller:
     """What current() needs to tell a fork of a file's owner from another live session: the
     caller's registry record, its process ancestry (data.Ancestry or a stand-in with get(),
@@ -333,6 +337,8 @@ def took_over_line(old_sid):
     """The line `status` and `write-status` print after taking over a status file."""
     if isinstance(old_sid, ForkedSid):
         return "took over status file from session %s (this session is its fork)" % shown(old_sid)
+    if isinstance(old_sid, LoginSid):
+        return "took over status file from session %s (this session is its /login continuation)" % shown(old_sid)
     return "took over status file from session %s (no longer running)" % shown(old_sid)
 
 
@@ -340,6 +346,9 @@ def aside_line(old_sid, path):
     """The line `status` and `write-status` print after moving a session's file aside."""
     if isinstance(old_sid, ForkedSid):
         return "moved session %s's status file aside to %s (this session is its fork)" % (
+            shown(old_sid), shown(path, 500))
+    if isinstance(old_sid, LoginSid):
+        return "moved session %s's status file aside to %s (this session is its /login continuation)" % (
             shown(old_sid), shown(path, 500))
     return "moved the stopped session %s's status file aside to %s" % (shown(old_sid), shown(path, 500))
 
@@ -460,6 +469,8 @@ def current(folder, name, sid, sessions_dir=None, taken=None, aside=None, caller
                     and is_fork_of_owner(caller, old_sid, sessions_dir)
                 if not fork:
                     raise StatusError("status file belongs to another live session; /rename one of the two sessions", 2)
+            if not fork and caller and index_orphans.login_from(caller.projects, sid) == old_sid:
+                old_sid = LoginSid(old_sid)
             own = _own_file(folder, sid)
             if own is not None and aside is not None:
                 carried = carry(doc, own, stamp=stamp)
@@ -507,6 +518,8 @@ def carry(stopped, doc, *, stamp=None):
     Done items and duplicate watches are skipped, as are watches past watches.MAX_WATCHES.
     Returns {field: [carried entries]} for the fields that gained any."""
     carried = {}
+    if previous := index_orphans.previous(stopped):
+        doc[index_orphans.HISTORY] = previous + index_orphans.previous(doc)
     if "cleared" in stopped or "cleared" in doc:
         doc["cleared"] = [record for records in (doc.get("cleared"), stopped.get("cleared"))
                           if isinstance(records, list) for record in records]
@@ -1239,6 +1252,7 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
                 doc[field] = list(doc.get(field, [])) + [x for x in entries if not _holds(doc.get(field, []), x)]
             drops, kept_notes = keep_conversions(old, doc, args.drop)
             carry_ids(old, doc, kept_notes)
+            index_notes = index_orphans.sync(doc, old, taken, aside, doc["updated"])
             removed_q = removed_questions(old, doc)
             removed, warnings = guard_changes(old, doc, drops, args.change,
                                               len(payload.get("upcoming", [])), "remind" in payload)
@@ -1253,7 +1267,7 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
             if "cadence_min" in payload and "working_on" not in payload:
                 print("fleetwatch write-status: note: a looping session should write working_on every firing",
                       file=err)
-            for warning in warnings:
+            for warning in warnings + index_notes:
                 print("fleetwatch write-status: warning: " + warning, file=err)
             for note in kept_notes:
                 print("fleetwatch write-status: note: " + note, file=err)
