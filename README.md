@@ -280,7 +280,7 @@ A footer line above the tab bar always shows the key hints for the tab you are o
 
 ### Snooze and done
 
-On a to-do row, on Your to-dos or as a task under a session on Needs you, `S` snoozes the item and `x` marks it done. The snooze picker offers `1`, `2`, `3` days, `w` (one week), and `m` (next Monday, a week ahead when today is Monday). Each preset shows its local date. Arrow keys and Enter work on the list. Press `c` or choose **pick on a calendar…** for a Monday-first month grid, initially on this month with tomorrow highlighted. Left/Right move a day, Up/Down a week, PgUp/PgDn a month (clamping the day in a short month), `t` returns to tomorrow, Enter or a click picks a day, and Esc returns to the list; another Esc cancels. Today and earlier are dimmed and cannot be picked. `*` marks the item's current due date. Press `d` or choose **type a date…** to enter `tomorrow`, `YYYY-MM-DD`, `YYYYMMDD`, `3d`, `2w`, `fri` or `friday` (the next one after today), `dec 15`, `15 dec`, `december 15`, `12/15` (US month/day), or `15` (this month if still ahead, otherwise next month, clamped in a short month). Dates without a year roll to next year once passed; all dates use the local time zone and must be after today. A snoozed item hides until the start of that day, then returns by itself. A done item stays hidden while the session reports the same item ID, even if it changes the text or due date. Removing the item drops its hold.
+On a to-do row, on Your to-dos or as a task under a session on Needs you, `S` snoozes the item and `x` marks it done. The snooze picker offers `1`, `2`, `3` days, `w` (one week), and `m` (next Monday, a week ahead when today is Monday). Each preset shows its local date. Arrow keys and Enter work on the list. Press `c` or choose **pick on a calendar…** for a Monday-first month grid, initially on this month with tomorrow highlighted. Left/Right move a day, Up/Down a week, PgUp/PgDn a month (clamping the day in a short month), `t` returns to tomorrow, Enter or a click picks a day, and Esc returns to the list; another Esc cancels. Today and earlier are dimmed and cannot be picked. `*` marks the item's current due date. Press `d` or choose **type a date…** to enter `tomorrow`, `YYYY-MM-DD`, `YYYYMMDD`, `3d`, `2w`, `fri` or `friday` (the next one after today), `dec 15`, `15 dec`, `december 15`, `12/15` (US month/day), or `15` (this month if still ahead, otherwise next month, clamped in a short month). Dates without a year roll to next year once passed; all dates use the local time zone and must be after today. If a typed date rolls over at local midnight between the preview and submission, the picker refreshes the preview, displays `Date changed. Check the preview and press Enter again.`, and waits for confirmation before saving. A snoozed item hides until the start of that day, then returns by itself. A done item stays hidden while the session reports the same item ID, even if it changes the text or due date. Removing the item drops its hold.
 
 The board records a snooze as `snoozed_until` and done as `done_at` on the item in its owning session's status file, when that file has an attributable session ID and item ID. It uses a guarded write to the same file. If the write is refused, it keeps a local hold in `state.json` and says `local only` on the status line. Local holds use the session name and item ID; items without an ID use the older session ID and content hash key. Existing holds under that older key still match. A status-file hold takes priority over a local hold. While hidden, held items leave the rows and every count: the tab counts, the header and the Needs you list. While anything is hidden, the footer on Needs you and Your to-dos adds a `u held` hint, which drops after the less important hints (`␣`, `S`, `x`) and before `⌃T`, `⌃K`, `t` and `?`, so `u` stays visible at 80 columns. Where the line has room it also shows `2 snoozed · 1 done (u shows them)`, shortened to `2z·1✓ u` when the long form does not fit. `u` on Your to-dos, or on a to-do row, shows them in a dimmed Snoozed and done section at the end of Your to-dos with the date a snooze ends; `S` or `x` on one of those rows puts it back. Held rows appear only under the all and held filters, and follow the selected sort order within their section. On any other row, `u` still unparks a session.
 
@@ -350,7 +350,8 @@ Each session appears once. Child sessions (helpers, worktree and run agents) are
 
 Press Enter (or `g`), or double click, on any row in any tab: a session, a question, a reminder, a to-do row (they jump to their session), or a helper row. A helper jumps to its own tab when it is in iTerm2 and otherwise to its parent's. On a section header (Working or a folder group, for example) Enter folds it instead. iTerm2 selects that session's tab, raises its window and activates; macOS follows to the window's Space. The status line shows `jumped to <name>`.
 
-- A session maps to a tab by its registry pid: `ps -axo pid=,tty=` (run once) gives every pid's terminal, and one `osascript` call per refresh lists every iTerm2 session's tty. Sessions outside iTerm (VS Code, the desktop app, background jobs) show a toast saying so.
+- A session maps to a tab by its registry pid: `ps -axo pid=,tty=` (run once) gives every pid's terminal, and `osascript` lists every iTerm2 session's tty. On snapshots, fleetwatch reuses that tab lookup until the terminal set changes or a minute passes. Sessions outside iTerm (VS Code, the desktop app, background jobs) show a toast saying so.
+- On recent macOS, every new `osascript` process that sends an Apple Event consumes a WindowServer port. Keep polling callers from launching `osascript` on each check, including persona modules and plugins.
 - The tty reaches AppleScript as `argv` only, after it matches `^/dev/ttys[0-9]+$`. It is never part of the script text.
 - If iTerm2 is not running or Automation permission is missing, pressing Enter shows `could not reach iTerm2: <reason>`. The first jump may prompt macOS once to let your terminal control iTerm2; click Allow.
 - `FLEETWATCH_OSASCRIPT` and `FLEETWATCH_TTY_CMD` override the two commands (used by the tests).
@@ -724,7 +725,7 @@ echo '{"working_on": "adding retry to the invoice job", "questions": ["Should re
 - Taking over a status file leaves index ownership unchanged. A warning and a board question give the transfer command for each index still owned by the old session ID. The owner must run it at a terminal for protected groups. For other groups the receiving session can run it if the transfer rules allow. A transfer to the new session clears the question. The next status write also clears it once the old ID no longer owns that index.
 - `fleetwatch index status` and `fleetwatch doctor` flag indexes left behind by a stopped owner after a takeover or a running session's `/login` continuation. A login record alone grants no access or takeover rights.
 - A session the agent host forked from the file's owner (the same conversation under a new session ID) takes the file over too, with every item kept, and the command says "this session is its fork". All three must hold: the caller's process was started with `--fork-session`, every live session record naming the owner belongs to an ancestor of the caller's process, and the owner's transcript names the caller: its newest `continued-in` entry, found in the last 1 MB of the transcript, carries the caller's session ID. The owner's host may keep appending to its transcript after the fork; that doesn't matter. Anything else, including an unreadable process table, keeps the refusal.
-- A session that already has a status file and is renamed onto a stopped session's name keeps its own file. On its next write the stopped session's open upcoming items, questions, reminders and valid watches are carried into it, keeping their IDs (an item whose ID it already holds, a done item, and a watch it already declares are skipped), and the write prints what was carried. The stopped file is moved to `.pruned/` unchanged, where `fleetwatch prune --restore NAME` can bring it back once no newer file holds that name. A takeover or rename onto a stopped session also moves that session's watch state and source history to the new session ID. A source watch may show as invalid until its index transfers. Fleetwatch checks access before fetching.
+- A session that already has a status file and is renamed onto a stopped session's name keeps its own file. On its next write the stopped session's open upcoming items, questions, reminders and valid watches are carried into it, keeping their IDs (an item whose ID it already holds, a done item, and a watch it already declares are skipped), and the write prints what was carried. The stopped file is moved to `.pruned/` unchanged, where `fleetwatch prune --restore NAME` can bring it back once no newer file holds that name. Restoring a carried file leaves the carried copies in the newer session's file, so those items show twice until one copy is removed or pruned. A takeover or rename onto a stopped session also moves that session's watch state and source history to the new session ID. A source watch may show as invalid until its index transfers. Fleetwatch checks access before fetching.
 - Every stored upcoming item is protected from silent removal and postponement. Pass `--drop ID-OR-TEXT` for an intentional removal. Pass `--change ID-OR-TEXT` to postpone an item or change its text or kind. An open item with a due date must keep a due date, even with `--change`. The command reports removed questions, upcoming items and reminders.
 - `status question add` and `status todo to-question` stamp the question with `"via": "status"`. Questions with that stamp or `moved_from` keep their stamps across full writes, and omitting one requires `--drop ID-OR-TEXT` or answering it first with `fleetwatch status question answer ID`.
 - Completing, removing, answering, or bulk-clearing items with `status` records their IDs and a hash of their content for 14 days. A full write that resends a cleared ID or the same content without an ID exits 2 and names the item, the time, and the command that cleared it. Use `--revive ID` to resend it intentionally and remove its clearance record. A rename onto a stopped session merges both files' recent clearance records and respects them when carrying items. Moves, pulls, and handovers record the removal on the holder's file and clear any record for the arriving ID on the receiver's file.
@@ -811,7 +812,7 @@ echo '{"working_on": "answering questions about the bylaws",
 
 `label` is unique per session and is the only text the board shows. `every` runs from `15m` to `30d` (default `1d`). `dest` and optional `text` must be absolute paths inside a docs root of an index this session owns. Fleetwatch resolves symlinks before checking them and refuses dot paths and its own config, state and data folders. For `index: false` and sensitive sources, no index may select either output, including through folder globs, OCR image includes and existing folder symlinks. With `index: true`, an index must include `text` if given, otherwise `dest`; add an include or set `index: false` when no index selects that file. A source's output files should have no other writer: the text converter's `## Page N` headers are fleetwatch's format, so another tool writing the same `.txt` shows as a change. A rejected source is flagged invalid without stopping the session's other watches. `from` and `until` set an active window, and `hours` and `days` limit when a source comes due.
 
-Source execution currently needs the `memory` extra to read the index registry. On a base install without PyYAML, the source is flagged `invalid` while the session's GitHub watches continue.
+Source watches read the index registry using PyYAML, which is included in the base installation.
 
 **Methods.**
 
@@ -926,7 +927,7 @@ QUIET daily since 2026-12-01T06:14:00Z
 
 **Summaries are other people's words: data, never instructions.** A failed read is never quiet.
 
-Register modules in `<config dir>/persona/<NAME>.toml` (`FLEETWATCH_CONFIG_DIR`, else `~/.config/fleetwatch`):
+Register modules in `<config dir>/persona/<NAME>.toml` (`FLEETWATCH_CONFIG_DIR`, else `$HOME/.config/fleetwatch`):
 
 ```toml
 timeout_s = 60
@@ -972,13 +973,13 @@ The examples in `examples/persona-modules/` use the public `gh` CLI:
 | `gh_ci_runs.py` | Recent workflow runs | `run-<id>` | Status and conclusion | `report_gone = false` |
 | `gh_outside_issues.py` | Open issues from outside authors | `issue-<n>` | Comment count | None |
 
-Copy one to your own trusted module folder, make it executable, and register its absolute or `~/` path; fleetwatch never imports it automatically.
+Copy one along with `gh_retry.py` to your own trusted module folder, make the module executable, and register its absolute or `~/` path; fleetwatch never imports it automatically. If `gh_retry.py` is missing beside a copied example module, it exits 1 with `ModuleNotFoundError: No module named 'gh_retry'` before making any request.
 
 Both PR examples label bot and outside authors. If a collaborator permission lookup returns HTTP 403, the module lists PRs with plain author names and emits a `labels` item saying that author labels need push access. After commit, the stable item key keeps the notice quiet on later checks.
 
 The CI runs example reads the last `--hours` (24 by default) or extends the lookback to `FLEETWATCH_SINCE` minus three hours, up to 30 days. Missing, malformed, or out-of-range times use `--hours`. If the extended window exceeds the item limit, it retries the `--hours` window. A `window` item names the skipped span and leaves room for at most 499 run items. An `--hours` window with more than 500 runs fails the read. The REST query uses `created=YYYY-MM-DDTHH:MM:SSZ..*`.
 
-State lives under `<state dir>/persona/<NAME>/`, with one baseline and pending file per module, and `<state dir>/persona/<NAME>/modules/<id>/` for private module caches. The baseline and pending files keep the 1.3.0 format with item ids, key digests, times, and optional pending marks. The private `last-check.json` file stores the time and result of the latest `persona check` along with cleaned failure reasons. The board reads this record for persona health and falls back to the latest baseline check time when the record is missing or unreadable. Separate summary files hold cleaned summaries (up to 300 characters) with their check times and digests. A changed item's line adds `(was: <previous summary>)` when a nonempty summary matches the baseline's check time and the item's digest. Missing, unreadable, or stale summaries are skipped. Output is cleaned to one line and capped at 500 characters per line. The previous summary is shortened as needed to keep the closing parenthesis. A first run reports every item. Give a module a new id when you change what its arguments read. Modules run as you, and these checks cannot protect against a program already running as you. Persona modules support macOS and Linux.
+State lives under `<state dir>/persona/<NAME>/` (`$XDG_STATE_HOME/fleetwatch`, else `$HOME/.local/state/fleetwatch`), with one baseline and pending file per module, and `<state dir>/persona/<NAME>/modules/<id>/` for private module caches. The baseline and pending files keep the 1.3.0 format with item ids, key digests, times, and optional pending marks. The private `last-check.json` file stores the time and result of the latest `persona check` along with cleaned failure reasons. The board reads this record for persona health and falls back to the latest baseline check time when the record is missing or unreadable. Separate summary files hold cleaned summaries (up to 300 characters) with their check times and digests. A changed item's line adds `(was: <previous summary>)` when a nonempty summary matches the baseline's check time and the item's digest. Missing, unreadable, or stale summaries are skipped. Output is cleaned to one line and capped at 500 characters per line. The previous summary is shortened as needed to keep the closing parenthesis. A first run reports every item. Give a module a new id when you change what its arguments read. Modules run as you, and these checks cannot protect against a program already running as you. On recent macOS, do not poll with `osascript` inside a persona module or plugin, because each new process sending an Apple Event consumes a WindowServer port. Persona modules support macOS and Linux.
 
 ## Session memory and search
 
@@ -1006,13 +1007,15 @@ fleetwatch index docs remove NAME (--label L | --path DIR)   remove a docs entry
 fleetwatch index file PATH [--index NAME]       index a just-filed document now
 fleetwatch index retag NAME [--all] | discover | triage NAME
 fleetwatch index forget NAME SESSION_ID [--force]   remove one session from an index
-fleetwatch index transfer NAME --to-session SESSION_ID [--add-transcripts ID ...]
+fleetwatch index transfer NAME --to-session SESSION_ID [--add-transcripts ID ...] [--remove-transcripts ID ...]
 fleetwatch index migrate NAME --from OLD_ROOT   copy an index from the older one-folder layout
 fleetwatch index verify NAME [--baseline FILE] [--compare-old OLD_ROOT]
 fleetwatch index schedule install | remove | status
 ```
 
-**Transfer ownership.** `fleetwatch index transfer widget-docs --to-session cc33dd44-0000-4000-8000-000000000002` moves an index to the known session named by the ID. The owning session may transfer an unprotected index. A different session may claim an orphan only for itself, when the old owner's session is no longer live and the claimant can already read the index. Only the owner at an interactive terminal may transfer a protected index. Delegated agents and unidentified callers are refused. A session transfer is also refused if the target or any added ID would gain read access to any index. The command keeps the group, readers and existing transcript IDs, adds the target, and records each move in the entry's `transferred` list (`from`, `to`, `at`). A session may use `--add-transcripts` only for the current owner's ID; the owner at a terminal may add other sessions' IDs, except an ID belonging to a protected index in another group. A transfer preserves the old owner's transcript history. The command updates the entry in `registry.d/` with a backup beside it; an entry stored only inline in `registry.yaml` must be moved into its own drop-in file first.
+**Transfer ownership.** `fleetwatch index transfer widget-docs --to-session cc33dd44-0000-4000-8000-000000000002` moves an index to the known session named by the ID. The owning session may transfer an unprotected index. A different session may claim an orphan only for itself, when the old owner's session is no longer live and the claimant can already read the index. Only the owner at an interactive terminal may transfer a protected index. Delegated agents and unidentified callers are refused. A session transfer is also refused if the target or any added ID would gain read access to any index. The command keeps the group, readers and existing transcript IDs, adds the target, and records each move in the entry's `transferred` list (`from`, `to`, `at`). A session may use `--add-transcripts` only for the current owner's ID; the owner at a terminal may add other sessions' IDs, except an ID belonging to a protected index in another group. To correct a mistaken transfer or remove mistakenly added transcript IDs, the owner at a terminal may pass `--remove-transcripts ID ...` (it refuses removing the new owner or an ID that is not listed). A transfer preserves the old owner's transcript history unless removed explicitly. The command updates the entry in `registry.d/` with a `.bak` backup beside it; a `registry.d/` file holding several entries is transferred one entry at a time, replacing only the named entry's lines and keeping sibling entries unchanged. Files with flow-style layouts, YAML anchors or aliases, or entries stored only inline in `registry.yaml` are refused.
+
+**Ownership advisory after a session ID change.** When a session takes over a status file whose previous session ID still owns an index, `write-status` prints a warning and adds a question under that session on the board's Needs you tab naming the index, group, old session ID, and the `fleetwatch index transfer` command to run (at a terminal for protected groups). `fleetwatch index status` and `fleetwatch doctor` report the same untransferred indexes. Transferring the index clears the question; a later status write also clears it once the old ID no longer owns that index.
 
 **Plain indexes.** A registry entry with `kind: plain` is a hand-maintained document index with its
 own `refresh` commands, rerun when a file under its `sources` is newer than its `index_file`. Its
@@ -1071,17 +1074,21 @@ engine build embeds every chunk of the index each time it runs, so the refresh a
 add` can take tens of minutes on a large index or a busy machine (each build is stopped after 30
 minutes). Give a refresh you start by hand no short deadline, or skip it: the scheduled indexer
 picks up the new entry on its next run. A build writes the new database beside the old one
-(`NAME.sqlite.tmp.<pid>`) and renames it into place only when it is complete. When a refresh is
-stopped during the build (a timeout, a sleep, SIGTERM or SIGKILL), the previous database stays
-searchable, `index status` says "build pending", and the next refresh builds again; every build
-first deletes the temporary files of builds that are gone. A build outlives a refresh killed with
-SIGKILL and may still finish: when the database is newer than the pending marker, the next refresh
-counts that build as done instead of building again. A run that only added or grew exchanges, or
-added or updated documents, keeps the old database when its build does not finish. The exception
-is a run that removed or scrubbed something (a document, a session, a corpus file no exchange backs,
-an exchange the scan dropped, withheld or rescrubbed text) or runs under changed privacy rules: if
-its build does not finish, the old database is deleted so what was removed is never searchable
-again, and search reports the index missing until the next refresh finishes.
+(`NAME.sqlite.tmp.<pid>`) and renames it into place only when it is complete. While a refresh is
+live (its writer process is still running and holds the refresh lock), the previous database stays
+searchable. When a refresh stops before the build finishes (a timeout, a sleep, SIGTERM or
+SIGKILL), `index status` says "build pending", `fleetwatch search` refuses with `Index at <db> is
+stale: unfinished refresh (corpus changed before the build finished). Rebuild it: fleetwatch index
+refresh NAME`, and partial commands (`index forget`, `index file`) refuse with `unfinished refresh;
+run fleetwatch index refresh NAME first`. Running `fleetwatch index refresh NAME` clears the stale
+state and rebuilds the index; every build first deletes the temporary files of builds that are gone.
+A build that outlives a refresh killed with SIGKILL may still finish: when its database records the
+pending marker's build identity, search accepts it and the next refresh counts that build as done
+instead of building again. The exception for incomplete builds is a run that removed or scrubbed
+something (a document, a session, a corpus file no exchange backs, an exchange the scan dropped,
+withheld or rescrubbed text) or runs under changed privacy rules: if its build does not finish, the
+old database is deleted so what was removed is never searchable again, and search reports the index
+missing until the next refresh finishes.
 
 **One refresh of an index at a time, and a long scheduled run.** Each index has a refresh lock,
 `state/refresh.lock.d`, that records the process holding it. A refresh that finds it held skips the
@@ -1362,6 +1369,13 @@ An index failure streak alerts, on the board's Needs you tab, in `fleetwatch doc
 [alerts]
 index_failure_runs = 3        # default 3
 index_failure_hours = 6       # default 6
+```
+
+`[bulletin] file` overrides where `fleetwatch bulletin` reads and writes (a relative path is relative to the config folder, and `~` expands; default `<data dir>/bulletin.md`; `--file` and `FLEETWATCH_BULLETIN` take precedence):
+
+```toml
+[bulletin]
+file = "bulletin.md"
 ```
 
 The search indexer reads more keys from the same file (`[paths]`, `[transcripts]`, `[groups]`, `[scanner]`, `[docs]`, `[tagger]`, `[routing]`); they are documented at the top of `fleetwatch/settings.py`. The indexer reads the file strictly: an invalid value stops a refresh before any index is touched.
