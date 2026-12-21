@@ -23,8 +23,8 @@ Allowlist file (YAML):
     keep:   [literal strings, matched case-insensitively, left alone by every rule; a secret
              rule's match is left alone only when one literal covers all of it]
     keep_patterns: [regexes; a span they cover is left alone by every rule except the secret rules]
-Denylist file: one sha256 of a name token per line (names never stored on disk). Tokens are
-NFKD-normalized, stripped of combining marks, then casefolded before hashing.
+Denylist file: one sha256 of a lowercased name token per line (names never stored on disk).
+Hashes of NFKD-normalized tokens with combining marks stripped and casefolded are also accepted.
 
 Rule pack (built in: core, always on, and education; or a YAML file of the same keys, all
 optional):
@@ -45,7 +45,7 @@ from pathlib import Path
 
 import yaml
 
-SCAN_RULES_VERSION = 23
+SCAN_RULES_VERSION = 24
 
 EMAIL_RE = re.compile(r"(?<![\w.+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
 # A local part whose domain was cut off ("jdoe@" in a table cell) still carries a surname.
@@ -469,6 +469,10 @@ def name_key(tok):
 
 
 def token_hash(tok):
+    return hashlib.sha256(tok.lower().encode("utf-8")).hexdigest()
+
+
+def normalized_token_hash(tok):
     return hashlib.sha256(name_key(tok).encode("utf-8")).hexdigest()
 
 
@@ -649,16 +653,20 @@ class Scanner:
         low = part.lower()
         return surname_ok(part) and low not in self.names and low not in self.inst
 
+    def denylisted(self, tok):
+        return token_hash(tok) in self.deny or normalized_token_hash(tok) in self.deny
+
     def roster_entry(self, m, seen):
         """The replacement for ROSTER_RE match `m`, or None to leave it. `seen` holds the
         words of the text's PERSON entities."""
         sur, given, mid = m.group(1), m.group(2), m.group(3)
         if not self.caps_surname(sur):
             return None
+        seen = {name_key(w) for w in seen}
         plain = lambda w: w.lower() not in self.names and all(
             p.lower() not in self.names and p.lower() not in self.inst
             for p in w.split("-"))
-        known = lambda w: any(name_key(p) in seen or token_hash(p) in self.deny
+        known = lambda w: any(name_key(p) in seen or self.denylisted(p)
                               for p in w.split("-"))
         institutional_given = all(p.lower() in self.inst and p.lower() not in self.names
                                   for p in given.split("-"))
@@ -826,13 +834,13 @@ class Scanner:
                     for m in APOS_TOKEN_RE.finditer(f):
                         tok = m.group(0)
                         forms = {tok, POSSESSIVE_RE.sub("", tok)}
-                        if any(token_hash(x) in self.deny for x in forms):
+                        if any(self.denylisted(x) for x in forms):
                             spans.append((m.start(), m.end()))
                             taken.append((m.start(), m.end()))
                     for m in CAP_TOKEN_RE.finditer(f):
                         if any(a <= m.start() < b for a, b in taken):
                             continue
-                        if token_hash(m.group(0)) in self.deny:
+                        if self.denylisted(m.group(0)):
                             lead = LEAD_RE.search(f[max(0, m.start() - 40):m.start()])
                             st = m.start() - (len(lead.group(0)) if lead else 0)
                             if lead and lead.group(0).split()[0].lower() in self.staff:
@@ -845,7 +853,7 @@ class Scanner:
                         for a, b in segs:
                             if any(a < e and s_ < b for s_, e in spans):
                                 continue
-                            if token_hash(f[a:b]) in self.deny:
+                            if self.denylisted(f[a:b]):
                                 spans.append((a, b))
                     for st, en in sorted(spans, reverse=True):
                         f = f[:st] + NAME_MARK + f[en:]
