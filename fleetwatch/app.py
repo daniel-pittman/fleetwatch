@@ -3551,11 +3551,14 @@ class FleetwatchApp(ReviewGate, App):
         owners = [self.holds.owners.get(key) for key in keys]
         sessions = {owner[:2] if owner else ("key", key) for key, owner in zip(keys, owners)}
         if len(sessions) > 1:
-            self.say("this row combines %d sessions' items; convert from that session or with "
-                     "fleetwatch status" % len(sessions))
+            self.say("this row combines %d sessions' items. Use Needs you or fleetwatch status." % len(sessions))
             return
         if len(keys) > 1:
-            self.say("this row combines %d items; convert one with fleetwatch status" % len(keys))
+            self.say("this row combines %d items. Use fleetwatch status todo to-question ID." % len(keys))
+            return
+        # An item without an ID uses its legacy content key as its only hold key.
+        if keys and self.holds.aliases.get(keys[0]) == keys[0]:
+            self.say("v needs a to-do ID. Ask the session to report this item with an ID.")
             return
         if not keys or owners[0] is None:
             self.say("could not identify the to-do's owning status file")

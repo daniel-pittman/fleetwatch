@@ -352,9 +352,27 @@ class BoardConvertRefusals(unittest.TestCase):
             self.assertEqual(len(node.todo[0]), 2)
             await pilot.press("v")
             self.assertIn("this row combines 2 sessions' items", board.status_text)
+            self.assertLessEqual(len(board.status_text), 78)
 
         self.run_board(steps)
         self.assertEqual(self.files(), before)
+
+    def test_todo_without_an_id_and_two_matching_items_from_one_session(self):
+        self.session("Alpha Project", "alpha-sid", "alpha.json", upcoming=[
+            {"what": "Review draft", "due": self.today},
+            {"what": "Review notes", "due": self.today, "id": "aaaa1111"},
+            {"what": "Review notes", "due": self.today, "id": "bbbb2222"}])
+        before = self.files()
+
+        async def steps(board, pilot):
+            for name, reason in (("Review draft", "needs a to-do ID"), ("Review notes", "combines 2 items")):
+                await self.highlight(board, pilot, 1, lambda n: n.todo and n.todo[1] == name)
+                await pilot.press("v")
+                self.assertIn(reason, board.status_text)
+                self.assertLessEqual(len(board.status_text), 78)
+                self.assertEqual(self.files(), before)
+
+        self.run_board(steps)
 
     def test_an_expanded_session_row_converts_only_its_own_item(self):
         self.two_sessions()
