@@ -699,7 +699,7 @@ class TimelineTests(unittest.TestCase):
 
     def test_clean_drops_separators_and_formatting_but_preserves_joined_emoji(self):
         self.assertEqual(data.clean("one\u2028\u2029\u202e\u2066\u200dword\tok\n"), "oneword ok ")
-        for emoji in ("👩‍💻", "👩🏽‍💻", "🏳️‍🌈", "👨‍👩‍👧‍👦"):
+        for emoji in ("👩‍💻", "👩🏽‍💻", "🏳️‍🌈", "👨‍👩‍👧‍👦", "🙂‍↔️"):
             self.assertEqual(data.clean(emoji), emoji)
 
     def test_clean_on_what(self):

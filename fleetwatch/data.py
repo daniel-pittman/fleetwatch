@@ -586,8 +586,9 @@ def _emoji_joiner(text, i):
         left -= 1
     if left >= 0 and "\U0001f3fb" <= text[left] <= "\U0001f3ff":
         left -= 1
-    return (left >= 0 and i + 1 < len(text)
-            and unicodedata.category(text[left]) == unicodedata.category(text[i + 1]) == "So")
+    # The horizontal head shake joins a face to a left-right arrow, a math symbol.
+    return (left >= 0 and i + 1 < len(text) and unicodedata.category(text[left]) == "So"
+            and (unicodedata.category(text[i + 1]) == "So" or text[i + 1] == "↔"))
 
 
 def clean(value):
