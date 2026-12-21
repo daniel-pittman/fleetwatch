@@ -84,6 +84,54 @@ class RegistryFixture(unittest.TestCase):
 
 
 class IndexTransfer(RegistryFixture):
+    def test_transfer_in_shared_registry_preserves_other_entry_bytes(self):
+        other = "  archive: # keep this entry exactly\n    group: closed\n    owner_session_id: untouched\n"
+        original = self.file.read_text()
+        self.file.write_text(original + other)
+        self.assertEqual(self.run_transfer("--add-transcripts", OLD)[0], 0)
+        self.assertTrue(self.file.read_text().endswith(other))
+        self.assertEqual(self.result()["owner_session_id"], NEW)
+        self.assertEqual(yaml.safe_load(self.file.read_text())["indexes"]["archive"],
+                         {"group": "closed", "owner_session_id": "untouched"})
+
+    def test_terminal_correction_removes_mistaken_reader_and_keeps_history(self):
+        self.entry["group"] = "ferpa"
+        self.write_entry()
+        self.who = indexes.Caller("owner")
+        index_cli.transfer_index("widget", THIRD, add_transcripts=[OLD])
+        self.assertIsNone(indexes.read_refusal(indexes.load_registry(),
+                          indexes.Caller("session", ("Widget Archive", THIRD)), "widget"))
+        index_cli.transfer_index("widget", NEW, remove_transcripts=[THIRD])
+        result = self.result()
+        self.assertEqual(result["owner_session_id"], NEW)
+        self.assertEqual(result["transcripts"]["sessions"], [OLD, NEW])
+        self.assertIsNotNone(indexes.read_refusal(indexes.load_registry(),
+                             indexes.Caller("session", ("Widget Archive", THIRD)), "widget"))
+        self.assertIsNone(indexes.read_refusal(indexes.load_registry(),
+                          indexes.Caller("session", ("Widget Review", NEW)), "widget"))
+
+    def test_terminal_correction_removes_every_duplicate_transcript_id(self):
+        self.entry["group"] = "ferpa"
+        self.entry["transcripts"]["sessions"] = [OLD, THIRD, THIRD]
+        self.write_entry()
+        self.who = indexes.Caller("owner")
+        index_cli.transfer_index("widget", NEW, remove_transcripts=[THIRD])
+        self.assertNotIn(THIRD, self.result()["transcripts"]["sessions"])
+        self.assertIsNotNone(indexes.read_refusal(indexes.load_registry(),
+                             indexes.Caller("session", ("Widget Archive", THIRD)), "widget"))
+
+    def test_terminal_correction_refuses_removing_and_adding_same_id(self):
+        self.entry["group"] = "ferpa"
+        self.entry["transcripts"]["sessions"].append(THIRD)
+        self.write_entry()
+        self.who = indexes.Caller("owner")
+        before = self.file.read_bytes()
+        code, out, err = self.run_transfer("--remove-transcripts", THIRD, "--add-transcripts", THIRD)
+        self.assertEqual((code, out), (3, ""))
+        self.assertEqual(len(err.splitlines()), 1)
+        self.assertIn("cannot both remove and add", err)
+        self.assertEqual(self.file.read_bytes(), before)
+
     def test_owner_session_transfers_and_preserves_fields(self):
         code, out, err = self.run_transfer("--add-transcripts", OLD)
         self.assertEqual((code, err), (0, ""))
@@ -372,6 +420,98 @@ class Takeover(RegistryFixture):
         with contextlib.redirect_stdout(output):
             self.assertEqual(index_cli.main(["status"]), 0)
         return output.getvalue(), " ".join(row.detail for row in index_orphans.doctor_checks())
+
+    def test_managed_advisory_refuses_answer_move_and_write_conversion(self):
+        self.login(NEW)
+        self.update()
+        item = self.questions()[0]
+        out, err = io.StringIO(), io.StringIO()
+        self.assertEqual(status.run(["question", "answer", item["id"]], out, err,
+                                    ppids={}, start_pid=990002), 2)
+        self.assertIn("transfer the index", err.getvalue())
+        self.assertEqual(self.questions()[0]["id"], item["id"])
+        payload = {"upcoming": [{"id": item["id"], "what": item["q"],
+                                 "kind": "checkin", "due": "2026-12-31"}]}
+        out, err = io.StringIO(), io.StringIO()
+        self.assertEqual(write_status.run([], io.StringIO(json.dumps(payload)), out, err,
+                                          ppids={}, start_pid=990002), 2)
+        self.assertIn("transfer the index", err.getvalue())
+        self.who = indexes.Caller("owner")
+        index_cli.transfer_index("widget", NEW)
+        self.assertEqual(self.questions(), [])
+
+    def test_shared_registry_file_prints_manual_transfer_instruction(self):
+        self.file.write_text(yaml.safe_dump({"indexes": {"widget": self.entry,
+                                                           "other": dict(self.entry)}}))
+        self.login(NEW)
+        output = self.update()
+        self.assertIn("by hand", output)
+        self.assertNotIn("fleetwatch index transfer widget", output)
+
+    def test_advisory_is_hidden_from_other_sessions(self):
+        self.login(NEW)
+        self.update()
+        item = self.questions()[0]
+        self.who = indexes.Caller("session", ("Widget Archive", THIRD))
+        self.assertEqual(data.public_questions([item], NEW), [])
+        self.who = indexes.Caller("session", ("Widget Review", NEW))
+        self.assertEqual(data.public_questions([item], NEW)[0]["q"], item["q"])
+
+    def test_unrelated_pull_candidates_hide_managed_advisory(self):
+        self.login(NEW)
+        self.update()
+        advisory = self.questions()[0]
+        ordinary = {"id": "abc12345", "q": "Which draft?"}
+        doc = json.loads(self.path.read_text())
+        doc["questions"].extend([ordinary, {"id": "def67890", "q": "Which reviewer?"}])
+        self.path.write_text(json.dumps(doc))
+        self.who = indexes.Caller("session", ("Widget Archive", THIRD))
+        out, err = io.StringIO(), io.StringIO()
+        code = status.run(["question", "pull", "no-match", "--from", NEW], out, err,
+                          ppids={}, start_pid=990003)
+        self.assertEqual(code, 2)
+        self.assertIn("Which draft?", err.getvalue())
+        self.assertNotIn(advisory["q"], err.getvalue())
+        self.assertNotIn(advisory["id"], err.getvalue())
+        out, err = io.StringIO(), io.StringIO()
+        code = status.run(["question", "pull", "Which", "--from", NEW], out, err,
+                          ppids={}, start_pid=990003)
+        self.assertEqual(code, 2)
+        self.assertIn("ambiguous match", err.getvalue())
+        self.assertIn("Which reviewer?", err.getvalue())
+        self.assertNotIn(advisory["q"], err.getvalue())
+
+    def test_plain_show_hides_managed_advisory_for_unrelated_session(self):
+        self.login(NEW)
+        self.update()
+        advisory = self.questions()[0]
+        self.who = indexes.Caller("session", ("Widget Archive", THIRD))
+        out, err = io.StringIO(), io.StringIO()
+        self.assertEqual(status.run(["show"], out, err, ppids={}, start_pid=990002), 0, err.getvalue())
+        self.assertNotIn(advisory["q"], out.getvalue())
+        self.assertNotIn(advisory["id"], out.getvalue())
+
+    def test_reconciled_advisory_prints_removal(self):
+        self.login(NEW)
+        self.update()
+        self.entry["owner_session_id"] = NEW
+        self.write_entry()
+        output = self.update()
+        self.assertIn("removed index ownership advisory", output)
+        self.assertEqual(self.questions(), [])
+
+    def test_handover_keeps_new_advisory_with_its_session(self):
+        self.login(NEW)
+        self.path.write_text(json.dumps({"session": "Widget Review", "sessionId": OLD,
+                                         "upcoming": [{"id": "ab12cd34", "what": "Review draft",
+                                                       "due": "2026-12-31", "kind": "todo"}]}))
+        (self.folder / "widget-archive.json").write_text(json.dumps(
+            {"session": "Widget Archive", "sessionId": THIRD}))
+        counts, _ = status.transfer_items(data.default_paths(), "Widget Review", False,
+                                          NEW, THIRD, "move")
+        self.assertEqual(counts["todo"], 1)
+        self.assertEqual(counts["question"], 0)
+        self.assertEqual(len(self.questions()), 1)
 
     def test_login_takeover_never_moves_indexes_and_only_explicit_transfers_clear_questions(self):
         self.login(NEW)

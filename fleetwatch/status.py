@@ -283,15 +283,25 @@ def _transfer(args, doc, name, sid, paths, stamp):
     holder_sid = sid if args.action == "move" else theirs["sessionId"]
     receiver_label = label if args.action == "move" else write_status.shown(name, 80)
     held, kept = holder.setdefault(field, []), receiver.setdefault(field, [])
+    visible = [i for i, item in enumerate(held)
+               if isinstance(item, dict) and (field != "questions" or
+                                              data.public_questions([item], holder_sid))]
     if args.all:
-        picked = [i for i, x in enumerate(held) if isinstance(x, dict)]
+        picked = visible
         if not picked and getattr(args, "allow_empty", False):
             return "", []
         if not picked:
             raise write_status.StatusError("no %ss to %s" % (noun, args.action), 2)
     else:
-        dicts = [i for i, x in enumerate(held) if isinstance(x, dict)]
-        picked = [dicts[_match([held[i] for i in dicts], args.match, text_key)]]
+        picked = [visible[_match([held[i] for i in visible], args.match, text_key)]]
+    if field == "questions":
+        managed = [i for i in picked if index_orphans.managed(held[i], holder)]
+        if managed and getattr(args, "handover", False):
+            picked = [i for i in picked if i not in managed]
+            if not picked:
+                return "", []
+        elif managed:
+            raise write_status.StatusError("index ownership advisories stay with their session; transfer the index instead", 2)
     stamped = {"session": holder_name, "sessionId": holder_sid, "at": stamp}
     verb, direction = ("moved", "to") if args.action == "move" else ("pulled", "from")
     lines, arriving = [], []
@@ -510,7 +520,7 @@ def _show(doc, out, as_json):
         shown_doc.pop("cleared", None)
         shown_doc.pop(index_orphans.HISTORY, None)
         if "questions" in shown_doc:
-            shown_doc["questions"] = data.public_questions(shown_doc["questions"])
+            shown_doc["questions"] = data.public_questions(shown_doc["questions"], doc.get("sessionId"))
         notes = []
         if isinstance(shown_doc.get("upcoming"), list):
             shown_doc["upcoming"] = copy.deepcopy(shown_doc["upcoming"])
@@ -531,7 +541,8 @@ def _show(doc, out, as_json):
         _show_scope(doc, out)
     for field, label in (("upcoming", "To-dos"), ("questions", "Questions")):
         print("%s:" % label, file=out)
-        for item in doc.get(field) or []:
+        items = data.public_questions(doc.get(field), doc.get("sessionId")) if field == "questions" else doc.get(field)
+        for item in items or []:
             if isinstance(item, dict):
                 text = item.get("what" if field == "upcoming" else "q", "")
                 due = " (due %s)" % item["due"] if field == "upcoming" and item.get("due") else ""
@@ -575,6 +586,14 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
                 _show_scope(doc, out)
                 return 0
             write_status.ensure_ids(doc)
+            if args.command == "question" and args.action in ("answer", "edit", "to-todo"):
+                items = doc.get("questions", [])
+                item = items[_match(items, args.match, "q")]
+                if index_orphans.managed(item, doc):
+                    raise write_status.StatusError("index ownership advisory cannot be changed; transfer the index instead", 2)
+            if args.command == "clear" and args.questions and any(
+                    index_orphans.managed(item, doc) for item in doc.get("questions", [])):
+                raise write_status.StatusError("index ownership advisory cannot be cleared; transfer the index instead", 2)
             writes = [(doc, None)]
             if args.command in ("todo", "question") and args.action in ("move", "pull"):
                 message, writes = _transfer(args, doc, name, sid, paths, stamp)
