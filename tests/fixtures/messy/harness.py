@@ -126,6 +126,20 @@ class Home:
         path.write_text(json.dumps(doc))
         return path
 
+    def live(self, test, name, sid, **extra):
+        """A session that stays running until the test ends: a live process with its record."""
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(3600)"],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)
+
+        def stop():
+            proc.kill()
+            proc.wait()
+        test.addCleanup(stop)
+        return self.record(name, sid, proc.pid, status="busy",
+                           updatedAt=int(time.time() * 1000), statusUpdatedAt=int(time.time() * 1000),
+                           **extra)
+
     def status_file(self, fname, doc):
         path = self.status / fname
         path.write_text(json.dumps(doc, ensure_ascii=False))
