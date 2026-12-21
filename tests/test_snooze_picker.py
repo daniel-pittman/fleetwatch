@@ -156,7 +156,15 @@ class PickerPilotTests(unittest.TestCase):
 
         async def steps(host, pilot):
             await pilot.press("d", "3", "d")
+            preview = host.screen.query_one("#problem")
+            self.assertIn("Thu Dec 10", str(preview.render()))
             current[0] = self.now(day=8)
+            await pilot.press("enter")
+            self.assertIsNone(host.chosen)
+            self.assertIn("Fri Dec 11", str(preview.render()))
+            notice = host.screen.query_one("#notice")
+            self.assertTrue(notice.display)
+            self.assertIn("press Enter again", str(notice.render()))
             await pilot.press("enter")
             return host.chosen
         self.assertEqual(self.drive(self.now(), steps, clock=lambda: current[0]),
