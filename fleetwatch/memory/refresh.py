@@ -883,16 +883,21 @@ class Index:
         self.state.mkdir(parents=True, exist_ok=True)
         marker = self.build_marker()
         prior_pending = marker.exists() and not self.published_since(marker)
-        prior_stale = prior_pending
+        prior_stale = prior_pending and not self.marker_is_additive_only(marker)
         pending_identity = [None]
+        pending_unsafe = [prior_stale]
 
-        def mark_pending():
-            if pending_identity[0] is None:
-                pending_identity[0] = {
-                    "build_id": secrets.token_hex(16),
-                    "fingerprint": self.rules_fingerprint(),
-                }
-                self.write_build_marker(pending_identity[0], additive_only=False)
+        def mark_pending(changes_existing=False):
+            unsafe = bool(changes_existing or prior_stale or rules_changed or st.get("removed")
+                          or st.get("dropped_new") or withheld_tags or rescrubbed or orphaned)
+            if pending_identity[0] is None or (unsafe and not pending_unsafe[0]):
+                pending_unsafe[0] = unsafe
+                if pending_identity[0] is None:
+                    pending_identity[0] = {
+                        "build_id": secrets.token_hex(16),
+                        "fingerprint": self.rules_fingerprint(),
+                    }
+                self.write_build_marker(pending_identity[0], additive_only=not unsafe)
 
         info = dict(index=self.name, started=now_iso())
         cfgd = self.defaults
@@ -986,7 +991,7 @@ class Index:
             try:
                 built, build_s, idx_line, retried = self.build_if(
                     changed or opts.build or rules_changed or not self.index_file.exists(),
-                    additive_only=not unsafe_old_db and not prior_stale,
+                    additive_only=not unsafe_old_db and not pending_unsafe[0],
                     prior_pending=prior_pending,
                     pending_identity=pending_identity[0],
                 )
@@ -1080,7 +1085,7 @@ class Index:
             raise UnfinishedRefresh("unfinished refresh; run fleetwatch index refresh %s first" % self.name)
         pending_identity = [None]
 
-        def mark_pending():
+        def mark_pending(changes_existing=False):
             if pending_identity[0] is None:
                 pending_identity[0] = {
                     "build_id": secrets.token_hex(16),
@@ -1111,16 +1116,19 @@ class Index:
         prior_pending = marker.exists() and not self.published_since(marker)
         if prior_pending:
             raise UnfinishedRefresh("unfinished refresh; run fleetwatch index refresh %s first" % self.name)
-        prior_stale = prior_pending and not self.marker_is_additive_only(marker)
         pending_identity = [None]
+        pending_unsafe = [False]
 
-        def mark_pending():
-            if pending_identity[0] is None:
-                pending_identity[0] = {
-                    "build_id": secrets.token_hex(16),
-                    "fingerprint": self.rules_fingerprint(),
-                }
-                self.write_build_marker(pending_identity[0], additive_only=False)
+        def mark_pending(changes_existing=False):
+            unsafe = changes_existing or self.built_under_other_rules()
+            if pending_identity[0] is None or (unsafe and not pending_unsafe[0]):
+                pending_unsafe[0] = unsafe
+                if pending_identity[0] is None:
+                    pending_identity[0] = {
+                        "build_id": secrets.token_hex(16),
+                        "fingerprint": self.rules_fingerprint(),
+                    }
+                self.write_build_marker(pending_identity[0], additive_only=not unsafe)
 
         docs = doc_corpus.convert_docs(self.docs_specs(), self.dir / "corpus" / "docs",
                                        self.state / "docs-manifest.json", self.scanner, only=path,
@@ -1129,7 +1137,7 @@ class Index:
         unsafe = bool(docs["removed"] or docs.get("dropped"))
         built, build_s, _line, _retried = self.build_if(
             bool(docs["changed"] or docs["removed"]),
-            additive_only=not unsafe and not prior_stale,
+            additive_only=not unsafe and not pending_unsafe[0],
             prior_pending=prior_pending, pending_identity=pending_identity[0])
         return dict(index=self.name, path=path, reconverted=docs["changed"],
                     unchanged=docs["unchanged"], errors=docs["errors"], built=built,

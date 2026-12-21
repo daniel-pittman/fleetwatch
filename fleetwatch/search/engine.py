@@ -1000,7 +1000,8 @@ def _pending_build_is_stale(con, cfg):
     if holder is not None and pid_alive(holder) and (
             pending.get("writer_pid") in (None, holder)):
         return False
-    return True
+    return not (pending.get("additive_only") is True and isinstance(bid, str) and bid
+                and isinstance(fp, str) and fp)
 
 
 def connect(cfg):
