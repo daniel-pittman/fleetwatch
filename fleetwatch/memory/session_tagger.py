@@ -389,7 +389,7 @@ def corpus_file(r, corpus_dir, rules=DEFAULT_RULES):
 
 
 def write_corpus(records, cache, tc, corpus_dir, rules=DEFAULT_RULES, *, replaced=None,
-                 before_write=None):
+                 before_write=None, force=False):
     """Write one file per exchange; returns (n_records, n_changed). Files for exchanges that
     no longer exist are removed. Only a file whose text changed is touched. Day folders are
     local dates in rules.tz, which --level and date probes depend on. When supplied,
@@ -415,7 +415,7 @@ def write_corpus(records, cache, tc, corpus_dir, rules=DEFAULT_RULES, *, replace
             t = {}
         text = render(r, prev_id, next_id, t, tc, rules)
         exists = path.exists()
-        if not exists or path.read_text() != text:
+        if force or not exists or path.read_text() != text:
             mark()
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)

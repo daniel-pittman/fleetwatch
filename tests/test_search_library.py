@@ -377,12 +377,30 @@ class Errors(unittest.TestCase):
         marker.write_text(json.dumps({"build_id": "other", "fingerprint": "fp2", "additive_only": True}))
         with self.assertRaises(IndexStale):
             ix.search("ferry")
-        # Additive-only marker under matching privacy rules remains searchable.
+        # An unpublished marker from a stopped writer is stale even if it was additive.
         marker.write_text(json.dumps({"build_id": "other", "fingerprint": "fp1", "additive_only": True}))
-        self.assertTrue(ix.search("ferry").results)
+        with self.assertRaises(IndexStale):
+            ix.search("ferry")
         # Marker whose identity matches published refresh_build is not stale.
         marker.write_text(json.dumps(identity))
         self.assertTrue(ix.search("ferry").results)
+
+    def test_live_refresh_keeps_the_published_index_readable(self):
+        import json
+        d = make_index(self.tmp.name, "live-pending", HARBOR)
+        ix = engine.Index(d)
+        ix.build()
+        state = d / "state"
+        lock = state / "refresh.lock.d"
+        lock.mkdir(parents=True)
+        (lock / "pid").write_text(str(os.getpid()))
+        marker = state / "build-pending"
+        marker.write_text(json.dumps({"build_id": "next", "fingerprint": "fp1",
+                                      "writer_pid": os.getpid()}))
+        self.assertTrue(ix.search("ferry").results)
+        (lock / "pid").unlink()
+        with self.assertRaises(IndexStale):
+            ix.search("ferry")
 
     def test_no_silent_tfidf_fallback(self):
         d = make_index(self.tmp.name, "st", HARBOR)

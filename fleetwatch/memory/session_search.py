@@ -261,6 +261,13 @@ def run(config_dir, data_dir, doc=None, argv=None, config=None):
             and not any(a == "--kind" or a.startswith("--kind=") for a in argv)):
         argv += ["--kind", "!" + heartbeat_kind(here)]
     if argv and argv[0] == "show":
+        if (here / "state" / "build-pending").exists():
+            try:
+                ix = search_engine.Index(config_dir, dict(config) if config is not None else None)
+                con = ix.connect()
+                con.close()
+            except SearchError as e:
+                sys.exit(str(e))
         as_json = bool(take_opt(argv, "--json", False))
         cmd_show(store, argv[1:], int(around or 0), full, as_json)
         return
