@@ -434,6 +434,19 @@ class Takeover(RegistryFixture):
         self.assertIn("removed index ownership advisory", output)
         self.assertEqual(self.questions(), [])
 
+    def test_handover_keeps_new_advisory_with_its_session(self):
+        self.login(NEW)
+        self.path.write_text(json.dumps({"session": "Widget Review", "sessionId": OLD,
+                                         "upcoming": [{"id": "ab12cd34", "what": "Review draft",
+                                                       "due": "2026-12-31", "kind": "todo"}]}))
+        (self.folder / "widget-archive.json").write_text(json.dumps(
+            {"session": "Widget Archive", "sessionId": THIRD}))
+        counts, _ = status.transfer_items(data.default_paths(), "Widget Review", False,
+                                          NEW, THIRD, "move")
+        self.assertEqual(counts["todo"], 1)
+        self.assertEqual(counts["question"], 0)
+        self.assertEqual(len(self.questions()), 1)
+
     def test_login_takeover_never_moves_indexes_and_only_explicit_transfers_clear_questions(self):
         self.login(NEW)
         protected = self.file.with_name("grades.yaml")
