@@ -469,7 +469,8 @@ def build_records(paths, now, warnings, ppids=None, failed=None):
     linked = set()
     for r in by_key.values():
         job_id = r.get("registry_job_id")
-        if (r["pid_alive"] and r["kind"] in ("background", "bg") and job_id
+        if (isinstance(r["name"], str) and r["name"]
+                and r["pid_alive"] and r["kind"] in ("background", "bg") and job_id
                 and len(holders.get(job_id, [])) == 1 and len(jobs.get(job_id, [])) == 1):
             holder = holders[job_id][0]
             if (holder is not r and isinstance(holder.get("sessionId"), str) and holder["sessionId"]

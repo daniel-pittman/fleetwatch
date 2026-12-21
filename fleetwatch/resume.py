@@ -896,7 +896,8 @@ def exec_here(entry, out=None, hold=None):
 def _offer_jump(blocked, out, ask=input):
     """Offer the iTerm jump for a running session. The exit code says it was not resumed."""
     ctx = iterm.jump_context()
-    tty = ctx["ttys"].get((blocked.record or {}).get("pid"))
+    record = blocked.record or {}
+    tty = ctx["ttys"].get(record.get("terminal_pid") or record.get("pid"))
     if ctx["iterm"] is None or tty not in ctx["iterm"]:
         print("It is not in an iTerm2 tab fleetwatch can jump to.", file=out)
         return 3

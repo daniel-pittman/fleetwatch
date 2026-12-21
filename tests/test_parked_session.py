@@ -11,7 +11,7 @@ from unittest import mock
 import test_app  # noqa: F401  (isolates configuration before fleetwatch loads)
 import standin
 from waiting import settle
-from fleetwatch import app as fapp, data, holds, iterm, jump, procbind, resume, send, views
+from fleetwatch import app as fapp, config, data, holds, iterm, jump, procbind, prune, resume, send, views
 
 
 NAME = "Archive Helper"
@@ -82,6 +82,22 @@ class ParkedFixture:
 
 
 class ParkedSessionTests(unittest.TestCase):
+    def test_unnamed_job_does_not_hide_its_named_terminal(self):
+        fixture = ParkedFixture(background=False)
+        self.addCleanup(fixture.close)
+        fixture.reg(BACKGROUND, fixture.background_pid, "bg", "busy", name=None, jobId=JOB)
+        self.assertEqual([r["sessionId"] for r in fixture.records()], [INTERACTIVE])
+
+    def test_prune_keeps_terminal_status_even_under_a_previous_name(self):
+        fixture = ParkedFixture()
+        self.addCleanup(fixture.close)
+        fixture.transcript()
+        with open(os.path.join(fixture.paths["status"], "interactive.json"), "w") as fh:
+            json.dump({"session": "Earlier name", "sessionId": INTERACTIVE, "updated": standin.iso(-864000)}, fh)
+        plan = prune.make_plan(fixture.paths, standin.NOW, fixture.records(), config.default_prune(), True)
+        self.assertEqual(plan.left["live"], 2)
+        self.assertFalse(plan.candidates)
+
     def test_linked_pair_has_background_data_and_interactive_target(self):
         fixture = ParkedFixture()
         try:
@@ -285,6 +301,11 @@ class ParkedSessionTests(unittest.TestCase):
                 resume._refuse_if_held(entry, fixture.paths)
             self.assertEqual(caught.exception.kind, "live")
             self.assertIn("still running", str(caught.exception))
+            with mock.patch.object(iterm, "jump_context", return_value=fixture.snapshot().jump), \
+                    mock.patch.object(iterm, "jump_to_tty", return_value=(True, "")) as raised:
+                for answer in ("n", "y"):
+                    self.assertEqual(resume._offer_jump(caught.exception, io.StringIO(), lambda _: answer), 3)
+                raised.assert_called_once_with(TTY)
             out = io.StringIO()
             with mock.patch.object(data, "default_paths", return_value=fixture.paths), \
                     mock.patch.object(resume, "exec_here") as launch, mock.patch("sys.stdout", out):
