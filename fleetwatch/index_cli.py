@@ -522,6 +522,42 @@ def _lone_entry(text, name, fname):
     return part
 
 
+def _transfer_entry(text, name, fname):
+    """Validate a registry file whose named entry can be replaced without changing its peers."""
+    try:
+        part = yaml.safe_load(text) or {}
+        tokens = list(yaml.scan(text))
+        root = yaml.compose(text)
+    except yaml.YAMLError as e:
+        raise IndexesError("%s does not parse (%s); nothing was changed" % (fname, e)) from e
+    if any(isinstance(t, (yaml.AnchorToken, yaml.AliasToken)) for t in tokens):
+        raise IndexesError("%s uses YAML anchors or aliases, so nothing was changed" % fname)
+    ents = part.get("indexes") if isinstance(part, dict) else None
+    if (not isinstance(ents, dict) or name not in ents or not isinstance(ents[name], dict)
+            or not isinstance(root, yaml.MappingNode)):
+        raise IndexesError("index %s is not a mapping in %s; nothing was changed" % (name, fname))
+    nodes = [v for k, v in root.value if k.value == "indexes"]
+    if len(nodes) != 1 or not isinstance(nodes[0], yaml.MappingNode) or nodes[0].flow_style:
+        raise IndexesError("%s has an unsupported indexes layout; nothing was changed" % fname)
+    matches = [(k, v) for k, v in nodes[0].value if k.value == name]
+    if len(matches) != 1 or not isinstance(matches[0][1], yaml.MappingNode) or matches[0][1].flow_style:
+        raise IndexesError("%s has an unsupported entry for %s; nothing was changed" % (fname, name))
+    return part, matches[0]
+
+
+def _transfer_text(text, name, fname, changed):
+    """Replace only the named entry's lines, preserving every other entry's bytes."""
+    part, (key, entry) = _transfer_entry(text, name, fname)
+    lines = text.splitlines(keepends=True)
+    start, end = key.start_mark.line, _last_line(entry)
+    block = yaml.safe_dump({name: changed["indexes"][name]}, sort_keys=False)
+    replacement = "".join(_indented(block, key.start_mark.column))
+    updated = "".join(lines[:start]) + replacement + "".join(lines[end + 1:])
+    if yaml.safe_load(updated) != {**part, "indexes": {**part["indexes"], name: changed["indexes"][name]}}:
+        raise IndexesError("%s cannot be updated safely; nothing was changed" % fname)
+    return updated
+
+
 def _last_line(node):
     """The 0-based line after which text can follow `node`: the line its last scalar ends on."""
     while isinstance(node, (yaml.MappingNode, yaml.SequenceNode)) and node.value:
@@ -1266,7 +1302,7 @@ def transfer_index(name, to_session, add_transcripts=(), dry_run=False, sessions
             raise Refused("refused: index %r needs exactly one registry.d entry to transfer"
                           % name)
         entry_file, text = hits[0]
-        part = _lone_entry(text.decode("utf-8"), name, entry_file.name)
+        part, _ = _transfer_entry(text.decode("utf-8"), name, entry_file.name)
         entry = part["indexes"][name]
         # Re-read both authorization inputs while holding the registry writer's lock.
         reg = indexes.load_registry()
@@ -1339,10 +1375,11 @@ def transfer_index(name, to_session, add_transcripts=(), dry_run=False, sessions
         if not dry_run:
             if entry_file.read_bytes() != text:
                 raise Refused("refused: registry entry changed during transfer; nothing was changed")
+            updated_text = _transfer_text(text.decode("utf-8"), name, entry_file.name, changed)
             _backup(entry_file, text.decode("utf-8"))
             if entry_file.read_bytes() != text:
                 raise Refused("refused: registry entry changed during transfer; nothing was changed")
-            config.atomic_write(str(entry_file), yaml.safe_dump(changed, sort_keys=False))
+            config.atomic_write(str(entry_file), updated_text)
     if not dry_run:
         from . import index_orphans
         index_orphans.transferred(name, to_session)

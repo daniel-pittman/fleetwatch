@@ -84,6 +84,16 @@ class RegistryFixture(unittest.TestCase):
 
 
 class IndexTransfer(RegistryFixture):
+    def test_transfer_in_shared_registry_preserves_other_entry_bytes(self):
+        other = "  archive: # keep this entry exactly\n    group: closed\n    owner_session_id: untouched\n"
+        original = self.file.read_text()
+        self.file.write_text(original + other)
+        self.assertEqual(self.run_transfer("--add-transcripts", OLD)[0], 0)
+        self.assertTrue(self.file.read_text().endswith(other))
+        self.assertEqual(self.result()["owner_session_id"], NEW)
+        self.assertEqual(yaml.safe_load(self.file.read_text())["indexes"]["archive"],
+                         {"group": "closed", "owner_session_id": "untouched"})
+
     def test_terminal_correction_removes_mistaken_reader_and_keeps_history(self):
         self.entry["group"] = "ferpa"
         self.write_entry()

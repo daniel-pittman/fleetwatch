@@ -67,7 +67,7 @@ def _instruction(name, group, old, new):
                 if name in ((index_cli.yaml.safe_load(path.read_text()) or {}).get("indexes") or {})]
         if len(hits) != 1:
             return "The owner must inspect the registry entries and edit the owner and transcript IDs by hand"
-        index_cli._lone_entry(hits[0].read_text(), name, hits[0].name)
+        index_cli._transfer_entry(hits[0].read_text(), name, hits[0].name)
     except (OSError, ValueError, index_cli.yaml.YAMLError, indexes.IndexesError):
         return "The owner must edit this index's registry entry by hand; its file cannot be transferred by command"
     return "%s: %s" % (who, command(name, new, old))
