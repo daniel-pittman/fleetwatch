@@ -14,8 +14,13 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from fleetwatch import app, data, holds, status, write_status  # noqa: E402
-from test_board_polish import walk  # noqa: E402
 from waiting import first_scan, settle  # noqa: E402
+
+
+def walk(nodes):
+    for node in nodes:
+        yield node
+        yield from walk(node.children)
 
 
 class HoldFields(unittest.TestCase):
@@ -102,6 +107,7 @@ class HoldFields(unittest.TestCase):
         self.assertEqual(result, 0, err.getvalue())
         self.assertNotIn("snoozed_until", json.loads(path.read_text())["upcoming"][0])
 
+    @mock.patch("time.time", new=lambda: datetime(2026, 12, 7, 12, tzinfo=data.LOCAL_TZ).timestamp())
     def test_full_rewrite_keeps_holds_by_id_after_text_and_date_change(self):
         old = {"upcoming": [{"id": "aaaa1111", "what": "Review draft", "due": "2026-12-10",
                              "kind": "todo", "snoozed_until": "2026-12-20"},
@@ -165,6 +171,7 @@ class HoldFields(unittest.TestCase):
         self.assertFalse(any("never edits a session's status file" in note for note in app.HELP_NOTES))
         self.assertTrue(any("status file" in note for note in app.HELP_NOTES))
 
+    @mock.patch("time.time", new=lambda: datetime(2026, 12, 7, 12, tzinfo=data.LOCAL_TZ).timestamp())
     def test_status_show_names_held_items_and_unsnooze_clears_field(self):
         doc = {"session": "Sample Project", "sessionId": "sample-sid", "upcoming": [
             {"id": "aaaa1111", "what": "Review draft", "due": "2026-12-10",
