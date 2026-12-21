@@ -16,12 +16,31 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import time
 
 REPO = Path(__file__).resolve().parents[3]
 MESSY = Path(__file__).resolve().parent
 DETACHED = MESSY / "detached.py"
+
+
+def _interpreter_image():
+    """The interpreter binary a `claude` symlink should point at.
+
+    A macOS framework build's bin/python re-executes Python.app, and the process name then reads
+    `Python`, not `claude`, so caller classification would not see a session. Pointing at the
+    Python.app binary itself keeps the symlink's name. Other builds use the resolved executable.
+    """
+    framework = sysconfig.get_config_var("PYTHONFRAMEWORK")
+    if sys.platform == "darwin" and framework:
+        image = os.path.join(sysconfig.get_config_var("PYTHONFRAMEWORKPREFIX") or "",
+                             sysconfig.get_config_var("PYTHONFRAMEWORKDIR") or "", "Versions",
+                             sysconfig.get_config_var("py_version_short") or "", "Resources",
+                             "Python.app", "Contents", "MacOS", framework)
+        if os.access(image, os.X_OK):
+            return image
+    return os.path.realpath(sys.executable)
 
 # Session IDs used across the corpus: an owner that stops, its continuation, and a third session.
 AAAA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
@@ -74,7 +93,7 @@ class Home:
         self.env = env
         claude = self.root / "sessionbin" / "claude"
         claude.parent.mkdir()
-        claude.symlink_to(os.path.realpath(sys.executable))
+        claude.symlink_to(_interpreter_image())
         self._claude = claude
         self._n = 0
 
