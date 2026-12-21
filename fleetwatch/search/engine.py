@@ -1000,8 +1000,16 @@ def _pending_build_is_stale(con, cfg):
     if holder is not None and pid_alive(holder) and (
             pending.get("writer_pid") in (None, holder)):
         return False
+    published_fp = pub.get("fingerprint") if isinstance(pub, dict) else None
+    if raw_pub is None:
+        try:
+            rules = json.loads((marker.parent / "build-rules.json").read_text())
+            published_fp = rules.get("fingerprint") if isinstance(rules, dict) else None
+        except (OSError, ValueError):
+            pass
     return not (pending.get("additive_only") is True and isinstance(bid, str) and bid
-                and isinstance(fp, str) and fp)
+                and isinstance(fp, str) and fp and isinstance(published_fp, str)
+                and published_fp == fp)
 
 
 def connect(cfg):
