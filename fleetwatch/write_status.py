@@ -784,7 +784,10 @@ def _guard_protected_questions(old, doc, drops):
     if not before:
         return drops
     after = doc.get("questions", [])
-    kept = {x.get("id") for x in after if isinstance(x, dict)} if isinstance(after, list) else set()
+    after = after if isinstance(after, list) else []
+    kept = {x["id"] for x in after if isinstance(x, dict) and x.get("id")}
+    legacy = Counter(x.get("q") for x in after if isinstance(x, dict) and _protected_question(x)
+                     and not x.get("id") and isinstance(x.get("q"), str))
     named, rest = set(), []
     for selector in drops:
         matches = [i for i, x in enumerate(before) if selector == x.get("id")
@@ -799,6 +802,9 @@ def _guard_protected_questions(old, doc, drops):
             rest.append(selector)
     for index, item in enumerate(before):
         if item.get("id") in kept or index in named:
+            continue
+        if not item.get("id") and legacy[item.get("q")]:
+            legacy[item["q"]] -= 1
             continue
         ident = item.get("id") or shown(item.get("q", ""), None)
         raise StatusError("refusing to drop protected item %r; use --drop %r or fleetwatch status question answer %s"
@@ -928,30 +934,42 @@ def guard_changes(old, doc, drops, changes, submitted_count, submitted_reminders
 
 def carry_ids(old, doc):
     """A full write keeps IDs when the caller supplies the same item without its ID."""
-    if not isinstance(old, dict):
-        return
+    old = old if isinstance(old, dict) else {}
     upcoming, questions = doc.get("upcoming", []), doc.get("questions", [])
     used = {x["id"] for entries in (upcoming, questions) for x in entries if isinstance(x, dict) and x.get("id")}
     prior = old.get("upcoming", [])
-    if isinstance(prior, list):
-        for old_index, index in _pair_upcoming(prior, upcoming).items():
-            stored, entry = prior[old_index], upcoming[index]
-            ident = stored.get("id")
-            if ident and ident not in used and not entry.get("id") and _same_text(stored, entry):
-                entry["id"] = ident
-                used.add(ident)
+    pairs = _pair_upcoming(prior, upcoming) if isinstance(prior, list) else {}
+    for old_index, index in pairs.items():
+        stored, entry = prior[old_index], upcoming[index]
+        ident = stored.get("id")
+        if ident and ident not in used and not entry.get("id") and _same_text(stored, entry):
+            entry["id"] = ident
+            used.add(ident)
+    legacy_items = {index for old_index, index in pairs.items() if not prior[old_index].get("id")}
+    for index, entry in enumerate(upcoming):
+        if index not in legacy_items and isinstance(entry, dict) and not entry.get("id"):
+            entry["id"] = new_id(used)
 
     prior = old.get("questions", [])
     prior = prior if isinstance(prior, list) else []
+    legacy = Counter(x if isinstance(x, str) else x.get("q") for x in prior
+                     if isinstance(x, str) or isinstance(x, dict) and not x.get("id") and isinstance(x.get("q"), str))
     for index, entry in enumerate(questions):
         text = entry.get("q") if isinstance(entry, dict) else entry
         if isinstance(entry, dict) and entry.get("id"):
             continue
-        same = [x for x in prior if isinstance(x, dict) and x.get("q") == text and x.get("id")]
-        if len(same) == 1 and same[0]["id"] not in used:
-            ident = same[0]["id"]
-            questions[index] = {**(entry if isinstance(entry, dict) else {"q": text}), "id": ident}
+        if not isinstance(text, str):
+            continue
+        ident = next((x["id"] for x in prior if isinstance(x, dict) and x.get("q") == text
+                      and x.get("id") and x["id"] not in used), None)
+        if ident:
             used.add(ident)
+        elif legacy[text]:
+            legacy[text] -= 1
+            continue
+        else:
+            ident = new_id(used)
+        questions[index] = {**(entry if isinstance(entry, dict) else {"q": text}), "id": ident}
     # A moved to-do keeps its stamp too, so a re-run after a crashed move still finishes the removal.
     prior_up = old.get("upcoming", [])
     stamps_up = {x["id"]: x["moved_from"] for x in prior_up

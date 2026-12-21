@@ -306,7 +306,9 @@ class StatusCLI(unittest.TestCase):
                 self.store(legacy)
                 result = self.cli("write-status", payload={"upcoming": submitted})
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(json.loads(self.target.read_text())["upcoming"], submitted)
+                saved = json.loads(self.target.read_text())["upcoming"]
+                self.assertEqual(saved[submitted.index(legacy)], legacy)
+                self.assertRegex(saved[submitted.index(dated)]["id"], r"^[a-f0-9]{8}$")
 
     def test_explicit_id_on_dated_item_cannot_make_an_undated_copy_a_carry(self):
         legacy = {"what": "Pick a venue", "kind": "todo"}
@@ -348,14 +350,18 @@ class StatusCLI(unittest.TestCase):
         self.store(stored)
         result = self.cli("write-status", payload={"upcoming": [checkin, dated]})
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(self.target.read_text())["upcoming"], [checkin, stored])
+        saved = json.loads(self.target.read_text())["upcoming"]
+        self.assertNotEqual(saved[0]["id"], stored["id"])
+        self.assertEqual(saved, [dict(checkin, id=saved[0]["id"]), stored])
 
         self.store(stored)
         later = dict(dated, due="2026-12-11")
         latest = dict(dated, due="2026-12-12")
         result = self.cli("write-status", "--change", stored["id"], payload={"upcoming": [later, latest]})
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(self.target.read_text())["upcoming"], [dict(later, id=stored["id"]), latest])
+        saved = json.loads(self.target.read_text())["upcoming"]
+        self.assertNotEqual(saved[1]["id"], stored["id"])
+        self.assertEqual(saved, [dict(later, id=stored["id"]), dict(latest, id=saved[1]["id"])])
 
     def test_only_unchanged_existing_items_can_stay_undated(self):
         item = {"what": "Pick a venue", "kind": "todo", "id": "abcd1234"}
