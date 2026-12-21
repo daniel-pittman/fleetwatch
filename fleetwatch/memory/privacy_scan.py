@@ -44,7 +44,7 @@ from pathlib import Path
 
 import yaml
 
-SCAN_RULES_VERSION = 21
+SCAN_RULES_VERSION = 22
 
 EMAIL_RE = re.compile(r"(?<![\w.+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
 # A local part whose domain was cut off ("jdoe@" in a table cell) still carries a surname.
@@ -77,7 +77,8 @@ NAME_GAP = r"(?:%s )*%s" % (_PARTICLE, NAME_GLUED)
 # A hyphenated name may join capitalized tokens ("Smith-Jones"), a glued particle and token
 # ("al-Brimwell"), or a lowercase syllable ("Soo-jin"). The two branches after a hyphen start
 # with disjoint character classes (upper vs lower), so matching stays linear.
-NAME_WORD = r"{t}(?:-(?:{t}|[{lo}]+))*".format(t=NAME_TOKEN, lo=NAME_LOWER)
+NAME_WORD = r"(?:{t}|[{u}]\.)(?:-(?:{t}|[{lo}]+|[{u}]\.))*".format(
+    t=NAME_TOKEN, lo=NAME_LOWER, u=NAME_UPPER)
 
 
 def name_parts(toks):
@@ -102,8 +103,9 @@ CAPS_PART_RE = re.compile(CAPS_PART)
 _TITLE_PART = r"(?:%s|%s)" % (NAME_TOKEN, CAPS_PART)
 TITLE_NAME_RE = re.compile(
     r"\b(Dean|Provost|Chancellor|President|Professor|Prof\.|Dr\.|Dr|Mr\.|Mrs\.|Ms\.|Mx\.)"
-    r"( {t}(?:-{g}{p})*(?: {gap}{p}(?:-{g}{p})*)?){end}".format(
-        t=NAME_TOKEN, p=_TITLE_PART, g=NAME_GLUED, gap=NAME_GAP, end=NAME_END))
+    r"( {t}(?:-{g}(?:{p}|[{lo}]+))*(?: {gap}{p}(?:-{g}(?:{p}|[{lo}]+))*)?){end}".format(
+        t=NAME_TOKEN, p=_TITLE_PART, g=NAME_GLUED, gap=NAME_GAP,
+        lo=NAME_LOWER, end=NAME_END))
 # A roster entry, "SURNAME, Given" or "SURNAME, Given Middle". The scan redacts it only when the
 # surname passes surname_ok and spaCy tagged the surname or a given name as a person, or the
 # denylist holds one of them, so "NASA, Boeing" stays.
