@@ -230,6 +230,28 @@ class Codex(unittest.TestCase):
                 self.assertEqual((records[0]["end_line"], records[0]["tools"]), (3, {}))
                 self.assertEqual(counts["lines_skipped"], 1)
 
+    def test_an_invalid_or_missing_agent_message_stamp_closes_previous_exchange_and_skips(self):
+        ts = "2026-03-01T10:00:01Z"
+        for invalid in ("not-a-stamp", None):
+            with self.subTest(timestamp=invalid):
+                p = self.write([meta(), msg("user", "First question", ts),
+                                msg("assistant", "First answer", ts),
+                                rec("response_item", dict(type="agent_message", author="/root/sub",
+                                                          content=[dict(type="input_text", text="Sub-agent handoff")]),
+                                    invalid),
+                                call("search", ts),
+                                msg("assistant", "Reply to bad sub-agent message", ts),
+                                msg("user", "Next question", ts),
+                                msg("assistant", "Next answer", ts)])
+                counts = {}
+                records, _ = codex_parse.parse(p, 0, 0, 1, counts=counts)
+                self.assertEqual([(r["user_text"], r["assistant"]) for r in records],
+                                 [("First question", ["First answer"]),
+                                  ("Next question", ["Next answer"])])
+                self.assertEqual((records[0]["end_line"], records[0]["tools"]), (3, {}))
+                self.assertTrue(all(not r["ts"].startswith("1970-") for r in records))
+                self.assertEqual(counts["lines_skipped"], 1)
+
     def test_a_timestamp_overflow_skips_only_its_exchange(self):
         ts = "2026-03-01T10:00:01Z"
         p = self.write([meta(), msg("user", "First question", ts),
@@ -293,11 +315,67 @@ class Codex(unittest.TestCase):
         self.assertEqual(skipped, {SID: {"size": automated.stat().st_size, "reason": "automated-prefix"}})
         self.assertEqual(rollout.call_args_list, [mock.call(automated, partial=True),
                                                   mock.call(manual, partial=True)])
+        # Second call with unchanged files and prefixes hits the cache and opens no rollouts.
+        with mock.patch.object(codex_parse, "Rollout", wraps=codex_parse.Rollout) as cached_rollout:
+            keep2, skipped2 = source.list(self.root, self.state, (prefix,), "all", True)
+        self.assertEqual([entry[2] for entry in keep2], [manual])
+        self.assertEqual(skipped2, skipped)
+        cached_rollout.assert_not_called()
+        cache_text = (self.state / "codex-prefix-cache.json").read_text()
+        self.assertNotIn("Check the widgets", cache_text)
+        self.assertNotIn("example.com", cache_text)
+        # Changing prefixes invalidates the cache and re-checks.
+        with mock.patch.object(codex_parse, "Rollout", wraps=codex_parse.Rollout) as recheck:
+            keep3, skipped3 = source.list(self.root, self.state, ("Other prefix:",), "all", True)
+        self.assertEqual([entry[2] for entry in keep3], [automated, manual])
+        self.assertEqual(skipped3, {})
+        self.assertEqual(len(recheck.call_args_list), 2)
         with mock.patch.object(codex_parse, "Rollout") as rollout:
             for prefixes, exclude in (((), True), ((prefix,), False)):
                 keep, skipped = source.list(self.root, self.state, prefixes, "all", exclude)
                 self.assertEqual(([entry[2] for entry in keep], skipped), ([automated, manual], {}))
         rollout.assert_not_called()
+
+    @unittest.skipUnless(HAVE_ZSTD, "the zstd CLI is not installed")
+    def test_compressed_rollouts_are_not_decompressed_again_on_unchanged_list(self):
+        ts = "2026-03-01T10:00:01Z"
+        prefix = "Scheduled widget inventory:"
+        z_auto = self.compress(self.write([meta(), msg("user", prefix + " run", ts)]))
+        z_keep = self.compress(self.write([meta(SID2), msg("user", "Inspect widget", ts)],
+                                          self.plain(SID2, "2026-03-01T11-00-00")))
+        source = codex_parse.CodexSource()
+        with mock.patch.object(codex_parse, "Rollout", wraps=codex_parse.Rollout) as first:
+            keep, skipped = source.list(self.root, self.state, (prefix,), "all", True)
+        self.assertEqual([e[2] for e in keep], [z_keep])
+        self.assertEqual(set(skipped), {SID})
+        self.assertEqual(len(first.call_args_list), 2)
+        with mock.patch.object(codex_parse, "Rollout", wraps=codex_parse.Rollout) as second:
+            keep2, skipped2 = source.list(self.root, self.state, (prefix,), "all", True)
+        self.assertEqual([e[2] for e in keep2], [z_keep])
+        self.assertEqual(skipped2, skipped)
+        second.assert_not_called()
+
+    def test_a_damaged_or_vanished_rollout_during_rescan_holds_and_rescrubs_records(self):
+        ts = "2026-03-01T10:00:01Z"
+        p = self.write([meta(), msg("user", "Contact alex@example.org about the jig.", ts),
+                        msg("assistant", "Noted.", ts)])
+        self.age(p)
+        sc1 = real_scanner(self, allow="version: 1\nperson_names: false\nemails: ['alex@example.org']\n")
+        recs1, _ = self.load(sc1)
+        self.assertIn("alex@example.org", recs1[0]["user_text"])
+        # Now rules tighten (alex@example.org is no longer allowlisted) and the rollout fails to read.
+        sc2 = real_scanner(self, allow="version: 1\nperson_names: false\nemails: []\n")
+        self.assertNotEqual(sc1.version, sc2.version)
+        with mock.patch.object(codex_parse, "parse", side_effect=codex_parse.ZstdError("corrupt")), \
+                contextlib.redirect_stderr(io.StringIO()):
+            recs2, st = self.load(sc2)
+        self.assertEqual(len(recs2), 1)
+        self.assertEqual(st["files_failed"], [p.name])
+        self.assertNotIn("alex@example.org", recs2[0]["user_text"])
+        self.assertIn("[email]", recs2[0]["user_text"])
+        stored = (self.state / "sessions" / (SID + ".jsonl")).read_text()
+        self.assertNotIn("alex@example.org", stored)
+        self.assertIn("[email]", stored)
 
     def test_a_growing_plain_file_is_read_incrementally(self):
         p = self.write(session_lines()[:12])

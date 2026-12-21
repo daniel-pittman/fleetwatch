@@ -273,13 +273,21 @@ def load_routed_runs(runs, provider, src_cls, provider_state, scanner, opts, rul
             allrecs += session_parse.drop_replays(path)
             continue
         old, cursor = [], None
+        rescan = False
         if sp.exists() and curp.exists() and not full and triage is None:
             cursor = json.loads(curp.read_text())
             if cursor.get("scan_version") != sig:
                 cursor = None
+                rescan = True
             else:
                 old = session_parse.read_records(sp)
+        elif sp.exists() and full and triage is None:
+            rescan = True
         recs, cur, old = source.parse(path, cursor, old, opts, rules)
+        if cur is None and not recs and not old and rescan and sp.exists() and triage is None:
+            allrecs += session_parse.drop_replays(
+                session_parse.hold_records(sess, sid, scanner, sig, full, opts, tally))
+            continue
         for r in recs:
             r.pop("seen", None)
             r["session"] = sid
