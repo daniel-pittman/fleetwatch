@@ -595,6 +595,17 @@ class ModeAndSize(unittest.TestCase):
 
 
 class RetryRequests(unittest.TestCase):
+    def test_many_successful_requests_keep_the_normal_timeout(self):
+        success = subprocess.CompletedProcess([], 0, "[]", "")
+        with mock.patch.object(gh_retry.time, "monotonic", return_value=0) as clock, \
+                mock.patch.object(gh_retry.subprocess, "run", return_value=success) as run:
+            for number in range(1, 31):
+                for suffix in ("", "/reviews"):
+                    path = "repos/%s/pulls/%d%s" % (REPO, number, suffix)
+                    self.assertEqual(gh_retry.get(path), (success, False), path)
+                    clock.return_value += 0.9
+        self.assertTrue(all(call.kwargs["timeout"] >= 60 for call in run.call_args_list))
+
     def test_timeout_and_network_error_recover_with_bounded_delays(self):
         network = subprocess.CompletedProcess([], 1, "", "connection reset by peer")
         success = subprocess.CompletedProcess([], 0, "[]", "")

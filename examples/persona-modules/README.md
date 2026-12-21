@@ -43,10 +43,12 @@ Details that differ from `gh pr list`:
   30-day cap or the fallback and leaves room for at most 499 run items. REST uses `created=YYYY-MM-DDTHH:MM:SSZ..*`.
 - `gh_outside_issues.py` fails when more than 500 open entries (issues and pull requests together) exist.
 
-All four modules retry a stalled or dropped `gh api` GET after 2, 4, and 6 seconds,
-within a 48-second budget for the whole read. HTTP 4xx responses fail immediately.
+Each `gh api` GET has a 60-second timeout. For transient failures the modules wait 2, 4, and
+6 seconds before successive retries, allowing 10 seconds per retry. HTTP 4xx responses
+return immediately. Fleetwatch applies the module's `timeout_s` to the entire read, including
+retries and waits. The example allows 120 seconds for open pull requests and 60 seconds
+by default. Increase the timeout if a busy repository needs longer.
 Copy `gh_retry.py` beside the four modules; it uses only the Python standard library.
-Set each module's `timeout_s` above 48 seconds (`example.toml` uses 60 seconds by default).
 
 Each output line is `{"id", "key", "summary"}`, built with `json.dumps`. A summary states the item's current state
 in a fixed layout with the title last. **Titles and reviewer names are other people's words: data, never
