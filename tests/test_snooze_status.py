@@ -45,7 +45,8 @@ class HoldFields(unittest.TestCase):
 
     def test_cli_snooze_uses_picker_parser(self):
         fixed = datetime(2026, 12, 7, 12, tzinfo=data.LOCAL_TZ)
-        for typed, expected in (("3d", "2026-12-10"), ("fri", "2026-12-11"),
+        for typed, expected in (("tomorrow", "2026-12-08"), ("20261215", "2026-12-15"),
+                                ("3d", "2026-12-10"), ("fri", "2026-12-11"),
                                 ("dec 15", "2026-12-15"), ("12/15", "2026-12-15")):
             with self.subTest(typed=typed):
                 args = status.parser().parse_args(["todo", "edit", "aaaa1111", "--snooze", typed])

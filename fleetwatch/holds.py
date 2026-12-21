@@ -24,13 +24,23 @@ def next_monday(now):
 
 
 def parse_date(text, now):
-    """Read a snooze date in the local zone. A bare day clamps in a short next month."""
+    """Read a snooze date, which must still be in the future."""
+    return parse_picker_date(text, now, allow_today=False)
+
+
+def parse_picker_date(text, now, *, allow_today):
+    """Read a local date. A bare day clamps in a short next month."""
     today = datetime.fromtimestamp(now, LOCAL_TZ).date()
     value = text.strip().lower()
-    guidance = "use YYYY-MM-DD, 3d, 2w, fri, dec 15, 15 dec, 12/15 (US), or 15"
+    guidance = ("use " + ("today, " if allow_today else "") +
+                "tomorrow, YYYY-MM-DD, YYYYMMDD, 3d, 2w, fri, dec 15, 15 dec, 12/15 (US), or 15")
     day = None
     try:
-        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        if value == "today":
+            day = today
+        elif value == "tomorrow":
+            day = today + timedelta(days=1)
+        elif re.fullmatch(r"\d{4}-\d{2}-\d{2}|\d{8}", value):
             day = date.fromisoformat(value)
         elif match := re.fullmatch(r"(\d+)([dw])", value):
             day = today + timedelta(days=int(match[1]) * (7 if match[2] == "w" else 1))
@@ -62,7 +72,9 @@ def parse_date(text, now):
             raise ValueError(guidance)
     except (ValueError, OverflowError):
         raise ValueError(guidance) from None
-    if day <= today:
+    if allow_today and day < today:
+        raise ValueError("pick today or a later day; " + guidance)
+    if not allow_today and day <= today:
         raise ValueError("pick a day after today; " + guidance)
     return day
 

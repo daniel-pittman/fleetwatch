@@ -13,12 +13,14 @@ from waiting import settle  # noqa: E402
 
 
 class PickerHost(App):
-    def __init__(self, now, due=None, clock=None):
+    def __init__(self, now, due=None, clock=None, allow_today=False):
         super().__init__()
+        self.allow_today = allow_today
         self.now, self.due, self.clock, self.chosen = now, due, clock or (lambda: now), None
 
     def on_mount(self):
-        self.push_screen(fapp.SnoozeScreen("Review draft", self.now, self.due, clock=self.clock), self._chosen)
+        self.push_screen(fapp.SnoozeScreen("Review draft", self.now, self.due, clock=self.clock,
+                                          allow_today=self.allow_today), self._chosen)
 
     def _chosen(self, value):
         self.chosen = value
@@ -28,9 +30,9 @@ class PickerPilotTests(unittest.TestCase):
     def now(self, year=2026, month=12, day=7):
         return datetime(year, month, day, 12, tzinfo=data.LOCAL_TZ).timestamp()
 
-    def drive(self, now, steps, due=None, clock=None, size=(80, 24)):
+    def drive(self, now, steps, due=None, clock=None, size=(80, 24), allow_today=False):
         async def go():
-            host = PickerHost(now, due, clock)
+            host = PickerHost(now, due, clock, allow_today)
             async with host.run_test(size=size) as pilot:
                 await settle(pilot, lambda: isinstance(host.screen, fapp.SnoozeScreen), "picker")
                 return await steps(host, pilot)
@@ -186,6 +188,17 @@ class PickerPilotTests(unittest.TestCase):
             await pilot.press("escape")
             return host.chosen
         self.assertIsNone(self.drive(self.now(2027, 1, 30), steps))
+
+    def test_due_date_accepts_today_by_word_or_date(self):
+        for value in ("today", "20261207", "2026-12-07"):
+            async def steps(host, pilot):
+                await pilot.press("d", *value)
+                self.assertIn("Mon Dec 7", str(host.screen.query_one("#problem").render()))
+                await pilot.press("enter")
+                return host.chosen
+            with self.subTest(value=value):
+                self.assertEqual(self.drive(self.now(), steps, allow_today=True),
+                                 holds.day_start(datetime(2026, 12, 7).date()))
 
     def test_typed_preview_and_submit(self):
         async def steps(host, pilot):

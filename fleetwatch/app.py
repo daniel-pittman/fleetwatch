@@ -72,8 +72,8 @@ HELP_KEYS = [
     ("G", "group every tab by project folder, or ungroup; on To-dos, cycle by day, by project folder and "
           "no groups"),
     ("m", "move the highlighted session to another group"),
-    ("S", "snooze the highlighted to-do: 1/2/3 days, w one week, m next Monday, c calendar, or a typed "
-          "date; it comes back by itself; writes to its status file when the item has an owner"),
+    ("S", "snooze the highlighted to-do: 1/2/3 days, w one week, m next Monday, c calendar, d type "
+          "a date; it comes back by itself; writes to its status file when the item has an owner"),
     ("x", "mark the highlighted to-do done; it stays hidden until cleared; writes to its status file "
           "when the item has an owner"),
     ("v", "convert the highlighted question to a dated to-do with the date picker, or raise a to-do "
@@ -99,7 +99,8 @@ HELP_NOTES = [
     "otherwise they are held locally.",
     "Snooze calendar: Monday first; arrow keys move one day or week, PgUp/PgDn move a month, t returns "
     "to tomorrow, Enter picks, Esc returns to the list, and a click picks a day. Today and earlier are "
-    "dimmed and cannot be picked. * marks the item's due date. Typed dates: YYYY-MM-DD, 3d, 2w, fri or friday, dec 15 "
+    "dimmed and cannot be picked. * marks the item's due date. Press d to type a date. Try tomorrow, "
+    "today (due dates only), YYYY-MM-DD, YYYYMMDD, 3d, 2w, fri or friday, dec 15 "
     "or 15 dec, 12/15 (US month/day), or 15 (this or next month; clamps in short months).",
     "Group headers show nonzero counts of what needs you: prompts, questions, overdue, due today and other "
     "to-dos. In a narrow terminal those shorten to ! prompt, ? question, ⏰ overdue, ◷ due today and ✎ to-do.",
@@ -881,15 +882,15 @@ class SnoozeScreen(ModalScreen):
     def _options(self):
         today = (("0", "today", 0),) if self.allow_today else ()
         self.options = tuple((key, label, self.today + timedelta(days=days))
-                             for key, label, days in today + (("1", "1 day", 1), ("2", "2 days", 2),
-                                                              ("3", "3 days", 3), ("w", "1 week", 7))) + (
+                             for key, label, days in today + (("1", "tomorrow", 1), ("2", "in 2 days", 2),
+                                                              ("3", "in 3 days", 3), ("w", "in 1 week", 7))) + (
             ("m", "next Monday", holds.next_monday(self.now)),)
         return self.options
 
     def _choice_options(self):
         return [Option(Text("%s  %s · %s" % (key, label, d.strftime("%a %b %-d"))), id=key)
                 for key, label, d in self.options] + [Option("c  pick on a calendar…", id="calendar"),
-                                                      Option("a date…", id="typed")]
+                                                      Option("d  type a date…", id="typed")]
 
     def compose(self):
         with VerticalScroll(id="picker"):
@@ -902,7 +903,8 @@ class SnoozeScreen(ModalScreen):
                 yield Static("←/→ day  ↑/↓ week  PgUp/PgDn month", id="calendar_help")
                 yield Static("t tomorrow  Enter pick  Esc list", id="calendar_close")
             with Vertical(id="typed"):
-                yield Input(placeholder="YYYY-MM-DD, 3d, fri, dec 15, 12/15 (US), 15", id="when")
+                examples = ("today, " if self.allow_today else "") + "tomorrow, YYYY-MM-DD, YYYYMMDD, 3d, fri"
+                yield Input(placeholder=examples, id="when")
                 yield Static("", id="problem")
             yield Static("", id="notice")
 
@@ -916,12 +918,7 @@ class SnoozeScreen(ModalScreen):
     def on_option_list_option_selected(self, event):
         event.stop()
         if event.option.id == "typed":
-            self.mode = "typed"
-            self.query_one("#choices").display = False
-            self.query_one("#typed").display = True
-            box = self.query_one("#when", Input)
-            box.focus()
-            self._preview(box.value)
+            self.open_typed()
         elif event.option.id == "calendar":
             self.open_calendar()
         else:
@@ -930,6 +927,9 @@ class SnoozeScreen(ModalScreen):
     def on_key(self, event):
         if self.mode == "list" and event.key in {key for key, _label, _day in self.options}:
             self.pick(next(day for key, _label, day in self.options if key == event.key))
+            event.stop()
+        elif self.mode == "list" and event.key == "d":
+            self.open_typed()
             event.stop()
         elif self.mode == "list" and event.key == "c":
             self.open_calendar()
@@ -952,6 +952,14 @@ class SnoozeScreen(ModalScreen):
             self.month = self.selected.replace(day=1)
             self.draw_calendar()
             event.stop()
+
+    def open_typed(self):
+        self.mode = "typed"
+        self.query_one("#choices").display = False
+        self.query_one("#typed").display = True
+        box = self.query_one("#when", Input)
+        box.focus()
+        self._preview(box.value)
 
     def open_calendar(self):
         self.mode = "calendar"
@@ -998,7 +1006,7 @@ class SnoozeScreen(ModalScreen):
 
     def _preview(self, value):
         try:
-            day = holds.parse_date(value, self.now)
+            day = holds.parse_picker_date(value, self.now, allow_today=self.allow_today)
             message = Text("→ " + day.strftime("%a %b %-d" + (" %Y" if day.year != self.today.year else "")))
         except ValueError as exc:
             message = Text(str(exc), style="bold")
@@ -1007,7 +1015,7 @@ class SnoozeScreen(ModalScreen):
     def on_input_submitted(self, event):
         event.stop()
         try:
-            day = holds.parse_date(event.value, self.now)
+            day = holds.parse_picker_date(event.value, self.now, allow_today=self.allow_today)
         except ValueError as exc:
             self.query_one("#problem", Static).update(Text(str(exc), style="bold"))
             return

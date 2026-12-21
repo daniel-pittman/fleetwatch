@@ -30,7 +30,8 @@ def view_with(e, hold=None):
 class HoldsUnitTests(unittest.TestCase):
     def test_typed_snooze_forms_and_rollovers(self):
         fixed = datetime(2026, 12, 7, 12, tzinfo=data.LOCAL_TZ).timestamp()
-        cases = {"2026-12-15": "2026-12-15", "3d": "2026-12-10", "2w": "2026-12-21",
+        cases = {"tomorrow": "2026-12-08", "20261215": "2026-12-15",
+                 "2026-12-15": "2026-12-15", "3d": "2026-12-10", "2w": "2026-12-21",
                  "fri": "2026-12-11", "friday": "2026-12-11", "mon": "2026-12-14",
                  "dec 15": "2026-12-15", "15 dec": "2026-12-15", "december 15": "2026-12-15",
                  "12/15": "2026-12-15", "15": "2026-12-15", "dec 1": "2027-12-01",
@@ -50,7 +51,7 @@ class HoldsUnitTests(unittest.TestCase):
 
     def test_typed_snooze_refuses_today_and_earlier(self):
         fixed = datetime(2026, 12, 7, 12, tzinfo=data.LOCAL_TZ).timestamp()
-        for typed in ("2026-12-07", "2026-12-06", "0d", "0w", "nonsense", "13/1"):
+        for typed in ("today", "20261207", "20261232", "2026-12-07", "2026-12-06", "0d", "0w", "nonsense", "13/1"):
             with self.subTest(typed=typed), self.assertRaises(ValueError):
                 holds.parse_date(typed, fixed)
 
@@ -230,10 +231,10 @@ class BoardHoldTests(BoardCase):
             await settle(pilot, lambda: "snoozed until" in (app.status_text or ""), "the snooze message")
             return labels, app.footer_plain, app.state["holds"], app.status_text
         labels, footer, saved, status = self.board((140, 50), script)
-        self.assertTrue(labels[0].startswith("1  1 day"))
+        self.assertTrue(labels[0].startswith("1  tomorrow"))
         self.assertTrue(labels[4].startswith("m  next Monday"))
         self.assertTrue(labels[5].startswith("c  pick on a calendar"))
-        self.assertEqual(labels[6], "a date…")
+        self.assertEqual(labels[6], "d  type a date…")
         self.assertIn("1 snoozed · 0 done", footer)
         (until,) = [v["until"] for v in saved.values()]
         self.assertEqual(until, holds.day_start(holds.tomorrow(time.time())))
