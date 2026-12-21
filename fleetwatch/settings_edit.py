@@ -121,9 +121,10 @@ OPTIONS = (
            settings.ALL_DAYS, settings.check_look_ahead, type=(int, str), unset_text="all",
            normalize=lambda v: v.casefold() if isinstance(v, str) else v),
     Option("board", "name_suffixes", "Name suffixes",
-           "words cut from the end of session names on the board; display only; one word per line",
+           "words hidden at the end of session names on Your to-dos and in --once timelines; "
+           "display only; one word per line",
            [], settings.check_name_suffixes, type=list, preview_names=True,
-           preview_note="How session names on the board look with the saved words:"),
+           preview_note="How session names look on Your to-dos and in --once timelines with the saved words:"),
 )
 FILE_ONLY = frozenset({"paths", "groups", "routing", "send", "archive", "bulletin", "scanner", "docs",
                        "tagger", "transcripts", "iterm"})

@@ -238,6 +238,33 @@ class Marker(unittest.TestCase):
                 refresh._main(["--index", "one"])
             self.assertFalse((root / "logs" / "refresh_run.json").exists())
 
+    def test_sigterm_during_index_loop_closes_the_run_marker(self):
+        from fleetwatch.memory import refresh
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            reg = {"defaults": {}, "indexes": {"one": {}, "two": {}}}
+
+            def interrupt(_reg, name, _opts):
+                if name == "two":
+                    raise SystemExit(143)
+                state = root / name / "state"
+                state.mkdir(parents=True, exist_ok=True)
+                (state / "last_run.json").write_text(json.dumps(dict(ok=True, finished=refresh.now_iso())))
+                return True
+
+            with mock.patch.object(refresh, "ROOT", root), mock.patch.object(refresh, "FAILURES_LOG", root / "logs" / "f.log"), \
+                    mock.patch.object(refresh, "load_registry", return_value=reg), \
+                    mock.patch.object(refresh, "run_one", interrupt), \
+                    mock.patch.object(refresh, "record_streak"), \
+                    self.assertRaises(SystemExit) as cm:
+                refresh._main([])
+            self.assertEqual(cm.exception.code, 143)
+            marker = json.loads((root / "logs" / "refresh_run.json").read_text())
+            self.assertIsNotNone(marker["ended"])
+            self.assertGreaterEqual(marker["ended"], marker["started"])
+            self.assertEqual(marker["finished"], ["one"])
+            self.assertIn("interrupted", marker["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

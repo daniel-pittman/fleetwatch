@@ -3,12 +3,17 @@ import os
 import re
 import shlex
 import subprocess
+import threading
+from time import monotonic
 
 from .data import clean, trunc
 from . import runner
 
 TTY_RE = re.compile(r"/dev/ttys[0-9]+")
 TIMED_OUT = "timed out talking to iTerm2"
+LIST_TTL_SECONDS = 60
+_list_lock = threading.Lock()
+_list_cache = None
 
 # The tty arrives as argv item 1, never in the script text. `is running` is checked
 # outside any `tell` so that a closed iTerm2 is reported rather than launched. The list
@@ -150,10 +155,16 @@ def read_iterm():
 
 def jump_to_tty(tty):
     """(ok, reason). Raises nothing; an invalid tty never reaches osascript."""
+    global _list_cache
     if not valid_tty(tty):
         return False, "not a terminal device"
     ok, out = osascript(ITERM_JUMP_SCRIPT, [tty])
-    return (True, "") if ok else (False, out)
+    if ok:
+        return True, ""
+    # A different application may have taken the tty without changing the device set.
+    with _list_lock:
+        _list_cache = None
+    return False, out
 
 
 def type_into_tty(tty, text):
@@ -179,7 +190,23 @@ def open_window(command):
     return ok, out.strip()
 
 
-def jump_context():
+def _session_list(devices, use_cache):
+    global _list_cache
+    # Keep only the most recent set. An intervening change invalidates even a matching
+    # set, and a failed lookup must retain its reason instead of serving old tabs.
+    with _list_lock:
+        if use_cache and _list_cache is not None:
+            previous, expires, result = _list_cache
+            if devices == previous and monotonic() < expires:
+                return result
+        iterm, err = read_iterm()
+        result = (None if iterm is None else frozenset(iterm), err)
+        _list_cache = devices, monotonic() + LIST_TTL_SECONDS, result
+        return result
+
+
+def jump_context(*, use_cache=False):
+    """Always refresh pid ownership. Only snapshots may reuse the last tab lookup."""
     ttys = read_ttys()
-    iterm, err = read_iterm()
+    iterm, err = _session_list(frozenset(ttys.values()), use_cache)
     return {"ttys": ttys, "iterm": iterm, "err": err}

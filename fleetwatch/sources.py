@@ -73,24 +73,68 @@ def _within(path, root, *, refusal=False):
     return path == root or path.startswith(root + os.sep)
 
 
-def _listed_paths(canonical, root):
+def _symlink_aliases(canonical, selection, case_sensitive):
+    """Yield in-root folder-symlink aliases for `canonical` that can satisfy `selection`."""
+    from .memory import doc_corpus
+    globs = []
+    for g in selection.file_includes:
+        parts = g.split("/")
+        last = parts[-1]
+        if last == "**" or doc_corpus.glob_regex(last, case_sensitive=case_sensitive).match(canonical.name):
+            if "**" in parts or len(parts) > 1:
+                globs.append((parts, [None if p == "**" else doc_corpus.glob_regex(p, case_sensitive=case_sensitive)
+                                      for p in parts]))
+    if not globs:
+        return
+    root = selection.root
+    root_str = str(root)
+    for folder, dirs, _files in os.walk(root, followlinks=False):
+        rel_folder = Path() if folder == root_str else Path(folder).relative_to(root)
+        depth = len(rel_folder.parts)
+        keep = []
+        for name in dirs:
+            if name in doc_corpus.SKIP_DIRS or name.startswith("."):
+                continue
+            rel_dir = rel_folder / name
+            if (doc_corpus.excluded_by(rel_dir, selection.exclude_res) or
+                    doc_corpus.never_index_hit(selection.base.absolute().parts + rel_dir.parts,
+                                               selection.private_re, is_file=False, allow=selection.allow)):
+                continue
+            can_link = False
+            can_descend = False
+            for parts, part_res in globs:
+                if "**" in parts[:depth + 1]:
+                    can_link = True
+                    can_descend = True
+                    break
+                if depth < len(parts) - 1 and part_res[depth].match(name):
+                    can_link = True
+                    if "**" in parts[depth + 1:] or depth < len(parts) - 2:
+                        can_descend = True
+            if not can_link:
+                continue
+            link = Path(folder) / name
+            if link.is_symlink():
+                target = Path(os.path.realpath(link))
+                if _within(canonical, target, refusal=True):
+                    suffix = str(canonical)[len(str(target)):].lstrip(os.sep)
+                    yield link / suffix
+            elif can_descend:
+                keep.append(name)
+        dirs[:] = keep
+
+
+def _listed_paths(canonical, selection, case_sensitive):
     """Include paths listed through existing in-root folder symlinks."""
     yield canonical
-    for folder, dirs, _files in os.walk(root, followlinks=False):
-        for name in dirs:
-            link = Path(folder) / name
-            if not link.is_symlink():
-                continue
-            target = Path(os.path.realpath(link))
-            if _within(canonical, target, refusal=True):
-                suffix = str(canonical)[len(str(target)):].lstrip(os.sep)
-                yield link / suffix
+    yield from _symlink_aliases(canonical, selection, case_sensitive)
 
 
 def _selected_by(path, name, entry):
     from .memory import doc_corpus
     from . import index_cli
     canonical = Path(os.path.realpath(path))
+    case_sensitive = sys.platform not in ("darwin", "win32")
     if entry.get("kind") == "plain":
         import glob
         for pattern in entry.get("sources") or []:
@@ -99,8 +143,7 @@ def _selected_by(path, name, entry):
             canonical_pattern = (os.path.realpath(prefix.rstrip(os.sep)) +
                                  (os.sep if prefix.endswith(os.sep) else "") + expanded[len(prefix):])
             match = (_within(canonical, expanded, refusal=True) if not glob.has_magic(expanded) else
-                     any(doc_corpus.glob_regex(canonical_pattern, case_sensitive=
-                                               sys.platform not in ("darwin", "win32")).match(
+                     any(doc_corpus.glob_regex(canonical_pattern, case_sensitive=case_sensitive).match(
                          str(candidate).lstrip(os.sep)) for candidate in (canonical, *canonical.parents)))
             if match and not any(part in entry.get("skip_dirs", []) for part in canonical.parts):
                 return name
@@ -114,14 +157,14 @@ def _selected_by(path, name, entry):
         opts = dict(doc_corpus.DEFAULT_OPTS, **(entry.get("doc_options") or {}))
         if canonical.suffix.lower() not in doc_corpus.supported_exts(opts):
             continue
-        for listed in _listed_paths(canonical, selection.root):
+        include_res = [doc_corpus.glob_regex(g, case_sensitive=case_sensitive) for g in selection.file_includes]
+        for listed in _listed_paths(canonical, selection, case_sensitive):
             rel = Path(str(listed)[len(str(selection.root)) + 1:])
             if (selection.never_hit(rel, canonical) or
                     any(part in doc_corpus.SKIP_DIRS or part.startswith(".") for part in rel.parts) or
                     doc_corpus.excluded_by(rel, selection.exclude_res)):
                 continue
-            if any(doc_corpus.glob_regex(g, case_sensitive=sys.platform not in ("darwin", "win32")).match(
-                    rel.as_posix()) for g in selection.file_includes):
+            if any(rx.match(rel.as_posix()) for rx in include_res):
                 return name
     return None
 
@@ -177,10 +220,13 @@ def _registry_check(w, sid=None, session_name=None):
         if (w.get("index") is False or w.get("sensitive")) and any(_selected_by(p, name, entry) for p in dests):
             raise ValueError("source path would be indexed by %s" % name)
     if w.get("index", True):
-        target = w.get("text") or w["dest"]
-        if not any(_selected_by(target, name, entry) for name, entry in entries.items()
-                   if isinstance(entry, dict)):
-            raise ValueError("no index includes %s; set index: false or add an include" % target)
+        targets = [w.get("text") or w["dest"]]
+        if w.get("follow"):
+            targets.append(w["follow"].get("text") or w["follow"]["dest"])
+        for target in targets:
+            if not any(_selected_by(target, name, entry) for name, entry in entries.items()
+                       if isinstance(entry, dict)):
+                raise ValueError("no index includes %s; set index: false or add an include" % target)
 
 
 def validate(w, sid=None, session_name=None):
@@ -262,6 +308,8 @@ def validate(w, sid=None, session_name=None):
                 else:
                     raise ValueError("follow.exclude must be a regex string or list of regex strings")
                 for x in exclude_pats:
+                    if not x:
+                        raise ValueError("follow.exclude must be a non-empty regex string or list of non-empty regex strings")
                     try:
                         re.compile(x)
                     except re.error as e:
@@ -640,15 +688,16 @@ def process(w, ws, sid, now, raw=None, status=200, fetcher=None, indexer=None, s
     from . import watches
     if session_name is not None:
         validate(w, sid, session_name)
+    reason = None
     if raw is None:
         try:
             status, raw = fetch(w, fetcher)
         except RedirectedOffHost:
             status, raw = 403, b""
-            ws["reason"] = "redirected off host"
+            reason = "redirected off host"
         except (OSError, subprocess.TimeoutExpired) as e:
             status, raw = 0, b""
-            ws["reason"] = str(e) or "fetch failed"
+            reason = str(e) or "fetch failed"
     if capture is not None:
         capture.append(raw)
     outcome = "gone" if status in (404, 410) else "blocked" if status in (403, 429) else "failed" if status != 200 else None
@@ -673,10 +722,14 @@ def process(w, ws, sid, now, raw=None, status=200, fetcher=None, indexer=None, s
             normalized = normalize(text, w)
     except Exception as e:
         outcome = "invalid"
-        ws["reason"] = str(e) or "invalid source content"
+        reason = str(e) or "invalid source content"
     if outcome:
         ws["state"] = outcome
         ws["flag"] = outcome
+        if reason:
+            ws["reason"] = reason
+        else:
+            ws.pop("reason", None)
         ws["retry_at"] = watches.iso(now + min(interval(w), 3600))
         if outcome in ("gone", "blocked"):
             ws["fetched_at"] = watches.iso(now)
@@ -724,18 +777,33 @@ def process(w, ws, sid, now, raw=None, status=200, fetcher=None, indexer=None, s
             shutil.rmtree(existing_history)
     ws.pop("last_key", None)
     ws.pop("rows_past", None)
-    state = "unchanged" if same and outputs_exist else "changed" if old_hash else "new"
+    state = "unchanged" if same else "changed" if old_hash else "new"
     if state == "unchanged":
+        restored = not outputs_exist
+        if restored:
+            if session_name is not None:
+                validate(w, sid, session_name)
+            try:
+                _publish_outputs(w, raw, text)
+            except OSError as e:
+                ws.update(state="failed", flag="failed", reason="could not publish source outputs: %s" % e)
+                ws["retry_at"] = watches.iso(now + min(interval(w), 3600))
+                if isinstance(ws.get("child"), dict):
+                    ws["child"].pop("retarget_pending", None)
+                return "failed"
         mark_success()
         ws["state"] = state
         ws["hash"] = digest
+        ws["size"] = len(raw)
         # A fresh good copy ends the standing problems, but a change the owner has not acked stays flagged.
         if ws.get("flag") not in ("new", "changed"):
             ws["flag"] = None
         ws["rows_new"] = 0
-        if w.get("index", True) and ws.get("index_pending"):
+        if w.get("index", True) and (restored or ws.get("index_pending")):
+            if restored:
+                ws["index_pending"] = True
             try:
-                if indexer:
+                if restored or indexer:
                     ws["index_pending"] = not _refresh_file(w.get("text") or w["dest"], sid, indexer,
                                                              session_name, ws)
                 elif ws.get("refresh_requested"):
@@ -904,6 +972,10 @@ def _flag_retargeted(w, child_state, link):
               % (new_name, old_name, w["label"]))
     child_state.update(state="retargeted", flag="retargeted", reason=reason,
                        pending_target_url=link, due=False)
+    if w.get("method") == "browser":
+        child_state["method"] = "browser"
+    else:
+        child_state.pop("method", None)
     child_state.pop("accepted_target_url", None)
     child_state.pop("retarget_pending", None)
     return "retargeted"

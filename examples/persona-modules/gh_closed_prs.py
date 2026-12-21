@@ -5,9 +5,9 @@ import datetime
 import json
 import os
 import re
-import subprocess
 import sys
 import urllib.parse
+from gh_retry import get as gh_request
 
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
 MAX_PRS = 500
@@ -28,11 +28,10 @@ def die(msg):
 
 def gh_get(path, permission_lookup=False):
     try:
-        p = subprocess.run(["gh", "api", "--method", "GET", path], capture_output=True, text=True,
-                           timeout=60, stdin=subprocess.DEVNULL)
+        p, timed_out = gh_request(path)
     except FileNotFoundError:
         die("gh not found on PATH")
-    except subprocess.TimeoutExpired:
+    if timed_out:
         die("gh api timed out: " + path)
     if p.returncode != 0:
         if permission_lookup and "(HTTP 403)" in p.stderr:

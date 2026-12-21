@@ -11,12 +11,15 @@ import sys
 import tempfile
 import unittest
 import urllib.parse
+from unittest import mock
 
 from tests import shared_executables
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXAMPLES = os.path.join(ROOT, "examples", "persona-modules")
 FAKE = os.path.join(ROOT, "tests", "fake_gh_rest.py")
+sys.path.insert(0, EXAMPLES)
+import gh_retry  # noqa: E402
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.:_/#@+=-]{0,119}$")
 REPO = "example-org/widget"
 FMT = "%Y-%m-%dT%H:%M:%SZ"
@@ -481,6 +484,12 @@ class GhCiRuns(Base):
                   self.path + " page=2": {"total_count": 103, "workflow_runs": [run_entry(i) for i in range(100, 103)]}}
         self.assertEqual(len(self.items(self.read(routes))), 103)
 
+    def test_overlapping_page_deduplicates_run_ids(self):
+        routes = {self.path: {"total_count": 102, "workflow_runs": [run_entry(i) for i in range(100)]},
+                  self.path + " page=2": {"total_count": 102, "workflow_runs":
+                                           [run_entry(99), run_entry(100), run_entry(101)]}}
+        self.assertEqual(len(self.items(self.read(routes))), 102)
+
     def test_total_count_larger_than_read_is_a_failed_read(self):
         routes = {self.path: {"total_count": 150, "workflow_runs": [run_entry(i) for i in range(100)]},
                   self.path + " page=2": {"total_count": 150, "workflow_runs": []}}
@@ -583,6 +592,53 @@ class ModeAndSize(unittest.TestCase):
                 lines = fh.read().splitlines()
             self.assertEqual(lines[0], "#!/usr/bin/env python3")
             self.assertLessEqual(len(lines), 180, name)
+
+
+class RetryRequests(unittest.TestCase):
+    def test_many_successful_requests_keep_the_normal_timeout(self):
+        success = subprocess.CompletedProcess([], 0, "[]", "")
+        with mock.patch.object(gh_retry.time, "monotonic", return_value=0) as clock, \
+                mock.patch.object(gh_retry.subprocess, "run", return_value=success) as run:
+            for number in range(1, 31):
+                for suffix in ("", "/reviews"):
+                    path = "repos/%s/pulls/%d%s" % (REPO, number, suffix)
+                    self.assertEqual(gh_retry.get(path), (success, False), path)
+                    clock.return_value += 0.9
+        self.assertTrue(all(call.kwargs["timeout"] >= 60 for call in run.call_args_list))
+
+    def test_timeout_and_network_error_recover_with_bounded_delays(self):
+        network = subprocess.CompletedProcess([], 1, "", "connection reset by peer")
+        success = subprocess.CompletedProcess([], 0, "[]", "")
+        with mock.patch.object(gh_retry.subprocess, "run", side_effect=[
+                subprocess.TimeoutExpired("gh", 10), network, success]) as run, \
+                mock.patch.object(gh_retry.time, "sleep") as sleep:
+            self.assertEqual(gh_retry.get("repos/example-org/widget/issues"), (success, False))
+        self.assertEqual(run.call_count, 3)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [2, 4])
+
+    def test_http_4xx_fails_without_retry(self):
+        refused = subprocess.CompletedProcess([], 1, "", "gh: denied (HTTP 403)")
+        with mock.patch.object(gh_retry.subprocess, "run", return_value=refused) as run:
+            self.assertEqual(gh_retry.get("repos/example-org/widget/issues"), (refused, False))
+        run.assert_called_once()
+
+
+class RetryIntegration(Base):
+    def test_each_module_recovers_from_one_server_error(self):
+        routes = (
+            ("gh_prs.py", "repos/%s/pulls" % REPO, []),
+            ("gh_closed_prs.py", "repos/%s/pulls" % REPO, []),
+            ("gh_ci_runs.py", "repos/%s/actions/runs" % REPO,
+             {"total_count": 0, "workflow_runs": []}),
+            ("gh_outside_issues.py", "repos/%s/issues" % REPO, []),
+        )
+        for name, path, body in routes:
+            with self.subTest(module=name):
+                if os.path.exists(self.log):
+                    os.unlink(self.log)
+                self.items(self.run_module(name, [REPO], {
+                    path: {"__responses__": [{"__fail__": 502}, body]}}))
+                self.assertEqual(len(self.calls()), 2)
 
 
 class ReadmeSetup(unittest.TestCase):
@@ -756,6 +812,8 @@ class EngineWithExample(Base):
             os.mkdir(folder)
             os.chmod(folder, 0o700)
         blocks = ['path = ["%s", "%s", "/usr/bin", "/bin"]' % (self.bin, os.path.dirname(sys.executable))]
+        shared_executables.script("persona-examples/gh_retry.py",
+                                  Path(EXAMPLES, "gh_retry.py").read_text(encoding="utf-8"))
         for name, ident, report_gone in specs:
             module = shared_executables.script("persona-examples/" + name,
                                                Path(EXAMPLES, name).read_text(encoding="utf-8"))

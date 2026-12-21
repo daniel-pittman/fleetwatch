@@ -23,7 +23,7 @@ def script(name, body):
             raise ValueError("stand-in body changed for " + name)
         return path
     path = _root / name
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     path.write_text(body, encoding="utf-8")
     path.chmod(0o700)
     _scripts[name] = path, body

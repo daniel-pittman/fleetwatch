@@ -270,8 +270,8 @@ class HandOffTests(unittest.TestCase):
                           "version.txt").read_text(), "old version")
 
     def test_carry_distinguishes_source_labels(self):
-        first = {"kind": "source", "label": "rules"}
-        second = {"kind": "source", "label": "minutes"}
+        first = {"kind": "source", "label": "rules", "url": "https://example.com/rules", "dest": "/tmp/rules"}
+        second = dict(first, label="minutes", dest="/tmp/minutes")
         doc = {"watches": [first]}
         write_status.carry({"watches": [first, second]}, doc)
         self.assertEqual(doc["watches"], [first, second])

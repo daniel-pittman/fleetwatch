@@ -17,6 +17,7 @@ Plain files keep a byte cursor and are read incrementally, as Claude transcripts
 compressed file never changes, so it is streamed through `zstd -dc` once and its cursor says
 so. A session that exists both plain and compressed is indexed once, from the plain file.
 """
+import hashlib
 import json
 import os
 import re
@@ -270,15 +271,15 @@ def parse(path, offset, line_no, next_n, opts=None, rules=DEFAULT_RULES, counts=
             elif typ == "response_item" and ptype == "agent_message":
                 body = "\n\n".join(t.strip() for t in text_blocks(p.get("content"), "input_text"))
                 if body:
-                    if ts is not None and not valid_stamp(ts, rules.tz):
-                        skip()
-                        continue
                     if cur is not None:
                         cur["end_line"] = prev_end
                         records.append(cur)
+                    if not valid_stamp(ts, rules.tz):
+                        cur = None
+                        skip()
+                        continue
                     name = replace_surrogates(str(p.get("author") or "agent")[:80])
-                    cur = start(subagent, "subagent", name, body,
-                                ts or "1970-01-01T00:00:00Z", at, line_no)
+                    cur = start(subagent, "subagent", name, body, ts, at, line_no)
             elif typ == "response_item" and ptype in TOOL_RECORDS and cur is not None:
                 name = replace_surrogates(str(p.get("name") or "?"))
                 cur["tools"][name] = cur["tools"].get(name, 0) + 1
@@ -354,16 +355,58 @@ class CodexSource:
         if not exclude_automated or not automated_prefixes:
             return ordered, {}
         prefixes = tuple(automated_prefixes)
+        prefixes_hash = hashlib.sha1(json.dumps(list(prefixes)).encode("utf-8")).hexdigest()[:16]
+        cache_path = Path(state_dir) / "codex-prefix-cache.json" if state_dir is not None else None
+        entries = {}
+        dirty = False
+        if cache_path is not None and cache_path.exists():
+            try:
+                raw = json.loads(cache_path.read_text())
+                if isinstance(raw, dict) and raw.get("prefixes_hash") == prefixes_hash \
+                        and isinstance(raw.get("entries"), dict):
+                    entries = raw["entries"]
+                else:
+                    dirty = True
+            except (OSError, ValueError):
+                dirty = True
         keep, skipped = [], {}
         for entry in ordered:
             _, sid, path = entry
             try:
-                if first_user_text(path).startswith(prefixes):
-                    skipped[sid] = dict(size=path.stat().st_size, reason=SKIP_AUTOMATED_PREFIX)
+                st = path.stat()
+                is_zst = path.name.endswith(".zst")
+                cached = entries.get(sid)
+                if (isinstance(cached, dict)
+                        and cached.get("size") == st.st_size
+                        and cached.get("mtime_ns") == st.st_mtime_ns
+                        and cached.get("zst") is is_zst
+                        and isinstance(cached.get("automated"), bool)):
+                    automated = cached["automated"]
+                else:
+                    automated = first_user_text(path).startswith(prefixes)
+                    entries[sid] = dict(size=st.st_size, mtime_ns=st.st_mtime_ns,
+                                        zst=is_zst, automated=automated)
+                    dirty = True
+                if automated:
+                    skipped[sid] = dict(size=st.st_size, reason=SKIP_AUTOMATED_PREFIX)
                     continue
             except (OSError, ZstdError):
                 pass      # leave read failures for parse to report or retry
             keep.append(entry)
+        if sessions == "all":
+            stale = [sid for sid in entries if sid not in found]
+            for sid in stale:
+                del entries[sid]
+                dirty = True
+        if dirty and cache_path is not None:
+            try:
+                cache_path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = cache_path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(dict(prefixes_hash=prefixes_hash, entries=entries),
+                                          indent=1))
+                os.replace(tmp, cache_path)
+            except OSError:
+                pass
         return keep, skipped
 
     def present(self, dirs, sid):

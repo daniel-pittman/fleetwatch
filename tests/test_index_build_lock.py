@@ -576,6 +576,120 @@ class BoundedBuilds(unittest.TestCase):
                     except ProcessLookupError:
                         pass
 
+    def test_kill_between_corpus_write_and_build_marks_stale_and_rebuilds(self):
+        import time as _t
+        import yaml
+        from fleetwatch.search.errors import IndexStale
+
+        repo = str(Path(refresh.__file__).resolve().parents[2])
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            cfg = root / "cfg"
+            data = root / "data"
+            state = root / "state"
+            docs = root / "docs"
+            for p in (cfg, data, state, docs, root / "projects"):
+                p.mkdir(parents=True)
+            (docs / "alpha.md").write_text("# Alpha\n\nLantern oil and brass wick notes.\n")
+            (docs / "beta.md").write_text("# Beta\n\nHarbor bell schedule for winter.\n")
+            idx_cfg = cfg / "demo"
+            idx_cfg.mkdir(parents=True)
+            (idx_cfg / "allow.yaml").write_text("version: 1\nperson_names: false\n")
+            (idx_cfg / "tags.yaml").write_text("description: Demo test index.\nareas: {}\nkinds: {}\n")
+            (idx_cfg / "search_overrides.yaml").write_text(
+                yaml.safe_dump({"similarity": {"backend": "tfidf", "model": "none", "reranker": ""}})
+            )
+            reg = {
+                "defaults": {"tag": False, "tag_budget_per_run": 0},
+                "groups": {"work": {"readers": ["*"]}},
+                "indexes": {
+                    "demo": {
+                        "group": "work",
+                        "privacy": {"allowlist": "demo/allow.yaml"},
+                        "tags": "demo/tags.yaml",
+                        "transcripts": {"project_dir": str(root / "projects"), "sessions": "all"},
+                        "docs": [{"label": "notes", "path": str(docs), "include": ["**/*.md"]}],
+                    }
+                },
+            }
+            (cfg / "registry.yaml").write_text(yaml.safe_dump(reg))
+            (cfg / "settings.toml").write_text(
+                '[paths]\nindex_root = "%s"\nindex_config_root = "%s"\nprojects_dir = "%s"\n'
+                '[scanner]\nrule_packs = []\n' % (data, cfg, root / "projects")
+            )
+            env = dict(os.environ, HOME=str(root / "home"), FLEETWATCH_CONFIG_DIR=str(cfg),
+                       XDG_CONFIG_HOME=str(cfg), XDG_DATA_HOME=str(data), XDG_STATE_HOME=str(state),
+                       FLEETWATCH_NO_MIGRATE="1", PYTHONPATH=repo)
+            (root / "home").mkdir()
+
+            # First full refresh builds a clean searchable index.
+            r1 = subprocess.run(
+                [sys.executable, "-P", "-m", "fleetwatch.memory.refresh", "--index", "demo", "--no-tag"],
+                env=env, capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+            marker = data / "demo" / "state" / "build-pending"
+            self.assertFalse(marker.exists())
+
+            # Remove a doc and kill the refresh subprocess right after corpus write, before build_if.
+            (docs / "beta.md").unlink()
+            ready = root / "in_window"
+            killer_script = root / "pause_before_build.py"
+            killer_script.write_text(
+                "import argparse, pathlib, time\n"
+                "from fleetwatch.memory import refresh\n"
+                "ready = pathlib.Path(%r)\n"
+                "real_build_if = refresh.Index.build_if\n"
+                "def pause_build_if(self, *a, **k):\n"
+                "    ready.write_text('ready')\n"
+                "    time.sleep(60)\n"
+                "    return real_build_if(self, *a, **k)\n"
+                "refresh.Index.build_if = pause_build_if\n"
+                "refresh.main(['--index', 'demo', '--no-tag'])\n" % str(ready)
+            )
+            proc = subprocess.Popen(
+                [sys.executable, "-P", str(killer_script)],
+                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            try:
+                deadline = _t.monotonic() + 30
+                while _t.monotonic() < deadline and not ready.exists():
+                    if proc.poll() is not None:
+                        out, err = proc.communicate()
+                        self.fail("subprocess exited early (%s): %s %s" % (proc.returncode, out, err))
+                    _t.sleep(0.05)
+                self.assertTrue(ready.exists(), "refresh never reached the corpus-write-to-build window")
+                proc.send_signal(signal.SIGKILL)
+                proc.communicate(timeout=10)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.communicate()
+
+            # Marker must exist, corpus must reflect the removal, and engine.connect must raise IndexStale.
+            self.assertTrue(marker.exists())
+            self.assertFalse((data / "demo" / "corpus" / "docs" / "notes" / "beta.md").exists())
+            cfg_obj = {
+                "corpus_root": str(data / "demo"),
+                "index_path": "index/demo.sqlite",
+                "similarity": {"backend": "tfidf", "model": "none", "reranker": ""},
+            }
+            ix = engine.Index(idx_cfg, cfg_obj)
+            with self.assertRaises(IndexStale):
+                ix.connect()
+
+            # Backout: running refresh again with no further corpus change rebuilds and clears the marker.
+            r2 = subprocess.run(
+                [sys.executable, "-P", "-m", "fleetwatch.memory.refresh", "--index", "demo", "--no-tag"],
+                env=env, capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            self.assertFalse(marker.exists())
+            res_alpha = ix.search("lantern")
+            self.assertEqual(len(res_alpha.results), 1)
+            res_beta = ix.search("harbor")
+            self.assertEqual(len(res_beta.results), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

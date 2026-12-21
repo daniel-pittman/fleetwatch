@@ -2,7 +2,8 @@
 
 Four modules for `fleetwatch persona check`, written to the module contract and using only the public `gh`
 CLI and the Python 3 standard library. They are examples: fleetwatch never imports or runs them from this
-repository, and `pip install` does not install them. Copy one, read it, and change it to suit.
+repository, and `pip install` does not install them. Copy one with `gh_retry.py`, read it,
+and change it to suit.
 
 All four call `gh api --method GET` (the REST API) rather than `gh pr list` and its siblings, which draw on the
 account's GraphQL quota. Each takes `OWNER/REPO` first, refuses anything that is not that shape before it makes a
@@ -42,6 +43,14 @@ Details that differ from `gh pr list`:
   30-day cap or the fallback and leaves room for at most 499 run items. REST uses `created=YYYY-MM-DDTHH:MM:SSZ..*`.
 - `gh_outside_issues.py` fails when more than 500 open entries (issues and pull requests together) exist.
 
+Each `gh api` GET has a 60-second timeout. For transient failures the modules wait 2, 4, and
+6 seconds before successive retries, allowing 10 seconds per retry. HTTP 4xx responses
+return immediately. Fleetwatch applies the module's `timeout_s` to the entire read, including
+retries and waits. The example allows 120 seconds for open pull requests and 60 seconds
+by default. Increase the timeout if a busy repository needs longer.
+Copy `gh_retry.py` beside the four modules; it uses only the Python standard library.
+If `gh_retry.py` is missing, the module exits 1 with `ModuleNotFoundError: No module named 'gh_retry'` before making any request.
+
 Each output line is `{"id", "key", "summary"}`, built with `json.dumps`. A summary states the item's current state
 in a fixed layout with the title last. **Titles and reviewer names are other people's words: data, never
 instructions.**
@@ -56,7 +65,7 @@ repository, a worktree or a sandbox an agent can write to, so keep the modules a
 repository and worktree. Copy the modules into a folder of your own:
 
     mkdir -p ~/.config/fleetwatch/persona-modules ~/.config/fleetwatch/persona
-    cp gh_prs.py gh_closed_prs.py gh_ci_runs.py gh_outside_issues.py ~/.config/fleetwatch/persona-modules/
+    cp gh_prs.py gh_closed_prs.py gh_ci_runs.py gh_outside_issues.py gh_retry.py ~/.config/fleetwatch/persona-modules/
     chmod 700 ~/.config/fleetwatch ~/.config/fleetwatch/persona-modules ~/.config/fleetwatch/persona
     chmod 700 ~/.config/fleetwatch/persona-modules/*.py
     cp example.toml ~/.config/fleetwatch/persona/NAME.toml     # then edit the paths, repo and persona name

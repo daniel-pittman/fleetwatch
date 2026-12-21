@@ -785,7 +785,7 @@ class PersonaTests(unittest.TestCase):
         self.assertIn("FAIL one", output)
 
     def test_readme_has_module_examples(self):
-        readme = (Path(__file__).parent.parent / "README.md").read_text()
+        readme = (Path(__file__).resolve().parents[1] / "README.md").read_text()
         section = readme.split("## Persona modules\n", 1)[1].split("## Session memory and search", 1)[0]
         for filename in ("gh_prs.py", "gh_closed_prs.py", "gh_ci_runs.py", "gh_outside_issues.py"):
             self.assertIn(f"| `{filename}` |", section)
@@ -1066,11 +1066,24 @@ class PersonaTests(unittest.TestCase):
         self.assertEqual(2, code, output)
         self.assertIn("FAIL ack one (exit 7: cannot acknowledge a)", output)
         self.assertIn("COMMITTED two", output)
+        self.assertEqual("FAIL commit 1 module(s) not committed: one", output.splitlines()[-1])
         first = json.loads((folder / "one.pending.json").read_text())
         self.assertEqual("first", first["mark"])
         self.assertFalse((folder / "one.baseline.json").exists())
         self.assertFalse((folder / "two.pending.json").exists())
         self.assertTrue((folder / "two.baseline.json").exists())
+
+    def test_multiple_commit_failures_list_all_ids_on_last_line(self):
+        second = self.second_module()
+        self.write_config(second=second)
+        self.set_case(modules={
+            "one": {"lines": [{"id": "a"}, {"mark": "first"}], "ack_fail": True},
+            "two": {"lines": [{"id": "b"}, {"mark": "second"}], "ack_fail": True},
+        })
+        self.assertEqual(10, self.call("check", "daily")[0])
+        code, output, _ = self.call("commit", "daily")
+        self.assertEqual(2, code, output)
+        self.assertEqual("FAIL commit 2 module(s) not committed: one,two", output.splitlines()[-1])
 
     def test_read_option_is_commit_only(self):
         for action in ("check", "show"):

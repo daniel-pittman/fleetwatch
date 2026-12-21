@@ -9,7 +9,7 @@ path = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]   # must cont
 id = "prs"
 path = "~/.config/fleetwatch/persona-modules/gh_prs.py"
 args = ["example-org/widget"]
-timeout_s = 120              # one call per open pull request
+timeout_s = 120              # detail and review calls for each open pull request
 
 # [[module]]
 # id = "closed_prs"

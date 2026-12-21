@@ -44,6 +44,38 @@ class StatusIntent(Tree):
         with open(self.target, "rb") as fh:
             return fh.read()
 
+    def test_full_write_assigns_new_ids_and_reserves_caller_ids(self):
+        todo = {"what": "Check draft", "due": "2099-01-01"}
+        payload = {"upcoming": [todo], "questions": ["Ready?", {"q": "When?", "id": "abcd1234"}]}
+        self.assertEqual(self.write_status(payload)[0], 0)
+        first = self.doc()
+        ids = [x["id"] for x in first["upcoming"] + first["questions"]]
+        self.assertEqual(len(set(ids)), 3)
+        self.assertEqual(ids[-1], "abcd1234")
+        for ident in ids:
+            self.assertRegex(ident, r"^[a-f0-9]{8}$")
+        self.assertEqual(self.write_status(payload)[0], 0)
+        self.assertEqual(self.doc()["upcoming"], first["upcoming"])
+        self.assertEqual(self.doc()["questions"], first["questions"])
+        payload["questions"] = [{"q": "Another?", "id": ids[0]}]
+        write_status.carry_ids(first, payload)
+        self.assertNotEqual(payload["upcoming"][0]["id"], ids[0])
+
+    def test_unrelated_idless_question_cannot_replace_a_protected_question(self):
+        with self.assertRaises(write_status.StatusError):
+            write_status.guard_changes({"questions": [{"q": "Keep?", "via": "status"}]},
+                                       {"questions": [{"q": "Different?"}]}, [], [], 0, False)
+
+    def test_conflicting_full_write_holds_are_reported(self):
+        item = {"what": "Check draft", "id": "aaaa1111", "due": "2099-01-01"}
+        self.assertEqual(self.write_status({"upcoming": [dict(item, snoozed_until="2099-02-01")]})[0], 0)
+        for edit in ({"snoozed_until": "2099-03-01"}, {"done_at": "2026-01-01T12:00:00Z"}):
+            code, _, err = self.write_status({"upcoming": [{**item, **edit}]})
+            self.assertEqual(code, 0, err)
+            self.assertIn("kept stored snoozed_until for aaaa1111", err)
+            self.assertEqual(self.doc()["upcoming"][0]["snoozed_until"], "2099-02-01")
+            self.assertNotIn("done_at", self.doc()["upcoming"][0])
+
     def test_status_question_requires_drop_or_answer(self):
         stale = {"working_on": "Reviewing an estimate"}
         for removal in ("drop ID", "drop text", "answer"):
@@ -73,12 +105,17 @@ class StatusIntent(Tree):
         stamped = self.doc()["questions"][0]
         ordinary = "Which format should the report use?"
         self.assertEqual(self.write_status({"questions": [stamped, ordinary]})[0], 0)
-        self.assertEqual(self.doc()["questions"], [stamped, ordinary])
+        stored, added = self.doc()["questions"]
+        self.assertEqual(stored, stamped)
+        self.assertEqual(added["q"], ordinary)
+        self.assertRegex(added["id"], r"^[a-f0-9]{8}$")
         self.assertEqual(self.write_status({"questions": [stamped["q"]]})[0], 0)
         self.assertEqual(self.doc()["questions"], [stamped])
         code, out, err = self.command("show", "--json")
         self.assertEqual(code, 0, err)
-        self.assertEqual(json.loads(out)["questions"], [{"q": stamped["q"], "id": stamped["id"]}])
+        self.assertTrue(data.to_epoch(stamped["since"]))
+        self.assertEqual(json.loads(out)["questions"], [{"q": stamped["q"], "id": stamped["id"],
+                                                        "since": stamped["since"]}])
 
     def test_full_write_refuses_resurrection_until_revived(self):
         now = datetime(2026, 12, 8, 9, tzinfo=timezone(timedelta(hours=-7)))
@@ -137,7 +174,8 @@ class StatusIntent(Tree):
                 Path(self.target).unlink(missing_ok=True)
                 payload = {field: [item]}
                 self.assertEqual(self.write_status(payload)[0], 0)
-                self.assertEqual(self.doc()[field], [item])
+                self.assertEqual(write_status.content_id(field, self.doc()[field][0]),
+                                 write_status.content_id(field, item))
                 self.assertEqual(self.command(kind, action, "estimate")[0], 0)
                 ident = self.doc()["cleared"][0]["id"]
                 before = self.raw()
@@ -146,7 +184,8 @@ class StatusIntent(Tree):
                 self.assertIn(f"--revive {ident}", err)
                 self.assertEqual(self.raw(), before)
                 self.assertEqual(self.write_status(payload, "--revive", ident)[0], 0)
-                self.assertEqual(self.doc()[field], [item])
+                self.assertEqual(write_status.content_id(field, self.doc()[field][0]),
+                                 write_status.content_id(field, item))
                 self.assertEqual(self.doc()["cleared"], [])
 
     def test_bulk_clear_records_every_removed_item(self):
@@ -191,7 +230,7 @@ class StatusIntent(Tree):
         self.assertEqual(self.command("question", "add", "Which format should the report use?")[0], 0)
         self.assertEqual(self.command("question", "answer", "Which format")[0], 0)
         item = self.doc()["questions"][0]
-        visible = {"q": item["q"], "id": item["id"]}
+        visible = {"q": item["q"], "id": item["id"], "since": item["since"]}
         code, out, err = self.command("show", "--json")
         self.assertEqual(code, 0, err)
         shown = json.loads(out)
@@ -234,6 +273,23 @@ class StatusIntent(Tree):
             self.assertIn("warning:", self.command("working-on", "Awaiting your signoff")[2])
             (config / "settings.toml").write_text("[status]\nwaiting_phrases = []\n")
             self.assertNotIn("warning:", self.write_status({"working_on": "waiting on you"})[2])
+
+    def test_wait_warning_reads_board_holds_before_and_after_legacy_id_assignment(self):
+        item = {"what": "Check draft", "due": "2099-01-01"}
+        self.status("my-session.json", sessionId="sid-9", upcoming=[item])
+        key = data.item_key("sid-9", data.parse_upcoming_item(item))
+        payload = {"working_on": "waiting on you", "upcoming": [item]}
+        with mock.patch("fleetwatch.config.load_state", return_value=({"holds": {key: {"done": True}}}, None)):
+            self.assertIn("waiting on you, no to-do", self.write_status(payload, "--dry-run")[2])
+            self.assertIn("waiting on you, no to-do", self.write_status(payload)[2])
+            self.assertIn("waiting on you, no to-do", self.command("working-on", "waiting on you")[2])
+        self.assertEqual(self.command("working-on", "waiting on you")[2], "")
+
+    def test_invalid_waiting_phrases_warns_and_uses_defaults(self):
+        err = io.StringIO()
+        self.assertTrue(settings.untracked_wait({"working_on": "your call"},
+                        {"status": {"waiting_phrases": "waiting"}}, err=err))
+        self.assertIn("status.waiting_phrases", err.getvalue())
 
     def test_done_items_do_not_suppress_untracked_wait_warning(self):
         done = {"id": "aaaa1111", "what": "Review draft", "due": "2026-12-10", "kind": "todo",
@@ -281,6 +337,7 @@ class StatusIntent(Tree):
     def test_scope_refuses_everyone(self):
         self.command("working-on", "Keep this")
         before = self.raw()
+        self.assertEqual(self.command("scope", " Everyone ", "on"), (0, "scope: everyone is always on\n", ""))
         code, _, err = self.command("scope", " Everyone ", "off")
         self.assertNotEqual(code, 0)
         self.assertIn("everyone", err)
@@ -474,14 +531,16 @@ class StatusIntent(Tree):
         self.assertEqual(self.doc()["working_on"], "Waiting")
 
     def test_legacy_items_gain_ids_without_changing_reader_text(self):
-        self.write_status({"upcoming": [{"what": "Legacy", "due": "2026-12-10"}],
-                           "questions": ["Old question"]})
+        legacy = {"upcoming": [{"what": "Legacy", "due": "2026-12-10"}], "questions": ["Old question"]}
+        self.status("my-session.json", sessionId="sid-9", **legacy)
+        self.assertEqual(self.write_status(legacy)[0], 0)
         code, out, _ = self.command("show")
         self.assertEqual(code, 0)
         self.assertIn("Old question", out)
         self.assertNotIn("id", self.doc()["upcoming"][0])
-        self.command("working-on", "Active")
+        self.assertEqual(self.command("todo", "edit", "Legacy", "--snooze", "3d")[0], 0)
         doc = self.doc()
+        self.assertIn("snoozed_until", doc["upcoming"][0])
         self.assertEqual(doc["upcoming"][0]["what"], "Legacy")
         self.assertEqual(doc["questions"][0]["q"], "Old question")
         self.assertIn("id", doc["upcoming"][0])
@@ -608,6 +667,7 @@ class StatusIntent(Tree):
                 self.assertEqual(self.raw(), before)
         code, _, err = self.write_status({"upcoming": [dated], "remind": [text]})
         self.assertEqual(code, 0, err)
+        dated["id"] = self.doc()["upcoming"][0]["id"]
         self.assertEqual(self.doc()["upcoming"], [dated])
         self.assertEqual(self.doc()["remind"], [text])
         # The text names a dated item and a reminder; the write keeps the dated item, so it drops the reminder.
@@ -671,7 +731,7 @@ class StatusIntent(Tree):
         code, out, err = self.command("working-on", "new")
         self.assertEqual(code, 0, err)
         self.assertIn("took over status file from session sid-9 (no longer running)", out)
-        expected = {**previous, "sessionId": "sid-new", "working_on": "new"}
+        expected = {**previous, "sessionId": "sid-new", "working_on": "new", "taken_over_from": ["sid-9"]}
         expected["updated"] = self.doc()["updated"]
         self.assertEqual(self.doc(), expected)
 
@@ -850,6 +910,64 @@ class StatusIntent(Tree):
         self.assertIn("carried from session sid-2: 1 upcoming item (cccc3333), 1 question (dddd4444), "
                       "1 watch (pr_stale example-org/widget)", out)
 
+    def test_takeover_requires_matching_name_and_valid_stored_upcoming(self):
+        self.reg("My-Session", "sid-9", pid=300)
+        self.status("my-session.json", session="My Session", sessionId="stopped")
+        before = self.raw()
+        self.assertEqual(self.command("working-on", "New")[0], 2)
+        self.assertEqual(self.write_status({})[0], 2)
+        self.assertEqual(self.raw(), before)
+        self.reg("My Session", "sid-9", pid=300)
+        for malformed in (5, "text", [5]):
+            self.status("my-session.json", session="My Session", sessionId="stopped", upcoming=malformed)
+            before = self.raw()
+            self.assertEqual(self.write_status({})[0], 2)
+            self.assertEqual(self.raw(), before)
+        self.status("my-session.json", session="My Session", sessionId="stopped")
+        self.assertEqual(self.write_status({})[0], 0)
+        self.assertNotIn("upcoming", self.doc())
+        self.reg("My-Session", "sid-9", pid=300)
+        self.assertEqual(self.command("working-on", "New")[0], 0)
+
+    def test_rename_uses_free_slots_in_the_replacement_and_keeps_one_hold(self):
+        mine = {"id": "abcd1234", "what": "Draft", "snoozed_until": "2099-01-01"}
+        other = {"id": "abcd1234", "what": "Draft", "done_at": "2026-01-01T12:00:00Z"}
+        doc = {"upcoming": [mine]}
+        write_status.carry({"upcoming": [other]}, doc)
+        self.assertNotIn("done_at", mine)
+        watches = [{"kind": "pr_stale", "repo": "example-org/repo%d" % n} for n in range(50)]
+        self.status("my-session.json", session="My Session", sessionId="sid-9", watches=watches)
+        self.reg("Alpha", "sid-9", pid=300)
+        extra = {"kind": "pr_stale", "repo": "example-org/widget"}
+        self.status("alpha.json", session="Alpha", sessionId="stopped", watches=[extra])
+        code, _, err = self.write_status({"watches": watches[:1]})
+        self.assertEqual(code, 0, err)
+        saved = json.loads(Path(self.paths["status"], "alpha.json").read_text())
+        self.assertEqual(saved["watches"], [watches[0], extra])
+
+    def test_rename_merges_reminders_and_caps_watches_against_payload(self):
+        self.status("my-session.json", session="My Session", sessionId="sid-9", remind=["Keep"])
+        self.reg("Alpha", "sid-9", pid=300)
+        self.status("alpha.json", session="Alpha", sessionId="stopped", remind=["Keep", "Also"],
+                    watches=[{"kind": "bad"}, {"kind": "pr_stale", "repo": "example-org/widget"}])
+        watches = [{"kind": "pr_stale", "repo": "example-org/repo%d" % n} for n in range(50)]
+        code, out, err = self.write_status({"remind": ["Keep"], "watches": watches})
+        self.assertEqual(code, 0, err)
+        saved = json.loads(Path(self.paths["status"], "alpha.json").read_text())
+        self.assertEqual(saved["remind"], ["Keep", "Also"])
+        self.assertEqual(saved["watches"], watches)
+        self.assertNotIn("example-org/widget", out)
+
+    def test_source_label_survives_pending_index_transfer(self):
+        source = {"kind": "source", "label": "rules", "dest": "/tmp/rules", "url": "https://example.com/rules"}
+        self.status("my-session.json", session="My Session", sessionId="sid-9")
+        self.status("alpha.json", session="Alpha", sessionId="stopped", watches=[source])
+        self.reg("Alpha", "sid-9", pid=300)
+        code, out, err = self.write_status({})
+        self.assertEqual(code, 0, err)
+        self.assertIn("source rules", out)
+        self.assertEqual(json.loads(Path(self.paths["status"], "alpha.json").read_text())["watches"], [source])
+
     def test_rename_onto_stopped_name_carries_open_items_via_status(self):
         alpha, stopped = self.rename_beta_onto_stopped_alpha()
         code, out, err = self.command("working-on", "renamed")
@@ -932,7 +1050,7 @@ class StatusIntent(Tree):
                 self.assertEqual((len(moved), len(carried)), (1, 1), lines)
                 self.assertIn("1 upcoming item (cc[2J", carried[0])
                 self.assertIn("1 question (cc[2J", carried[0])
-                self.assertIn("1 watch (pr_stale example-org/[31mwidget)", carried[0])
+                self.assertNotIn("pr_stale", carried[0])
                 self.assertNotIn("x" * 41, out)
                 self.assertNotIn("y" * 41, out)
                 with open(alpha) as fh:
@@ -1051,9 +1169,7 @@ class StatusIntent(Tree):
         for kind in ("deadline", "milestone"):
             with self.subTest(kind=kind):
                 item = {"what": "Send form", "kind": kind, "due": "2026-12-10"}
-                old = {"upcoming": [item]}
-                code, _, err = self.write_status(old)
-                self.assertEqual(code, 0, err)
+                self.status("my-session.json", sessionId="sid-9", upcoming=[item])
                 self.assertEqual(self.doc()["upcoming"], [item])
                 changed = {"upcoming": [dict(item, kind="todo")]}
                 code, _, err = self.write_status(changed)
@@ -1081,7 +1197,7 @@ class StatusIntent(Tree):
 
     def test_casefolded_idless_text_cannot_bypass_kind_protection(self):
         item = {"what": "Send form", "kind": "deadline", "due": "2026-12-10"}
-        self.assertEqual(self.write_status({"upcoming": [item]})[0], 0)
+        self.status("my-session.json", sessionId="sid-9", upcoming=[item])
         before = self.raw()
         for ident in ({}, {"id": "aaaa0001"}):
             with self.subTest(ident=ident):
@@ -1096,7 +1212,7 @@ class StatusIntent(Tree):
         old = [item, dict(item, kind="todo"), dict(item, due="2026-12-10")]
         for entries in (list(reversed(old)), [dict(entry, what="SEND FORM") for entry in reversed(old)]):
             with self.subTest(entries=entries):
-                self.assertEqual(self.write_status({"upcoming": old})[0], 0)
+                self.status("my-session.json", sessionId="sid-9", upcoming=old)
                 code, _, err = self.write_status({"upcoming": entries})
                 self.assertEqual(code, 0, err)
                 self.assertEqual(self.doc()["upcoming"], entries)
@@ -1300,7 +1416,8 @@ class StatusEdit(Tree):
     def test_editing_a_stored_undated_todo_needs_a_due_date(self):
         self.store(upcoming=[{"what": "Old undated", "id": "0badf00d", "kind": "milestone"}])
         before = self.raw()
-        for field in (("--text", "Renamed"), ("--kind", "meeting")):
+        for field in (("--text", "Renamed"), ("--kind", "meeting"), ("--text", "New", "--snooze", "3d"),
+                      ("--kind", "todo", "--unsnooze"), ("--text", "New", "--undone")):
             code, _, err = self.command("todo", "edit", "0badf00d", *field)
             self.assertEqual(code, 2, field)
             self.assertIn("--due", err)
@@ -1374,7 +1491,7 @@ class StatusDocs(unittest.TestCase):
             "bad upcoming item 'Rotate the staging key': the yours key was removed in 1.5; every upcoming item "
             "is shown to you. Keep a session's own task in its notes, not in upcoming.",
             "bad upcoming item 'Pick a venue': every to-do needs a due date "
-            "(YYYY-MM-DD or an ISO date-time with an offset)",
+            "(YYYY-MM-DD or an ISO date-time, local if no offset)",
             "`--change ID-OR-TEXT`",
             "`fleetwatch status todo done ID-OR-TEXT`",
             "`fleetwatch --json`",

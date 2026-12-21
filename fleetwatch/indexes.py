@@ -176,7 +176,7 @@ def classify_caller(paths=None, ppids=None, start_pid=None, environ=None, stdin=
                 if record.get("pid") != pid:
                     return Caller("untrusted", sign="session record pid does not match its file")
                 matched, why = procbind.bound(record, first_pid, ancestry=ppids, environ=environ)
-                session = (data.clean(record["name"]).strip(), record["sessionId"])
+                session = (record["name"], record["sessionId"])
                 session_pid = pid
                 binding = (matched, why)
         if session is None and claude_process and not _usable_record(path):

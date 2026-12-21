@@ -1,10 +1,10 @@
 # Known issues
 
-## Stop can remind a session after it has written status
+## Stop transcript lag (mitigated)
 
 Claude Code may send the Stop event before the transcript includes the turn's
-status tool call. The hook can see the closing question in
-`last_assistant_message` and ask the session to record it even though the write
-already succeeded. A regression check for a future fix should send a Stop event
-with an up-to-date reply and a transcript that is still missing the successful
-write, then verify that the hook stays silent.
+status tool call. The hook mitigates this by checking the session's status file
+`updated` timestamp against the start of the turn (rounding down to whole
+seconds when `updated` has no fractional part) and staying silent if the file
+was updated during that turn. If the status file cannot be read or the turn
+start time is unavailable, the hook falls back to inspecting the transcript.

@@ -12,12 +12,9 @@ from datetime import datetime
 
 class StatusCLI(unittest.TestCase):
     due_error = ("fleetwatch write-status: bad upcoming item %r: every to-do needs a due date "
-                 "(YYYY-MM-DD or an ISO date-time with an offset)\n")
-    due_warning = ("fleetwatch write-status: warning: upcoming item %r has no due date; give it one "
-                   "(--change '%s') or finish it with fleetwatch status todo done.")
-    ambiguous_due_warning = ("fleetwatch write-status: warning: upcoming item %r has no due date; its text is "
-                             "ambiguous for --change. Give it a due date in upcoming or finish it with "
-                             "fleetwatch status todo done.")
+                 "(YYYY-MM-DD or an ISO date-time, local if no offset)\n")
+    due_warning = ("fleetwatch write-status: warning: upcoming item %r has no due date; add due in upcoming "
+                   "or finish it with fleetwatch status todo done.")
 
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -26,6 +23,8 @@ class StatusCLI(unittest.TestCase):
                                                                str(Path(__file__).resolve().parents[1])))))
         for key, folder in (("HOME", "home"), ("FLEETWATCH_CONFIG_DIR", "config"),
                             ("XDG_STATE_HOME", "state"), ("XDG_DATA_HOME", "data"),
+                            ("FLEETWATCH_JOBS_DIR", "jobs"), ("FLEETWATCH_PROJECTS_DIR", "projects"),
+                            ("FLEETWATCH_ARCHIVE_DIR", "archive"),
                             ("FLEETWATCH_SESSIONS_DIR", "sessions"), ("FLEETWATCH_STATUS_DIR", "status")):
             path = root / folder
             path.mkdir()
@@ -109,7 +108,7 @@ class StatusCLI(unittest.TestCase):
     def test_write_refuses_new_reminders(self):
         label = "Pick a venue"
         message = ("fleetwatch write-status: bad remind item 'Pick a venue': every to-do needs a due date "
-                   "(YYYY-MM-DD or an ISO date-time with an offset); use upcoming with a due date\n")
+                   "(YYYY-MM-DD or an ISO date-time, local if no offset); use upcoming with a due date\n")
         cases = (([], [label]), (["Send the form"], [label]), ([label], [label, label]))
         for prior, submitted in cases:
             with self.subTest(prior=prior, submitted=submitted):
@@ -231,8 +230,8 @@ class StatusCLI(unittest.TestCase):
         result = self.cli("write-status", payload={"upcoming": [venue, form, form], "working_on": "Planning"})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([line for line in result.stderr.splitlines() if "warning:" in line],
-                         [self.due_warning % (venue["what"], venue["id"])] +
-                         [self.ambiguous_due_warning % form["what"]] * 2)
+                         [self.due_warning % venue["what"]] +
+                         [self.due_warning % form["what"]] * 2)
         before = json.loads(self.target.read_text())
         dated = dict(venue, due="2026-12-10T09:00:00-07:00")
         args = ("write-status", "--change", venue["id"])
@@ -260,7 +259,7 @@ class StatusCLI(unittest.TestCase):
         dated = dict(item, due="2026-12-10")
         preview = self.cli("write-status", "--dry-run", payload={"upcoming": [item]})
         self.assertEqual(preview.returncode, 0, preview.stderr)
-        self.assertIn(self.due_warning % (legacy["what"], legacy["what"]), preview.stderr)
+        self.assertIn(self.due_warning % legacy["what"], preview.stderr)
         result = self.cli("write-status", "--change", legacy["what"], payload={"upcoming": [dated]})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(self.target.read_text())["upcoming"], [dated])
@@ -273,7 +272,7 @@ class StatusCLI(unittest.TestCase):
                 self.store(*prior)
                 result = self.cli("write-status", payload={"upcoming": submitted})
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn("its text is ambiguous for --change", result.stderr)
+                self.assertNotIn("--change", result.stderr)
                 self.assertNotIn("(--change 'Pick a venue')", result.stderr)
                 dated_items = [dict(item, due=item.get("due", "2026-12-11")) for item in submitted]
                 result = self.cli("write-status", payload={"upcoming": dated_items})
@@ -284,8 +283,8 @@ class StatusCLI(unittest.TestCase):
         self.store(item)
         result = self.cli("write-status", "--dry-run", payload={"upcoming": [item]})
         self.assertEqual(result.returncode, 0, result.stderr)
-        options, _ = result.stderr.split("give it one (", 1)[1].split(") or finish", 1)
-        result = self.cli("write-status", *shlex.split(options), payload={"upcoming": [dict(item, due="2026-12-10")]})
+        self.assertNotIn("--change", result.stderr)
+        result = self.cli("write-status", payload={"upcoming": [dict(item, due="2026-12-10")]})
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_unchanged_undated_items_can_be_reordered_with_the_same_text(self):
@@ -296,7 +295,7 @@ class StatusCLI(unittest.TestCase):
         result = self.cli("write-status", payload={"upcoming": [venue, deadline, checkin]})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([line for line in result.stderr.splitlines() if "warning:" in line],
-                         [self.ambiguous_due_warning % venue["what"]] * 2)
+                         [self.due_warning % venue["what"]] * 2)
 
     def test_explicit_id_stays_with_undated_carry_in_either_order(self):
         legacy = {"what": "Pick a venue", "kind": "todo", "id": "abcd1234"}
@@ -306,7 +305,9 @@ class StatusCLI(unittest.TestCase):
                 self.store(legacy)
                 result = self.cli("write-status", payload={"upcoming": submitted})
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(json.loads(self.target.read_text())["upcoming"], submitted)
+                saved = json.loads(self.target.read_text())["upcoming"]
+                self.assertEqual(saved[submitted.index(legacy)], legacy)
+                self.assertRegex(saved[submitted.index(dated)]["id"], r"^[a-f0-9]{8}$")
 
     def test_explicit_id_on_dated_item_cannot_make_an_undated_copy_a_carry(self):
         legacy = {"what": "Pick a venue", "kind": "todo"}
@@ -348,14 +349,18 @@ class StatusCLI(unittest.TestCase):
         self.store(stored)
         result = self.cli("write-status", payload={"upcoming": [checkin, dated]})
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(self.target.read_text())["upcoming"], [checkin, stored])
+        saved = json.loads(self.target.read_text())["upcoming"]
+        self.assertNotEqual(saved[0]["id"], stored["id"])
+        self.assertEqual(saved, [dict(checkin, id=saved[0]["id"]), stored])
 
         self.store(stored)
         later = dict(dated, due="2026-12-11")
         latest = dict(dated, due="2026-12-12")
         result = self.cli("write-status", "--change", stored["id"], payload={"upcoming": [later, latest]})
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(self.target.read_text())["upcoming"], [dict(later, id=stored["id"]), latest])
+        saved = json.loads(self.target.read_text())["upcoming"]
+        self.assertNotEqual(saved[1]["id"], stored["id"])
+        self.assertEqual(saved, [dict(later, id=stored["id"]), dict(latest, id=saved[1]["id"])])
 
     def test_only_unchanged_existing_items_can_stay_undated(self):
         item = {"what": "Pick a venue", "kind": "todo", "id": "abcd1234"}
@@ -385,7 +390,7 @@ class StatusCLI(unittest.TestCase):
                 self.store(prior)
                 result = self.cli("write-status", payload={"upcoming": [submitted]})
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn(self.due_warning % (what, prior.get("id", what)), result.stderr)
+                self.assertIn(self.due_warning % what, result.stderr)
                 expected = {**prior, "what": what, "kind": submitted.get("kind") or "milestone"}
                 self.assertEqual(json.loads(self.target.read_text())["upcoming"], [expected])
 

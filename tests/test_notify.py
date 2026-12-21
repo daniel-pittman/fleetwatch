@@ -758,6 +758,10 @@ class Schedule(unittest.TestCase):
             self.assertIn("fleetwatch notify", unit.replace("'", "").replace("-m fleetwatch", "fleetwatch"))
             self.assertIn("Restart=on-failure", unit)
             self.assertIn("WantedBy=default.target", unit)
+            state_dir = Path(self.tmp.name) / "state" / "fleetwatch"
+            self.assertTrue(state_dir.is_dir())
+            self.assertIn("StandardOutput=append:%s" % (state_dir / "notify.log"), unit)
+            self.assertIn("StandardError=append:%s" % (state_dir / "notify.err"), unit)
             self.assertIn("systemctl --user enable --now fleetwatch-notify.service", out.getvalue())
             self.assertNotIn("started", out.getvalue())
 

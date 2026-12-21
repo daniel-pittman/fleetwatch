@@ -65,12 +65,15 @@ def install(out=None):
     path = _unit_path()
     env_lines = "".join('Environment="%s=%s"\n' % (k, v.replace("%", "%%").replace('"', '\\"'))
                         for k, v in _carried().items())
+    logs = "".join("%s=append:%s\n" % (key, str(log_dir / ("notify" + ext)).replace("%", "%%"))
+                   for key, ext in (("StandardOutput", ".log"), ("StandardError", ".err")))
     try:
+        log_dir.mkdir(parents=True, exist_ok=True)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(
-            "[Unit]\nDescription=fleetwatch desktop notifications\n\n[Service]\n%sExecStart=%s\n"
+            "[Unit]\nDescription=fleetwatch desktop notifications\n\n[Service]\n%s%sExecStart=%s\n"
             "Restart=on-failure\nRestartSec=30\nNice=5\n\n[Install]\nWantedBy=default.target\n"
-            % (env_lines, " ".join(shlex.quote(a) for a in command())))
+            % (env_lines, logs, " ".join(shlex.quote(a) for a in command())))
     except OSError as e:
         print("could not write a systemd service (%s)" % e, file=out)
         return 1

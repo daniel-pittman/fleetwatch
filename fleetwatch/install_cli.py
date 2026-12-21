@@ -10,7 +10,6 @@ missing folder, retire an older job) and reports everything else.
 import argparse
 import hashlib
 import json
-import os
 import sys
 
 from . import dependencies as deps
@@ -79,7 +78,9 @@ def checks(ctx):
     rows += deps.duplicate_checks(ctx)
     rows += deps.archive_checks(ctx)
     try:
+        from . import index_orphans
         rows += deps.index_checks(ctx)
+        rows += index_orphans.doctor_checks()
     except Exception as e:    # an index registry that cannot be read must not stop the other checks
         rows.append(deps.Check("indexes", "failure streaks", deps.WARN, "could not be read: %s"
                                % deps._first_line(e)))
@@ -115,12 +116,9 @@ def policy_checks():
                            hashlib.sha256(rules.public_key).hexdigest()[:16]
                            if rules.public_key else "not configured"))
     if rules.helper:
-        try:
-            owned = policy._owned_by_root(os.stat(rules.helper))
-        except OSError:
-            owned = False
-        rows.append(deps.Check("boundary policy", "helper root-owned", deps.OK if owned else deps.WARN,
-                               "%s: %s" % (rules.helper, "yes" if owned else "no")))
+        usable = presence._root_helper(rules.helper)
+        rows.append(deps.Check("boundary policy", "helper root-owned", deps.OK if usable else deps.WARN,
+                               "%s: %s" % (rules.helper, "yes" if usable else "no")))
     else:
         rows.append(deps.Check("boundary policy", "helper root-owned", deps.OK, "not configured"))
     if rules.enforced or any(rules.enforced_indexes.values()):

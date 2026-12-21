@@ -22,7 +22,7 @@ def build_parser():
                "  hook                run an agent hook or list the hooks and their settings\n"
                "  handover            --to | --from SESSION: fold this session's work into another\n"
                "  launch record       record a Codex or Antigravity launch from a Claude Code hook\n"
-               "  bulletin            add | pending | sent: the fleet lessons bulletin\n"
+               "  bulletin            add | pending | sent | new: the fleet lessons bulletin\n"
                "  jump [NAME]         raise a running session's iTerm2 tab; no name opens a finder\n"
                "  notify              desktop notifications when something new needs you\n"
                "  watch               run | store | history | report | ack | schedule: GitHub and source watches\n"

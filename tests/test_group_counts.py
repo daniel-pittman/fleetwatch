@@ -59,6 +59,17 @@ class GroupCountsCase(unittest.TestCase):
 
 
 class BreakdownAndExactTextTests(GroupCountsCase):
+    def test_silent_sessions_count_even_without_prompts_or_questions(self):
+        self.write_groups('[[group]]\nname = "widget"\npaths = ["/Users/alex/widget"]\n')
+        self.reg("Builder", "s1", "/Users/alex/widget", pid=standin.PARENT_PID)
+        self.w.status("builder.json", session="Builder", sessionId="s1", updated=standin.iso(-3600),
+                      cadence_min=10)
+        snap = self.w.snapshot()
+        tabs, _ = views.build_tabs(snap.view, snap.stale, snap.now, grouping=snap.grouping)
+        self.assertEqual(tabs[0][0].head.plain, "widget · 1 silent")
+        self.assertEqual(tabs[2][0].head.plain, "widget · 1 session · 1 silent")
+        self.assertIn("~1", tabs[0][0].head_forms[-1].plain)
+
     def test_top_and_group_headers_count_parent_and_stuck_helper(self):
         self.write_groups('[[group]]\nname = "widget"\npaths = ["/Users/alex/widget"]\n')
         self.reg("Builder", "s1", "/Users/alex/widget", status="waiting", age=300, pid=standin.PARENT_PID)
@@ -180,13 +191,13 @@ class BreakdownAndExactTextTests(GroupCountsCase):
         snap3 = self.w.snapshot()
         fy = [x for x in snap3.view["for_you"] if snap3.grouping.of(x["name"]) == "widget"]
         self.assertEqual(views.breakdown(needs=fy), {
-            "prompt": 1, "question": 1, "overdue": 1, "today": 1, "todo": 1,
+            "prompt": 1, "silent": 0, "question": 1, "overdue": 1, "today": 1, "todo": 1,
         })
 
         # Verify stuck == 0 (0 seconds) still counts as 1 prompt.
         self.assertEqual(
             views.breakdown(needs=[{"stuck": 0, "helper_stuck": [], "qs": [], "tasks": []}]),
-            {"prompt": 1, "question": 0, "overdue": 0, "today": 0, "todo": 0},
+            {"prompt": 1, "silent": 0, "question": 0, "overdue": 0, "today": 0, "todo": 0},
         )
 
     def test_2_todos_folder_groups_count_overdue_today_and_other(self):

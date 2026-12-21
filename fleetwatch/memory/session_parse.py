@@ -609,13 +609,22 @@ def load_transcripts(project_dir, state_dir, scanner, full=False, triage=None,
             allrecs += drop_replays(path)
             continue
         old, cursor = [], None
+        rescan = False
         if sp.exists() and curp.exists() and not full and triage is None:
             cursor = json.loads(curp.read_text())
             if cursor.get("scan_version") != sig:
                 cursor = None
+                rescan = True
             else:
                 old = read_records(sp)
+        elif sp.exists() and full and triage is None:
+            rescan = True
         recs, cur, old = source.parse(path, cursor, old, opts, rules)
+        if cur is None and not recs and not old and rescan and sp.exists() and triage is None:
+            # The source could not be read during a rescan: hold and re-scrub the stored
+            # records under the current rules rather than dropping the session.
+            allrecs += drop_replays(hold_records(sess, sid, scanner, sig, full, opts, tally))
+            continue
         for r in recs:
             r.pop("seen", None)
             r["session"] = sid

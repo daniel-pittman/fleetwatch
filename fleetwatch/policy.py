@@ -326,19 +326,30 @@ def main(argv=None, out=None, err=None, install=None):
         parser.error("grant and revoke require --reader or --extra-reader")
     if args.action in ("enforce", "release") and (args.reader or args.extra_reader):
         parser.error("reader options apply only to grant and revoke")
-    if args.index and (args.action != "enforce" or args.group):
-        parser.error("--index requires enforce without a group")
+    if args.index and (args.action not in ("enforce", "release") or args.group):
+        parser.error("--index requires enforce or release without a group")
     if not args.index and not args.group:
         parser.error("a group is required")
+    if args.action == "enforce" and sys.platform != "darwin":
+        print("presence enforce requires macOS local presence", file=err)
+        return 1
     current = load()
     doc = _document(current)
     if args.index:
-        from . import indexes
-        if args.index not in indexes.load_registry().get("indexes", {}):
-            parser.error("index is not registered")
-        pins = doc["enforced_indexes"].setdefault("", [])
-        if args.index not in pins:
-            pins.append(args.index)
+        if args.action == "release":
+            for group, names in list(doc["enforced_indexes"].items()):
+                doc["enforced_indexes"][group] = [name for name in names if name != args.index]
+                if not doc["enforced_indexes"][group]:
+                    del doc["enforced_indexes"][group]
+        else:
+            from . import indexes
+            entry = indexes.load_registry().get("indexes", {}).get(args.index)
+            if entry is None:
+                parser.error("index is not registered")
+            group = entry.get("group") or ""
+            pins = doc["enforced_indexes"].setdefault(group, [])
+            if args.index not in pins:
+                pins.append(args.index)
     elif args.action == "enforce":
         from . import indexes
         names = [name for name, entry in indexes.load_registry().get("indexes", {}).items()

@@ -10,6 +10,7 @@ import shlex
 import subprocess
 import sys
 import time
+import unicodedata
 from datetime import date as date_cls, datetime, time as time_cls
 
 from .settings import DEFAULT_BOARD_INTERVAL_S, LOCAL_TZ, archive_root
@@ -469,7 +470,8 @@ def build_records(paths, now, warnings, ppids=None, failed=None):
     linked = set()
     for r in by_key.values():
         job_id = r.get("registry_job_id")
-        if (r["pid_alive"] and r["kind"] in ("background", "bg") and job_id
+        if (isinstance(r["name"], str) and r["name"]
+                and r["pid_alive"] and r["kind"] in ("background", "bg") and job_id
                 and len(holders.get(job_id, [])) == 1 and len(jobs.get(job_id, [])) == 1):
             holder = holders[job_id][0]
             if (holder is not r and isinstance(holder.get("sessionId"), str) and holder["sessionId"]
@@ -482,9 +484,7 @@ def build_records(paths, now, warnings, ppids=None, failed=None):
 
     records = []
     for r in by_key.values():
-        if id(r) in linked:
-            continue
-        if not isinstance(r["name"], str) or not r["name"]:
+        if id(r) not in linked and (not isinstance(r["name"], str) or not r["name"]):
             continue
         state = (r.get("registry_state") if r["pid_alive"] else None) \
             or r.get("job_state") or r["agent_state"] or r.get("registry_state") or "unknown"
@@ -497,7 +497,9 @@ def build_records(paths, now, warnings, ppids=None, failed=None):
         r["last"] = last
         if r["state_since"] is None:
             r["state_since"] = last
-        records.append(r)
+        # A linked terminal still needs its own state for review sends from its status items.
+        if id(r) not in linked:
+            records.append(r)
     attach_parents(records, read_ps(paths.get("ps") or "ps -axo pid=,ppid=", warnings) if ppids is None else ppids)
     return records
 
@@ -577,9 +579,25 @@ def human(seconds):
 _CONTROL = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
+def _emoji_joiner(text, i):
+    """Keep a zero-width joiner between pictographs, including a skin tone or emoji selector."""
+    left = i - 1
+    if left >= 0 and text[left] == "\ufe0f":
+        left -= 1
+    if left >= 0 and "\U0001f3fb" <= text[left] <= "\U0001f3ff":
+        left -= 1
+    # The horizontal head shake joins a face to a left-right arrow, a math symbol.
+    return (left >= 0 and i + 1 < len(text) and unicodedata.category(text[left]) == "So"
+            and (unicodedata.category(text[i + 1]) == "So" or text[i + 1] == "↔"))
+
+
 def clean(value):
-    """Untrusted text for the terminal: tabs and newlines become spaces, other C0/C1 controls go."""
-    return _CONTROL.sub("", str(value).replace("\t", " ").replace("\n", " "))
+    """Keep untrusted text on one terminal line without directional overrides."""
+    text = _CONTROL.sub("", str(value).replace("\t", " ").replace("\n", " "))
+    if text.isascii():
+        return text
+    return "".join(c for i, c in enumerate(text) if unicodedata.category(c) not in ("Zl", "Zp", "Cf")
+                   or (c == "\u200d" and _emoji_joiner(text, i)))
 
 
 def day(ts):
@@ -637,10 +655,21 @@ def questions_of(value):
     return out
 
 
-def public_questions(value):
+def public_questions(value, owner_sid=None):
     """Keep the question shapes used in JSON output while hiding the write guard's stamp."""
     if not isinstance(value, list):
         return value
+    def advisory(item):
+        return isinstance(item, dict) and (item.get("via") == "index-advisory" or
+                                           (isinstance(item.get("q"), str) and
+                                            "is still owned by your old session ID" in item["q"]))
+
+    if any(advisory(item) for item in value):
+        from . import indexes
+        caller = indexes.classify_caller()
+        if caller.kind != "owner" and not (caller.kind == "session" and caller.session
+                                            and caller.session[1] == owner_sid):
+            value = [item for item in value if not advisory(item)]
     return [{k: v for k, v in item.items() if k != "via"} if isinstance(item, dict) else item for item in value]
 
 
@@ -689,7 +718,9 @@ def make_row(r, now):
     for src in [r] + ([terminal_record] if terminal_record else []) + r["children"]:
         helper = None if src is r or src is terminal_record else src
         tag = None if helper is None else clean(src["name"])
-        for text, since, qid in questions_of((src["status"] or {}).get("questions")):
+        source_status = src["status"] or {}
+        for text, since, qid in questions_of(public_questions(source_status.get("questions"),
+                                              source_status.get("sessionId"))):
             qs.append((text, since, tag))
             q_helpers.append(helper)
             key = (ident(src), qid)

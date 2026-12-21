@@ -314,6 +314,37 @@ class Forget(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.forget("../x")
 
+    def test_forgetting_the_last_session_removes_the_old_search_database(self):
+        ix, _ = self.refresh()
+        for sid, folder in zip(SIDS[:2], (self.a, self.b)):
+            (folder / (sid + ".jsonl")).unlink()
+            self.forget(sid)
+        self.assertFalse(ix.index_file.exists())
+        self.assertFalse(ix.build_marker().exists())
+        transcript(self.a / (SIDS[0] + ".jsonl"), 1, "new widget")
+        ix, info = self.refresh()
+        self.assertTrue(info["built"])
+        self.assertTrue(ix.index_file.exists())
+
+    def test_forget_refuses_an_unfinished_refresh_until_full_reconciliation(self):
+        ix, _ = self.refresh()
+        (self.b / (SIDS[1] + ".jsonl")).unlink()
+        before = self.corpus(ix)
+        ix.write_build_marker({"build_id": "unpublished", "fingerprint": ix.rules_fingerprint()})
+        with self.assertRaisesRegex(RuntimeError, "index refresh"):
+            self.forget(SIDS[1])
+        self.assertEqual(self.corpus(ix), before)
+        ix, info = self.refresh()
+        self.assertTrue(info["built"])
+        self.assertFalse(ix.build_marker().exists())
+
+    def test_index_now_refuses_an_unfinished_refresh(self):
+        ix, _ = self.refresh()
+        ix.write_build_marker({"build_id": "unpublished", "fingerprint": ix.rules_fingerprint()})
+        with self.assertRaisesRegex(RuntimeError, "index refresh"):
+            ix.index_now(str(self.a / "note.md"), None)
+        self.assertTrue(ix.build_marker().exists())
+
 
 class FailedBuild(unittest.TestCase):
     setUp = Reconcile.setUp
@@ -382,7 +413,9 @@ class FailedBuild(unittest.TestCase):
         ix = refresh.Index("demo", self.entry, {"tag": False, "tag_budget_per_run": 0})
         self.assertTrue(ix.build_marker().exists())
         self.builds.clear()
-        ix, info = self.refresh()                       # no corpus change since the failure
+        with mock.patch.object(session_tagger, "write_corpus", wraps=session_tagger.write_corpus) as write:
+            ix, info = self.refresh()                   # no corpus change since the failure
+        self.assertTrue(write.call_args.kwargs["force"])
         self.assertEqual(self.builds, ["demo"])
         self.assertTrue(info["built"] and info["build_retried"])
         self.assertFalse(ix.build_marker().exists())

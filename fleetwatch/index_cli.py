@@ -6,7 +6,7 @@
     build NAME                        rebuild the search engine's index only
     retag NAME [--all] | discover | triage NAME
     forget NAME SESSION_ID [--force]  remove one session from an index (records, tags, corpus)
-    transfer NAME --to-session SESSION_ID [--add-transcripts ID ...]
+    transfer NAME --to-session SESSION_ID [--add-transcripts ID ...] [--remove-transcripts ID ...]
     add [--session NAME] --group G [--docs PATH ... --include GLOB ... --exclude GLOB ...]
     docs add NAME --docs PATH [--include GLOB ...] [--exclude GLOB ...] [--label L]
              [--allow-name FOLDER ...] [--deep-ok]
@@ -155,16 +155,17 @@ def cmd_list(reg, args):
 
 def cmd_status(reg, args):
     r = indexes.refresh()
+    from . import index_orphans
     full_reg = reg
+    caller = indexes.classify_caller()
     name = args[0] if args else None
     if name:
-        _guard(reg, name)
+        _guard(reg, name, caller)
         if name not in reg["indexes"]:
             raise IndexesError("no index %r in the registry (see `fleetwatch index list`)" % name)
         reg = dict(reg, indexes={name: reg["indexes"][name]})
     else:
         # Show only indexes the caller may read.
-        caller = indexes.classify_caller()
         verdicts = {n: indexes.read_refusal(reg, caller, n) for n in reg["indexes"]}
         shown = {n: e for n, e in reg["indexes"].items()
                  if verdicts[n] in (None, indexes.NEEDS_PRESENCE)}
@@ -176,6 +177,8 @@ def cmd_status(reg, args):
         if needs:
             print("needs presence: %s" % ", ".join(sorted(needs)))
     r.cmd_status(reg, full_reg=full_reg)
+    for line in index_orphans.advisories(full_reg, caller, name):
+        print(line)
     return 0
 
 
@@ -517,6 +520,42 @@ def _lone_entry(text, name, fname):
     if not isinstance(ents[name], dict):
         raise IndexesError("index %s is no longer in %s; nothing was changed" % (name, fname))
     return part
+
+
+def _transfer_entry(text, name, fname):
+    """Validate a registry file whose named entry can be replaced without changing its peers."""
+    try:
+        part = yaml.safe_load(text) or {}
+        tokens = list(yaml.scan(text))
+        root = yaml.compose(text)
+    except yaml.YAMLError as e:
+        raise IndexesError("%s does not parse (%s); nothing was changed" % (fname, e)) from e
+    if any(isinstance(t, (yaml.AnchorToken, yaml.AliasToken)) for t in tokens):
+        raise IndexesError("%s uses YAML anchors or aliases, so nothing was changed" % fname)
+    ents = part.get("indexes") if isinstance(part, dict) else None
+    if (not isinstance(ents, dict) or name not in ents or not isinstance(ents[name], dict)
+            or not isinstance(root, yaml.MappingNode)):
+        raise IndexesError("index %s is not a mapping in %s; nothing was changed" % (name, fname))
+    nodes = [v for k, v in root.value if k.value == "indexes"]
+    if len(nodes) != 1 or not isinstance(nodes[0], yaml.MappingNode) or nodes[0].flow_style:
+        raise IndexesError("%s has an unsupported indexes layout; nothing was changed" % fname)
+    matches = [(k, v) for k, v in nodes[0].value if k.value == name]
+    if len(matches) != 1 or not isinstance(matches[0][1], yaml.MappingNode) or matches[0][1].flow_style:
+        raise IndexesError("%s has an unsupported entry for %s; nothing was changed" % (fname, name))
+    return part, matches[0]
+
+
+def _transfer_text(text, name, fname, changed):
+    """Replace only the named entry's lines, preserving every other entry's bytes."""
+    part, (key, entry) = _transfer_entry(text, name, fname)
+    lines = text.splitlines(keepends=True)
+    start, end = key.start_mark.line, _last_line(entry)
+    block = yaml.safe_dump({name: changed["indexes"][name]}, sort_keys=False)
+    replacement = "".join(_indented(block, key.start_mark.column))
+    updated = "".join(lines[:start]) + replacement + "".join(lines[end + 1:])
+    if yaml.safe_load(updated) != {**part, "indexes": {**part["indexes"], name: changed["indexes"][name]}}:
+        raise IndexesError("%s cannot be updated safely; nothing was changed" % fname)
+    return updated
 
 
 def _last_line(node):
@@ -1182,7 +1221,7 @@ def _session_records(sessions_dir, keep_names=()):
         prior = records.get(sid)
         live = prune.live_now({"sessions": str(folder)}, time.time(), sid, "")
         if prior is None or mtime >= prior[2]:
-            records[sid] = (data.clean(record.get("name", "")).strip(),
+            records[sid] = (record.get("name", ""),
                             live or bool(prior and prior[1]), mtime)
         elif live:
             records[sid] = (prior[0], True, prior[2])
@@ -1215,9 +1254,10 @@ def _transfer_refusal(reg, name, target, caller, records):
     return None
 
 
-def owned_indexes(session_id):
+def owned_indexes(session_id, reg=None):
     """Names of the registered indexes whose recorded owner session is `session_id`."""
-    reg = indexes.load_registry()
+    if reg is None:
+        reg = indexes.load_registry()
     return sorted(n for n, e in reg["indexes"].items()
                   if isinstance(e, dict) and e.get("owner_session_id") == session_id)
 
@@ -1234,7 +1274,7 @@ def _transfer_access_refusal(before, after, ids, records):
 
 
 def transfer_index(name, to_session, add_transcripts=(), dry_run=False, sessions_dir=None,
-                   presence_checked=False):
+                   presence_checked=False, remove_transcripts=()):
     """Hand index `name` to `to_session` under `_transfer_refusal`'s rules; returns the message to
     print. Raises Refused when the transfer is not allowed or cannot be verified. With dry_run it
     makes every check and writes nothing."""
@@ -1243,9 +1283,12 @@ def transfer_index(name, to_session, add_transcripts=(), dry_run=False, sessions
         raise Refused("refused: unknown index %r" % name)
     if not r.SESSION_ID_RE.fullmatch(to_session):
         raise Refused("refused: malformed target session id %r" % to_session)
-    for sid in add_transcripts:
+    for sid in [*add_transcripts, *remove_transcripts]:
         if not r.SESSION_ID_RE.fullmatch(sid):
             raise Refused("refused: malformed transcript session id %r" % sid)
+    overlap = set(add_transcripts) & set(remove_transcripts)
+    if overlap:
+        raise Refused("refused: cannot both remove and add transcript session %s" % sorted(overlap)[0])
     from . import config
     entry_dir = Path(r.REGISTRY_DIR)
     with (contextlib.nullcontext() if dry_run else _lock(entry_dir)):
@@ -1262,7 +1305,7 @@ def transfer_index(name, to_session, add_transcripts=(), dry_run=False, sessions
             raise Refused("refused: index %r needs exactly one registry.d entry to transfer"
                           % name)
         entry_file, text = hits[0]
-        part = _lone_entry(text.decode("utf-8"), name, entry_file.name)
+        part, _ = _transfer_entry(text.decode("utf-8"), name, entry_file.name)
         entry = part["indexes"][name]
         # Re-read both authorization inputs while holding the registry writer's lock.
         reg = indexes.load_registry()
@@ -1279,12 +1322,14 @@ def transfer_index(name, to_session, add_transcripts=(), dry_run=False, sessions
         if why:
             raise Refused(why)
         old_name, old_id = entry.get("owner_session"), entry.get("owner_session_id")
-        if old_id == to_session:
+        if old_id == to_session and not remove_transcripts and not add_transcripts:
             return "index %s: nothing to change" % name
         transcripts = entry.get("transcripts")
         if not isinstance(transcripts, dict) or not isinstance(transcripts.get("sessions"), list):
             raise Refused("refused: index %r has no transcripts.sessions list to extend" % name)
         if caller.kind != "owner":
+            if remove_transcripts:
+                raise Refused("refused: only the owner at a terminal may correct transcript access")
             for sid in add_transcripts:
                 if sid != old_id:
                     raise Refused("refused: only the owner at a terminal may add other sessions' transcripts")
@@ -1305,6 +1350,10 @@ def transfer_index(name, to_session, add_transcripts=(), dry_run=False, sessions
         new_entry["owner_session_id"] = to_session
         new_entry["owner_session"] = new_name
         sessions = new_entry["transcripts"]["sessions"]
+        for sid in remove_transcripts:
+            if sid == to_session or sid not in sessions:
+                raise Refused("refused: removal must name a listed session other than the new owner")
+            sessions[:] = [listed for listed in sessions if listed != sid]
         for sid in [to_session] + list(add_transcripts):
             if sid not in sessions:
                 sessions.append(sid)
@@ -1323,31 +1372,39 @@ def transfer_index(name, to_session, add_transcripts=(), dry_run=False, sessions
                 raise Refused(why)
             if not dry_run and not presence_checked and why == indexes.NEEDS_PRESENCE:
                 try:
-                    presence.require("transfer", "%s to %s" % (name, new_name), caller)
+                    presence.require("transfer", "%s to %s" % (name, data.clean(new_name)), caller)
                 except presence.PresenceRefused as exc:
                     raise Refused(str(exc)) from exc
         if not dry_run:
             if entry_file.read_bytes() != text:
                 raise Refused("refused: registry entry changed during transfer; nothing was changed")
+            updated_text = _transfer_text(text.decode("utf-8"), name, entry_file.name, changed)
             _backup(entry_file, text.decode("utf-8"))
             if entry_file.read_bytes() != text:
                 raise Refused("refused: registry entry changed during transfer; nothing was changed")
-            config.atomic_write(str(entry_file), yaml.safe_dump(changed, sort_keys=False))
+            config.atomic_write(str(entry_file), updated_text)
+    if not dry_run:
+        from . import index_orphans
+        index_orphans.transferred(name, to_session)
     return "%s index %s from %s (%s) to %s (%s), group %s" % (
-        "would transfer" if dry_run else "transferred", name, old_name, old_id, new_name, to_session,
+        "would transfer" if dry_run else "transferred", name, data.clean(old_name), old_id,
+        data.clean(new_name), to_session,
         entry.get("group"))
 
 
 def cmd_transfer(reg, args):
     ap = argparse.ArgumentParser(
         prog="fleetwatch index transfer",
-        description="Move an index to a known session. Only the owner at a terminal may transfer a protected index; a session transfer cannot give the target or an added transcript id new read access (a former owner may keep read access through transcripts.sessions until that is changed).")
+        description="Move an index to a known session. Only the owner at a terminal may transfer a protected index or remove a mistaken transcript ID. A former owner's history remains unless explicitly corrected.")
     ap.add_argument("name")
     ap.add_argument("--to-session", required=True, metavar="SESSION_ID")
     ap.add_argument("--add-transcripts", nargs="+", action="extend", default=[], metavar="ID",
                     help="additional session IDs; a session may name only the current owner ID")
+    ap.add_argument("--remove-transcripts", nargs="+", action="extend", default=[], metavar="ID",
+                    help="remove mistakenly added session IDs (terminal owner only)")
     a = ap.parse_args(args)
-    print(transfer_index(a.name, a.to_session, a.add_transcripts))
+    print(transfer_index(a.name, a.to_session, a.add_transcripts,
+                         remove_transcripts=a.remove_transcripts))
     return 0
 
 

@@ -19,7 +19,7 @@ import subprocess
 import sys
 import tempfile
 
-from . import p256, procbind, runner
+from . import data, p256, procbind, runner
 
 DEFAULT_DIR = Path("/Library/Application Support/fleetwatch")
 EXIT_REASONS = {
@@ -113,7 +113,7 @@ def available():
 
 def _reason(action, target, name):
     clean = lambda value: " ".join(str(value).split())  # noqa: E731
-    reason = f"{clean(action)} {clean(target)} for session '{clean(name)}'"
+    reason = f"{clean(data.clean(action))} {clean(data.clean(target))} for session '{clean(data.clean(name))}'"
     return reason[:147] + "..." if len(reason) > 150 else reason
 
 
