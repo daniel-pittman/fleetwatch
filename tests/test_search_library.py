@@ -377,10 +377,10 @@ class Errors(unittest.TestCase):
         marker.write_text(json.dumps({"build_id": "other", "fingerprint": "fp2", "additive_only": True}))
         with self.assertRaises(IndexStale):
             ix.search("ferry")
-        # An unpublished marker from a stopped writer is stale even if it was additive.
+        # An additive-only marker under the same privacy rules keeps the published index
+        # searchable even after its writer stopped: the index holds nothing the run removed.
         marker.write_text(json.dumps({"build_id": "other", "fingerprint": "fp1", "additive_only": True}))
-        with self.assertRaises(IndexStale):
-            ix.search("ferry")
+        self.assertTrue(ix.search("ferry").results)
         # Marker whose identity matches published refresh_build is not stale.
         marker.write_text(json.dumps(identity))
         self.assertTrue(ix.search("ferry").results)
