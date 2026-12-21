@@ -283,15 +283,17 @@ def _transfer(args, doc, name, sid, paths, stamp):
     holder_sid = sid if args.action == "move" else theirs["sessionId"]
     receiver_label = label if args.action == "move" else write_status.shown(name, 80)
     held, kept = holder.setdefault(field, []), receiver.setdefault(field, [])
+    visible = [i for i, item in enumerate(held)
+               if isinstance(item, dict) and (field != "questions" or
+                                              data.public_questions([item], holder_sid))]
     if args.all:
-        picked = [i for i, x in enumerate(held) if isinstance(x, dict)]
+        picked = visible
         if not picked and getattr(args, "allow_empty", False):
             return "", []
         if not picked:
             raise write_status.StatusError("no %ss to %s" % (noun, args.action), 2)
     else:
-        dicts = [i for i, x in enumerate(held) if isinstance(x, dict)]
-        picked = [dicts[_match([held[i] for i in dicts], args.match, text_key)]]
+        picked = [visible[_match([held[i] for i in visible], args.match, text_key)]]
     if field == "questions":
         managed = [i for i in picked if index_orphans.managed(held[i], holder)]
         if managed and getattr(args, "handover", False):
@@ -539,7 +541,8 @@ def _show(doc, out, as_json):
         _show_scope(doc, out)
     for field, label in (("upcoming", "To-dos"), ("questions", "Questions")):
         print("%s:" % label, file=out)
-        for item in doc.get(field) or []:
+        items = data.public_questions(doc.get(field), doc.get("sessionId")) if field == "questions" else doc.get(field)
+        for item in items or []:
             if isinstance(item, dict):
                 text = item.get("what" if field == "upcoming" else "q", "")
                 due = " (due %s)" % item["due"] if field == "upcoming" and item.get("due") else ""

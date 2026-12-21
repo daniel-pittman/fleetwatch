@@ -1286,6 +1286,9 @@ def transfer_index(name, to_session, add_transcripts=(), dry_run=False, sessions
     for sid in [*add_transcripts, *remove_transcripts]:
         if not r.SESSION_ID_RE.fullmatch(sid):
             raise Refused("refused: malformed transcript session id %r" % sid)
+    overlap = set(add_transcripts) & set(remove_transcripts)
+    if overlap:
+        raise Refused("refused: cannot both remove and add transcript session %s" % sorted(overlap)[0])
     from . import config
     entry_dir = Path(r.REGISTRY_DIR)
     with (contextlib.nullcontext() if dry_run else _lock(entry_dir)):
@@ -1350,7 +1353,7 @@ def transfer_index(name, to_session, add_transcripts=(), dry_run=False, sessions
         for sid in remove_transcripts:
             if sid == to_session or sid not in sessions:
                 raise Refused("refused: removal must name a listed session other than the new owner")
-            sessions.remove(sid)
+            sessions[:] = [listed for listed in sessions if listed != sid]
         for sid in [to_session] + list(add_transcripts):
             if sid not in sessions:
                 sessions.append(sid)

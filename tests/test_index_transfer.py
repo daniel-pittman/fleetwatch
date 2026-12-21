@@ -110,6 +110,28 @@ class IndexTransfer(RegistryFixture):
         self.assertIsNone(indexes.read_refusal(indexes.load_registry(),
                           indexes.Caller("session", ("Widget Review", NEW)), "widget"))
 
+    def test_terminal_correction_removes_every_duplicate_transcript_id(self):
+        self.entry["group"] = "ferpa"
+        self.entry["transcripts"]["sessions"] = [OLD, THIRD, THIRD]
+        self.write_entry()
+        self.who = indexes.Caller("owner")
+        index_cli.transfer_index("widget", NEW, remove_transcripts=[THIRD])
+        self.assertNotIn(THIRD, self.result()["transcripts"]["sessions"])
+        self.assertIsNotNone(indexes.read_refusal(indexes.load_registry(),
+                             indexes.Caller("session", ("Widget Archive", THIRD)), "widget"))
+
+    def test_terminal_correction_refuses_removing_and_adding_same_id(self):
+        self.entry["group"] = "ferpa"
+        self.entry["transcripts"]["sessions"].append(THIRD)
+        self.write_entry()
+        self.who = indexes.Caller("owner")
+        before = self.file.read_bytes()
+        code, out, err = self.run_transfer("--remove-transcripts", THIRD, "--add-transcripts", THIRD)
+        self.assertEqual((code, out), (3, ""))
+        self.assertEqual(len(err.splitlines()), 1)
+        self.assertIn("cannot both remove and add", err)
+        self.assertEqual(self.file.read_bytes(), before)
+
     def test_owner_session_transfers_and_preserves_fields(self):
         code, out, err = self.run_transfer("--add-transcripts", OLD)
         self.assertEqual((code, err), (0, ""))
@@ -434,6 +456,40 @@ class Takeover(RegistryFixture):
         self.assertEqual(data.public_questions([item], NEW), [])
         self.who = indexes.Caller("session", ("Widget Review", NEW))
         self.assertEqual(data.public_questions([item], NEW)[0]["q"], item["q"])
+
+    def test_unrelated_pull_candidates_hide_managed_advisory(self):
+        self.login(NEW)
+        self.update()
+        advisory = self.questions()[0]
+        ordinary = {"id": "abc12345", "q": "Which draft?"}
+        doc = json.loads(self.path.read_text())
+        doc["questions"].extend([ordinary, {"id": "def67890", "q": "Which reviewer?"}])
+        self.path.write_text(json.dumps(doc))
+        self.who = indexes.Caller("session", ("Widget Archive", THIRD))
+        out, err = io.StringIO(), io.StringIO()
+        code = status.run(["question", "pull", "no-match", "--from", NEW], out, err,
+                          ppids={}, start_pid=990003)
+        self.assertEqual(code, 2)
+        self.assertIn("Which draft?", err.getvalue())
+        self.assertNotIn(advisory["q"], err.getvalue())
+        self.assertNotIn(advisory["id"], err.getvalue())
+        out, err = io.StringIO(), io.StringIO()
+        code = status.run(["question", "pull", "Which", "--from", NEW], out, err,
+                          ppids={}, start_pid=990003)
+        self.assertEqual(code, 2)
+        self.assertIn("ambiguous match", err.getvalue())
+        self.assertIn("Which reviewer?", err.getvalue())
+        self.assertNotIn(advisory["q"], err.getvalue())
+
+    def test_plain_show_hides_managed_advisory_for_unrelated_session(self):
+        self.login(NEW)
+        self.update()
+        advisory = self.questions()[0]
+        self.who = indexes.Caller("session", ("Widget Archive", THIRD))
+        out, err = io.StringIO(), io.StringIO()
+        self.assertEqual(status.run(["show"], out, err, ppids={}, start_pid=990002), 0, err.getvalue())
+        self.assertNotIn(advisory["q"], out.getvalue())
+        self.assertNotIn(advisory["id"], out.getvalue())
 
     def test_reconciled_advisory_prints_removal(self):
         self.login(NEW)
