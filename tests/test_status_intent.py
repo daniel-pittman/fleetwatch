@@ -929,6 +929,22 @@ class StatusIntent(Tree):
         self.reg("My-Session", "sid-9", pid=300)
         self.assertEqual(self.command("working-on", "New")[0], 0)
 
+    def test_rename_uses_free_slots_in_the_replacement_and_keeps_one_hold(self):
+        mine = {"id": "abcd1234", "what": "Draft", "snoozed_until": "2099-01-01"}
+        other = {"id": "abcd1234", "what": "Draft", "done_at": "2026-01-01T12:00:00Z"}
+        doc = {"upcoming": [mine]}
+        write_status.carry({"upcoming": [other]}, doc)
+        self.assertNotIn("done_at", mine)
+        watches = [{"kind": "pr_stale", "repo": "example-org/repo%d" % n} for n in range(50)]
+        self.status("my-session.json", session="My Session", sessionId="sid-9", watches=watches)
+        self.reg("Alpha", "sid-9", pid=300)
+        extra = {"kind": "pr_stale", "repo": "example-org/widget"}
+        self.status("alpha.json", session="Alpha", sessionId="stopped", watches=[extra])
+        code, _, err = self.write_status({"watches": watches[:1]})
+        self.assertEqual(code, 0, err)
+        saved = json.loads(Path(self.paths["status"], "alpha.json").read_text())
+        self.assertEqual(saved["watches"], [watches[0], extra])
+
     def test_rename_merges_reminders_and_caps_watches_against_payload(self):
         self.status("my-session.json", session="My Session", sessionId="sid-9", remind=["Keep"])
         self.reg("Alpha", "sid-9", pid=300)
@@ -941,8 +957,16 @@ class StatusIntent(Tree):
         self.assertEqual(saved["remind"], ["Keep", "Also"])
         self.assertEqual(saved["watches"], watches)
         self.assertNotIn("example-org/widget", out)
-        self.assertIn("source rules", write_status.carried_note("stopped", {
-            "watches": [{"kind": "source", "label": "rules"}]}))
+
+    def test_source_label_survives_pending_index_transfer(self):
+        source = {"kind": "source", "label": "rules", "dest": "/tmp/rules", "url": "https://example.com/rules"}
+        self.status("my-session.json", session="My Session", sessionId="sid-9")
+        self.status("alpha.json", session="Alpha", sessionId="stopped", watches=[source])
+        self.reg("Alpha", "sid-9", pid=300)
+        code, out, err = self.write_status({})
+        self.assertEqual(code, 0, err)
+        self.assertIn("source rules", out)
+        self.assertEqual(json.loads(Path(self.paths["status"], "alpha.json").read_text())["watches"], [source])
 
     def test_rename_onto_stopped_name_carries_open_items_via_status(self):
         alpha, stopped = self.rename_beta_onto_stopped_alpha()

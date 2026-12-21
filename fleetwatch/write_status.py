@@ -444,7 +444,8 @@ def is_fork_of_owner(caller, old_sid, sessions_dir):
         return False
 
 
-def current(folder, name, sid, sessions_dir=None, taken=None, aside=None, caller=None, *, stamp=None):
+def current(folder, name, sid, sessions_dir=None, taken=None, aside=None, caller=None, *, stamp=None,
+            replacement_watches=None):
     """The caller's status document: the file at its name, else a file holding its sessionId.
 
     When the name's file belongs to a stopped session and the caller already has a file of its
@@ -473,14 +474,14 @@ def current(folder, name, sid, sessions_dir=None, taken=None, aside=None, caller
                 old_sid = LoginSid(old_sid)
             own = _own_file(folder, sid)
             if own is not None and aside is not None:
-                carried = carry(doc, own, stamp=stamp)
+                carried = carry(doc, own, stamp=stamp, replacement_watches=replacement_watches)
                 aside.append((ForkedSid(old_sid) if fork else old_sid, target, carried))
                 return own
             if "upcoming" in doc and (not isinstance(doc["upcoming"], list)
                                       or any(not isinstance(x, dict) for x in doc["upcoming"])):
                 raise StatusError("stored upcoming must be a list of objects. Repair the status file before takeover", 2)
             if "watches" in doc:
-                doc["watches"] = _carry_watches([], doc["watches"], sid, name)
+                doc["watches"] = _carry_watches([], doc["watches"])
             if taken is not None:
                 taken.append(ForkedSid(old_sid) if fork else old_sid)
         return doc
@@ -493,7 +494,7 @@ def current(folder, name, sid, sessions_dir=None, taken=None, aside=None, caller
     return {} if own is None else own
 
 
-def _carry_watches(mine, theirs, sid=None, name=None):
+def _carry_watches(mine, theirs):
     """Keep only additions that leave the combined list runnable, with the caller's watches first."""
     added = []
     if isinstance(theirs, list):
@@ -501,7 +502,7 @@ def _carry_watches(mine, theirs, sid=None, name=None):
             if len(mine) + len(added) >= watches.MAX_WATCHES:
                 break
             try:
-                validate({"watches": [watch]}, sid, name)
+                # Source ownership may still be pending transfer. The runner checks it before fetching.
                 watches.validate(mine + added + [watch])
             except (StatusError, watches.WatchError):
                 continue
@@ -509,7 +510,7 @@ def _carry_watches(mine, theirs, sid=None, name=None):
     return added
 
 
-def carry(stopped, doc, *, stamp=None):
+def carry(stopped, doc, *, stamp=None, replacement_watches=None):
     """Append the stopped document's open upcoming items, questions, reminders and watches to doc, in place.
 
     Items keep their ids. Without an id, the text must match, and upcoming items also match on kind
@@ -553,9 +554,12 @@ def carry(stopped, doc, *, stamp=None):
             if field == "upcoming" and isinstance(entry, dict) and entry.get("id"):
                 same = [x for x in mine if isinstance(x, dict) and x.get("id") == entry["id"]]
                 if len(same) == 1:
-                    for hold_field in ("snoozed_until", "done_at"):
-                        if hold_field in entry and hold_field not in same[0]:
-                            same[0][hold_field] = entry[hold_field]
+                    now = time.time()
+                    hold = data.status_item_hold(entry, now)
+                    if hold and not data.status_item_hold(same[0], now):
+                        field_name = "done_at" if hold[0] == "done" else "snoozed_until"
+                        same[0].pop("snoozed_until", None)
+                        same[0][field_name] = entry[field_name]
             if not isinstance(entry, (dict, str)) or present(mine, entry, text_key):
                 continue
             mine.append(entry)
@@ -570,9 +574,12 @@ def carry(stopped, doc, *, stamp=None):
     if "remind" in carried:
         doc["remind"] = reminders
     mine = doc.get("watches") if isinstance(doc.get("watches"), list) else []
-    added = _carry_watches(mine, stopped.get("watches"), doc.get("sessionId"), stopped.get("session"))
+    # A full replacement spends its watch slots on the submitted list first.
+    base = mine if replacement_watches is None else replacement_watches
+    added = _carry_watches(base, stopped.get("watches"))
     if added:
-        doc["watches"] = mine + added
+        if replacement_watches is None:
+            doc["watches"] = mine + added
         carried["watches"] = added
     return carried
 
@@ -1223,7 +1230,8 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
         with locked(paths["status"]):
             taken, aside = [], []
             old = current(paths["status"], name, sid, paths["sessions"], taken, aside,
-                          Caller(rec, ppids, paths.get("projects")), stamp=doc["updated"])
+                          Caller(rec, ppids, paths.get("projects")), stamp=doc["updated"],
+                          replacement_watches=submitted.get("watches", []))
             if taken:
                 doc = {**old, **doc}
             if isinstance(old, dict) and "cleared" in old:
@@ -1241,14 +1249,8 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
             for _sid, _path, items in aside:
                 for field, entries in items.items():
                     carried.setdefault(field, []).extend(entries)
-            dropped = max(0, dropped_watches(old, doc) - len(carried.get("watches", [])))
+            dropped = dropped_watches(old, doc)
             for field, entries in carried.items():
-                if field == "watches":
-                    added = _carry_watches(doc.get(field, []), entries, sid, name)
-                    doc[field] = doc.get(field, []) + added
-                    for _, _, items in aside:
-                        items[field] = added
-                    continue
                 doc[field] = list(doc.get(field, [])) + [x for x in entries if not _holds(doc.get(field, []), x)]
             drops, kept_notes = keep_conversions(old, doc, args.drop)
             carry_ids(old, doc, kept_notes)
