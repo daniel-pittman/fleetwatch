@@ -599,8 +599,7 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
                 if args.action == "add":
                     item = {"what": args.what, "due": args.due, "kind": args.kind}
                     item = write_status.validate({"upcoming": [item]})["upcoming"][0]
-                    used = {x.get("id") for x in entries if isinstance(x, dict)}
-                    item["id"] = write_status.new_id(used)
+                    item["id"] = write_status.new_id(write_status.item_ids(doc))
                     entries.append(item)
                     message = "added todo %s: %s" % (item["id"], item["what"])
                 elif args.action == "edit":
@@ -618,7 +617,7 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
                 entries = doc.setdefault("questions", [])
                 if args.action == "add":
                     text = _question_text(args.text)
-                    used = {x.get("id") for x in entries if isinstance(x, dict)}
+                    used = write_status.item_ids(doc)
                     item = {"q": text, "id": write_status.new_id(used), "via": "status", "since": stamp}
                     entries.append(item)
                     message = "added question %s: %s" % (item["id"], text)

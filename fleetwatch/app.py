@@ -582,12 +582,30 @@ class FoldList(ScrollView, can_focus=True):
             self.scroll_to(y=b - height + 1, animate=False, immediate=True)
 
     def move_to(self, key):
+        """Reveal a folded row before selecting it so actions target the requested row."""
         if key is None:
-            return
+            return False
+
+        def path(nodes, trail):
+            for node in nodes:
+                if node.key == key:
+                    return trail
+                found = path(node.children, trail + [node.key])
+                if found is not None:
+                    return found
+            return None
+
+        if key not in self._by_key:
+            trail = path(self.nodes, [])
+            if trail is None:
+                return False
+            for parent in trail:
+                self.set_open(parent, True)
         self.cursor, self.displaced = key, False
         self._layout()
         self._repaint()
         self._reveal()
+        return True
 
     def move(self, delta):
         if not self._order:
@@ -872,6 +890,7 @@ class SnoozeScreen(ModalScreen):
         self.month = self.selected.replace(day=1)
         self.mode = "list"
         self.options = self._options()
+        self.preview_day = None
 
     def earliest(self):
         """The first day the picker accepts: tomorrow for a snooze, today for a due date."""
@@ -927,6 +946,9 @@ class SnoozeScreen(ModalScreen):
             self.pick(next(day for key, _label, day in self.options if key == event.option.id))
 
     def on_key(self, event):
+        if self.mode == "typed" and event.key == "enter":
+            # Input.Submitted compares the visible preview with the date at submission.
+            return
         self._sync_day()
         if self.mode == "list" and event.key in {key for key, _label, _day in self.options}:
             self.pick(next(day for key, _label, day in self.options if key == event.key))
@@ -1023,14 +1045,20 @@ class SnoozeScreen(ModalScreen):
         except ValueError as exc:
             day = None
             message = Text(str(exc), style="bold")
+        self.preview_day = day
+        self.query_one("#notice").display = False
         self.query_one("#problem", Static).update(message)
         return day
 
     def on_input_submitted(self, event):
         event.stop()
+        shown = self.preview_day
         self._sync_day()
         day = self._preview(event.value)
-        if day is not None:
+        if day is not None and day != shown:
+            self.query_one("#notice", Static).update("Date changed. Check the preview and press Enter again.")
+            self.query_one("#notice").display = True
+        elif day is not None:
             self.pick(day)
 
     def action_cancel(self):
@@ -2825,23 +2853,9 @@ class FleetwatchApp(ReviewGate, App):
 
     def find_row(self, entry):
         """Put the cursor on the chosen row (opening what hides it) and press Enter on it."""
-        lst = self.current
-
-        def path(nodes, trail):
-            for n in nodes:
-                if n.key == entry["key"]:
-                    return trail
-                found = path(n.children, trail + [n.key])
-                if found is not None:
-                    return found
-            return None
-        trail = path(lst.nodes, [])
-        if trail is None:
+        if not self.current.move_to(entry["key"]):
             self.say("that row is gone")
             return
-        for key in trail:
-            lst.set_open(key, True)
-        lst.move_to(entry["key"])
         self.action_enter()
 
     def resume_find_entries(self):

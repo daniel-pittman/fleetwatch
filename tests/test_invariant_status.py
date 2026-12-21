@@ -75,8 +75,15 @@ class StatusInvariants(unittest.TestCase):
             for payload in payloads:
                 with self.subTest(upcoming=upcoming, payload=sorted(payload)):
                     self.store(H.AAAA, upcoming, questions=["Keep this question?"])
+                    path = self.h.status / FILE
+                    before = path.read_bytes()
                     result = self.me("write-status", payload=payload)
                     self.assertNotIn("Traceback", result.stderr)
+                    if result.returncode == 2:
+                        self.assertIn("stored upcoming must be a list of objects. "
+                                      "Repair the status file before takeover", result.stderr)
+                        self.assertEqual(path.read_bytes(), before)
+                        continue
                     self.assertEqual(result.returncode, 0, result.stderr)
                     doc = self.h.read_status(FILE)
                     self.assertIn("Keep this question?", C.question_texts(doc))
