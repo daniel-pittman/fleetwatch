@@ -1192,7 +1192,7 @@ def options_key(opts):
 
 
 def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=False, opts=None,
-                 root=None, missing_hold_s=None):
+                 root=None, missing_hold_s=None, before_write=None):
     """Convert changed documents. `only` (a path) limits the run to that one source file and
     skips the deletion sweep. Returns dict(changed, removed, unchanged, errors, categories,
     skipped, by_type, dropped_columns, dropped). `opts` overrides DEFAULT_OPTS (the index's
@@ -1350,6 +1350,14 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
             md = "(empty)"
         texts.append(md)
         kept.append((key, p, label, rel, st, sha))
+    marked = False
+
+    def mark():
+        nonlocal marked
+        if not marked and before_write is not None:
+            before_write()
+            marked = True
+
     if texts:
         seen_text = {e["text_sha"]: k for k, e in new_entries.items() if e.get("text_sha") and k in files}
         scanned = scanner.scan_groups([[t] for t in texts])
@@ -1372,6 +1380,7 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
                 new_entries[key] = dict(mtime=st.st_mtime, size=st.st_size, sha1=sha, out=None,
                                         scan=cats, skip=why)
                 if old_out and safe_corpus_path(corpus_dir, old_out, root).exists():
+                    mark()
                     safe_corpus_path(corpus_dir, old_out, root).unlink()
                     removed(old_out, REMOVED_DROPPED)
                 continue
@@ -1385,6 +1394,7 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
                                         skip="same text as another file")
                 continue
             seen_text[tsha] = key
+            mark()
             dest = safe_corpus_path(corpus_dir, out, root)
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_text(body)
@@ -1393,6 +1403,7 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
             old_out = (stored.get(key) or {}).get("out")
             if (only and old_out and old_out != out and safe_corpus_path(corpus_dir, old_out, root).exists()
                     and not any(e.get("out") == old_out for k, e in new_entries.items() if k != key)):
+                mark()
                 safe_corpus_path(corpus_dir, old_out, root).unlink()
                 removed(old_out, REMOVED_RENAMED)
             new_entries[key] = dict(mtime=st.st_mtime, size=st.st_size, sha1=sha,
@@ -1418,6 +1429,7 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
             for p in corpus_dir.rglob("*.md"):
                 rp = str(p.relative_to(corpus_dir))
                 if rp not in wanted:
+                    mark()
                     p.unlink()
                     if rp not in res["removed"]:
                         removed(rp, gone.get(rp, REMOVED_ORPHAN))

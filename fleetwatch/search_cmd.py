@@ -20,11 +20,15 @@ import json
 import sqlite3
 import sys
 
+import yaml
+
 from . import indexes
 from .indexes import IndexesError
 from .providers import PROVIDERS
 
 USAGE = __doc__
+VALUE_OPTS = frozenset(("--provider", "--kind", "--tag", "--level", "--path", "--around", "--limit"))
+ALL_DISALLOWED_VERBS = frozenset(("show", "eval", "stats", "build"))
 
 
 def take_index(argv):
@@ -32,16 +36,68 @@ def take_index(argv):
     out, name, i = [], None, 0
     while i < len(argv):
         a = argv[i]
+        if a == "--":
+            out.extend(argv[i:])
+            break
         if a == "--index":
             if i + 1 >= len(argv):
                 raise IndexesError("--index needs a name")
             name, i = argv[i + 1], i + 2
         elif a.startswith("--index="):
             name, i = a.split("=", 1)[1], i + 1
+        elif a in VALUE_OPTS and i + 1 < len(argv):
+            out.extend((a, argv[i + 1]))
+            i += 2
         else:
             out.append(a)
             i += 1
     return name, out
+
+
+def take_target(argv):
+    """(index name or None, all_search bool, remaining argv).
+
+    Recognizes --index and --all only in option position: stops after `--` and skips
+    values belonging to options that take an argument.
+    """
+    out, name, all_search, i = [], None, False, 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--":
+            out.extend(argv[i:])
+            break
+        if a == "--index":
+            if i + 1 >= len(argv):
+                raise IndexesError("--index needs a name")
+            name, i = argv[i + 1], i + 2
+        elif a.startswith("--index="):
+            name, i = a.split("=", 1)[1], i + 1
+        elif a == "--all":
+            all_search, i = True, i + 1
+        elif a in VALUE_OPTS and i + 1 < len(argv):
+            out.extend((a, argv[i + 1]))
+            i += 2
+        else:
+            out.append(a)
+            i += 1
+    return name, all_search, out
+
+
+def _first_positional(argv):
+    """Return the first positional argument before `--`, or None."""
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--":
+            return None
+        if a in VALUE_OPTS:
+            i += 2
+            continue
+        if a.startswith("-"):
+            i += 1
+            continue
+        return a
+    return None
 
 
 def run_index(loc, argv, config=None):
@@ -82,17 +138,22 @@ def run_all(reg, caller, argv):
     from .search import cli, engine
     from .search.errors import SearchError
 
+    if _first_positional(argv) in ALL_DISALLOWED_VERBS:
+        raise IndexesError("--all requires a query, positive --limit, and cross-encoder reranking; "
+                           "show, eval, stats, build and --no-rerank do not take --all")
     args = all_parser().parse_args(argv)
-    if args.query in ("show", "eval", "stats", "build") or args.no_rerank or args.limit < 1 or (
+    if args.query in ALL_DISALLOWED_VERBS or args.no_rerank or args.limit < 1 or (
             args.around is not None and args.around < 0):
         raise IndexesError("--all requires a query, positive --limit, and cross-encoder reranking; "
                            "show, eval, stats, build and --no-rerank do not take --all")
+    if not args.query.strip():
+        raise IndexesError("--all requires a non-empty query")
     if args.full and args.around is None:
         args.around = 0
     cli.set_env_defaults()
     session_search.arm_memory_cap()
     results = []
-    searched = refused = needs_presence = 0
+    searched = refused = needs_presence = failed = 0
     for name in reg["indexes"]:
         why = indexes.read_refusal(reg, caller, name, prompt=False)
         if why == indexes.NEEDS_PRESENCE:
@@ -104,8 +165,16 @@ def run_all(reg, caller, argv):
         try:
             loc = indexes.locate(reg, name)
             config = copy.deepcopy(indexes.search_config(loc))
+            if not isinstance(config, dict):
+                raise IndexesError("search_config.yaml must be a mapping")
+            sim = config.get("similarity")
+            if sim is None:
+                sim = {}
+                config["similarity"] = sim
+            elif not isinstance(sim, dict):
+                raise IndexesError("search_config.yaml similarity must be a mapping")
             # One reranker gives every index a score on the same scale.
-            config.setdefault("similarity", {})["reranker"] = "BAAI/bge-reranker-base"
+            sim["reranker"] = "BAAI/bge-reranker-base"
             ix = engine.Index(loc.cfg_dir, config)
             opts = cli.options_from_args(args)
             opts.similar = True
@@ -125,19 +194,24 @@ def run_all(reg, caller, argv):
                 results.append((dict(row, index=name), score, group))
             cli.print_notes(res.notes, args.json)
             searched += 1
-        except (IndexesError, SearchError, OSError, ValueError, sqlite3.DatabaseError) as exc:
+        except (IndexesError, SearchError, OSError, ValueError, sqlite3.DatabaseError,
+                yaml.YAMLError) as exc:
+            failed += 1
             print("fleetwatch search: index %r failed: %s" % (name, exc), file=sys.stderr)
     results.sort(key=lambda item: item[1], reverse=True)
     results = results[:args.limit]
-    if args.around is not None and any(g is not None for _, _, g in results):
-        if args.json:
-            print(json.dumps([dict(g["result"], rank=i, score=round(score, 4), index=row["index"],
-                                   exchange=g["exchange"], around=g["around"])
-                              if g is not None else dict(engine.result_dicts([(row, score)])[0], rank=i)
-                              for i, (row, score, g) in enumerate(results, 1)], indent=2, ensure_ascii=False))
-        elif not results:
-            print("No matches.")
-        else:
+    if searched:
+        if args.around is not None and args.json:
+            print(json.dumps([
+                dict(g["result"], rank=i, score=round(score, 4), index=row["index"],
+                     exchange=g["exchange"], around=g["around"])
+                if g is not None else dict(
+                    engine.result_dicts([(row, score)])[0],
+                    rank=i, score=round(score, 4), index=row["index"],
+                    exchange=None, around=[])
+                for i, (row, score, g) in enumerate(results, 1)],
+                indent=2, ensure_ascii=False))
+        elif args.around is not None and any(g is not None for _, _, g in results):
             for rank, (row, score, group) in enumerate(results, 1):
                 print("=" * 78)
                 exchange = group["exchange"] if group else None
@@ -152,15 +226,19 @@ def run_all(reg, caller, argv):
                 else:
                     cli.tprint("    " + session_search.clip(row.get("text", ""), 600))
             print("%d hits" % len(results))
-    else:
-        cli.print_results([(row, score) for row, score, _ in results], args.query,
-                          args.json, tag="ce  ")
-    print("fleetwatch search: %d indexes searched, %d skipped as not readable, "
-          "%d need a presence check; search those one at a time with --index NAME" %
-          (searched, refused, needs_presence), file=sys.stderr)
+        else:
+            cli.print_results([(row, score) for row, score, _ in results], args.query,
+                              args.json, tag="ce  ")
+    summary = ("fleetwatch search: %d indexes searched, %d skipped as not readable, "
+               "%d need a presence check" % (searched, refused, needs_presence))
+    if failed:
+        summary += ", %d failed" % failed
+    if needs_presence:
+        summary += "; search presence-check indexes one at a time with --index NAME"
+    print(summary, file=sys.stderr)
     if searched:
         return 0
-    return 3 if not (len(reg["indexes"]) - refused - needs_presence) else 1
+    return 1 if failed else 3
 
 
 def main(argv):
@@ -169,12 +247,9 @@ def main(argv):
         print(USAGE)
         return 0
     try:
-        name, rest = take_index(argv)
-        all_search = "--all" in rest
-        if all_search:
-            rest.remove("--all")
-            if name is not None:
-                raise IndexesError("--all cannot be used with --index")
+        name, all_search, rest = take_target(argv)
+        if all_search and name is not None:
+            raise IndexesError("--all cannot be used with --index")
         reg = indexes.load_registry()
         caller = indexes.classify_caller()
         if all_search:

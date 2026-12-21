@@ -1031,8 +1031,9 @@ results by cross-encoder score. Each hit names its index in text and in the `ind
 asks for a presence check. It reports counts of searched, unreadable, and presence-check indexes
 on standard error; search an index needing presence one at a time with `--index NAME`.
 `--all` cannot be combined with `--index` or `--no-rerank`, and does not apply to `show`, `eval`,
-or `stats`. A broken readable index is reported and the others are still searched. Exit 0 means
-at least one index was searched, including when it had no matches; exit 3 means all were skipped.
+or `stats`. A broken readable index is reported and counted in the summary while the others are
+still searched. Exit 0 means at least one index was searched, including when it had no matches;
+exit 1 means every readable index failed; exit 3 means all were skipped.
 
 `--path` keeps only results whose file path contains the text. `--no-rerank` skips the reranking stage. `--expand` also searches the synonyms in `synonyms.yaml` at lower weight, and `--no-expand` turns off an `expand_by_default` setting. `--exact` stops fleetwatch correcting a word that appears nowhere in the corpus. `search eval --typos` misspells every probe to measure typo tolerance. `index add` names the index `<session>-session` unless `--name` says otherwise, and `--label` names a `--docs` folder (default `docs` for one folder, the folder's name for several).
 

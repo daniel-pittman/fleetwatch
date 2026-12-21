@@ -44,7 +44,7 @@ from pathlib import Path
 
 import yaml
 
-SCAN_RULES_VERSION = 20
+SCAN_RULES_VERSION = 21
 
 EMAIL_RE = re.compile(r"(?<![\w.+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
 # A local part whose domain was cut off ("jdoe@" in a table cell) still carries a surname.
@@ -74,7 +74,10 @@ _PARTICLE = "(?:%s)" % "|".join(sorted(NAME_PARTICLES, key=len, reverse=True))
 NAME_GLUED = r"(?:(?:al|el)-)?"
 # Between two name tokens joined by a space: any spaced particles, then a glued prefix.
 NAME_GAP = r"(?:%s )*%s" % (_PARTICLE, NAME_GLUED)
-NAME_WORD = r"{t}(?:-{g}{t})*".format(t=NAME_TOKEN, g=NAME_GLUED)
+# A hyphenated name may join capitalized tokens ("Smith-Jones"), a glued particle and token
+# ("al-Brimwell"), or a lowercase syllable ("Soo-jin"). The two branches after a hyphen start
+# with disjoint character classes (upper vs lower), so matching stays linear.
+NAME_WORD = r"{t}(?:-(?:{t}|[{lo}]+))*".format(t=NAME_TOKEN, lo=NAME_LOWER)
 
 
 def name_parts(toks):
@@ -326,8 +329,8 @@ def protected_ready(rules):
 # reaches the corpus whole.
 NAMEISH_RE = re.compile(
     r"^(?=(?:.*[ -])?[{u}][{lo}'\u2019])(?!(?:[^ -]*[ -]){{6}})"
-    r"(?:{t}|[{u}]\.)(?:[ -]{g}(?:{t}|[{u}]\.))*$".format(
-        t=NAME_TOKEN, u=NAME_UPPER, lo=NAME_LOWER, g=NAME_GAP))
+    r"(?:{w}|[{u}]\.(?:-[{u}]\.)*)(?: {g}(?:{w}|[{u}]\.(?:-[{u}]\.)*))*$".format(
+        w=NAME_WORD, u=NAME_UPPER, lo=NAME_LOWER, g=NAME_GAP))
 
 # Acronyms and capitalized words that are also US Census surnames, or that an all-capital part
 # could be confused with: an all-capital part on this list is never a surname. The surname list
@@ -644,8 +647,9 @@ class Scanner:
         sur, given, mid = m.group(1), m.group(2), m.group(3)
         if not self.caps_surname(sur):
             return None
-        plain = lambda w: all(p.lower() not in self.names and p.lower() not in self.inst
-                              for p in w.split("-"))
+        plain = lambda w: w.lower() not in self.names and all(
+            p.lower() not in self.names and p.lower() not in self.inst
+            for p in w.split("-"))
         known = lambda w: any(p in seen or token_hash(p) in self.deny for p in w.split("-"))
         institutional_given = all(p.lower() in self.inst and p.lower() not in self.names
                                   for p in given.split("-"))

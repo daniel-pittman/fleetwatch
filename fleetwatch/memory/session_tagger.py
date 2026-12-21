@@ -38,6 +38,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from pathlib import Path
 
 from .render import render_exchange
 from .session_parse import DEFAULT_RULES, jsonl_lines
@@ -183,7 +184,18 @@ class Usage:
                     acc[k] += u.get(k) or 0
 
 
-def tag_batch(batch, tc, usage, cwd):
+def claude_supports_name():
+    """True when `claude --help` advertises `--name`."""
+    try:
+        p = subprocess.run(["claude", "--help"], capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    out = p.stdout if isinstance(p.stdout, str) else ""
+    err = p.stderr if isinstance(p.stderr, str) else ""
+    return bool(re.search(r"(?:^|[\s,])--name(?:[\s,=]|$)", out + "\n" + err, re.M))
+
+
+def tag_batch(batch, tc, usage, cwd, name=None):
     """Returns {id: tag} for the ids the model answered. An id the model omitted is simply
     absent; the caller counts and retries it."""
     items = [{"id": r["id"], "sender": "%s (%s)" % (r["sender_kind"], r["sender_name"]),
@@ -198,6 +210,8 @@ def tag_batch(batch, tc, usage, cwd):
            "--setting-sources", "", "--settings", json.dumps({"cleanupPeriodDays": TAGGER_RETENTION_DAYS}),
            "--disable-slash-commands", "--no-session-persistence",
            "--system-prompt", tc.system, "--output-format", "json"]
+    if name:
+        cmd[2:2] = ["--name", name]
     p = subprocess.run(cmd, input=json.dumps(items, ensure_ascii=False), capture_output=True,
                        text=True, cwd=cwd, timeout=600)
     j = json.loads(p.stdout)
@@ -256,11 +270,10 @@ def is_stale(r, cache, tc, force=False):
 
 
 def tag_records(records, cache, tc, tags_path, usage_path, budget, cwd, scanner=None,
-                force=False, tagger=None, beat=lambda: None, tz=None):
+                force=False, tagger=None, beat=lambda: None, tz=None, index_name=None):
     """Tag stale records, newest first, at most `budget` of them. Returns a stats dict with
     stale == tagged + failed + deferred; `attempted` is the entries sent this run."""
     t0 = time.time()
-    tagger = tagger or tag_batch
     stale = [r for r in records if is_stale(r, cache, tc, force) and not r.get("open")
              and not r.get("withheld")]
     stale.sort(key=lambda r: r["ts"], reverse=True)
@@ -269,6 +282,12 @@ def tag_records(records, cache, tc, tags_path, usage_path, budget, cwd, scanner=
                  deferred=len(stale) - len(todo))
     if not todo:
         return stats
+    if tagger is None:
+        label = index_name or Path(cwd).name
+        session_name = ("fleetwatch-index-tagger-%s" % label
+                        if label and claude_supports_name() else None)
+        tagger = lambda batch, cfg, usage, workdir: tag_batch(
+            batch, cfg, usage, workdir, name=session_name)
     usage = Usage()
     batches = [todo[i:i + tc.batch_size] for i in range(0, len(todo), tc.batch_size)]
     lock = threading.Lock()
@@ -369,12 +388,21 @@ def corpus_file(r, corpus_dir, rules=DEFAULT_RULES):
         "%s.%s.md" % (r["id"], r["sender_kind"]))
 
 
-def write_corpus(records, cache, tc, corpus_dir, rules=DEFAULT_RULES, *, replaced=None):
+def write_corpus(records, cache, tc, corpus_dir, rules=DEFAULT_RULES, *, replaced=None,
+                 before_write=None):
     """Write one file per exchange; returns (n_records, n_changed). Files for exchanges that
     no longer exist are removed. Only a file whose text changed is touched. Day folders are
     local dates in rules.tz, which --level and date probes depend on. When supplied,
-    `replaced` collects the paths whose existing text was overwritten."""
-    wanted, changed = set(), 0
+    `replaced` collects the paths whose existing text was overwritten, and `before_write`
+    runs once immediately before the first file write or removal."""
+    wanted, changed, marked = set(), 0, False
+
+    def mark():
+        nonlocal marked
+        if not marked and before_write is not None:
+            before_write()
+            marked = True
+
     for i, r in enumerate(records):
         prev_id = records[i - 1]["id"] if i else None
         next_id = records[i + 1]["id"] if i + 1 < len(records) else None
@@ -388,6 +416,7 @@ def write_corpus(records, cache, tc, corpus_dir, rules=DEFAULT_RULES, *, replace
         text = render(r, prev_id, next_id, t, tc, rules)
         exists = path.exists()
         if not exists or path.read_text() != text:
+            mark()
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
             if exists and replaced is not None:
@@ -396,6 +425,7 @@ def write_corpus(records, cache, tc, corpus_dir, rules=DEFAULT_RULES, *, replace
     if corpus_dir.exists():
         for p in corpus_dir.rglob("*.md"):
             if p not in wanted:
+                mark()
                 p.unlink()
                 changed += 1
     return len(records), changed
