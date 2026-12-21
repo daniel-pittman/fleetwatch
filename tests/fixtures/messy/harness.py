@@ -14,7 +14,6 @@ the ancestry a user's machine would show, whatever runs the test suite.
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -160,19 +159,8 @@ class Home:
         return path
 
     def executable(self, name, body):
-        path = self.bin / name
-        path.write_text(body)
-        path.chmod(0o755)
-        return path
-
-    def copy_fixture(self, name, dest):
-        src = MESSY / name
-        if src.is_dir():
-            shutil.copytree(src, dest)
-        else:
-            shutil.copy(src, dest)
-        return Path(dest)
-
+        from tests import shared_executables
+        return shared_executables.link(self.bin, name, "messy/" + name, body)
 
 # A process ID no live process holds: a stopped session's record.
 DEAD_PID = 2 ** 22 + 4242

@@ -377,12 +377,43 @@ class Errors(unittest.TestCase):
         marker.write_text(json.dumps({"build_id": "other", "fingerprint": "fp2", "additive_only": True}))
         with self.assertRaises(IndexStale):
             ix.search("ferry")
-        # Additive-only marker under matching privacy rules remains searchable.
+        # An unpublished marker from a stopped writer is stale even if it was additive.
         marker.write_text(json.dumps({"build_id": "other", "fingerprint": "fp1", "additive_only": True}))
-        self.assertTrue(ix.search("ferry").results)
+        with self.assertRaises(IndexStale):
+            ix.search("ferry")
         # Marker whose identity matches published refresh_build is not stale.
         marker.write_text(json.dumps(identity))
         self.assertTrue(ix.search("ferry").results)
+
+    def test_live_refresh_keeps_the_published_index_readable(self):
+        import json
+        d = make_index(self.tmp.name, "live-pending", HARBOR)
+        ix = engine.Index(d)
+        ix.build()
+        state = d / "state"
+        lock = state / "refresh.lock.d"
+        lock.mkdir(parents=True)
+        (lock / "pid").write_text(str(os.getpid()))
+        marker = state / "build-pending"
+        marker.write_text(json.dumps({"build_id": "next", "fingerprint": "fp1",
+                                      "writer_pid": os.getpid()}))
+        self.assertTrue(ix.search("ferry").results)
+        (lock / "pid").unlink()
+        with self.assertRaises(IndexStale):
+            ix.search("ferry")
+
+    def test_show_and_show_around_refuse_an_unpublished_refresh(self):
+        from fleetwatch.memory import session_search
+        d = make_index(self.tmp.name, "show-pending", HARBOR)
+        engine.Index(d).build()
+        marker = d / "state" / "build-pending"
+        marker.parent.mkdir(parents=True)
+        marker.write_text('{"build_id": "unpublished", "fingerprint": "fp1"}')
+        for argv in (["show", "Saa11bb-EX-0001"],
+                     ["show", "Saa11bb-EX-0001", "--around", "1"]):
+            with self.subTest(argv=argv), self.assertRaises(SystemExit) as cm:
+                session_search.run(d, d, argv=argv)
+            self.assertIn("unfinished refresh", str(cm.exception))
 
     def test_no_silent_tfidf_fallback(self):
         d = make_index(self.tmp.name, "st", HARBOR)

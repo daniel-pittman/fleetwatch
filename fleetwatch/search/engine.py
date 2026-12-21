@@ -974,8 +974,7 @@ def _build_locked(ix, progress):
 # --------------------------------------------------------------------------- search
 
 def _pending_build_is_stale(con, cfg):
-    """True when state/build-pending marks a corpus change that this database has not
-    published and is not marked additive-only under unchanged privacy rules."""
+    """An unpublished refresh is stale only after its writer has stopped."""
     marker = cfg["_corpus_root"] / "state" / "build-pending"
     if not marker.exists():
         return False
@@ -996,11 +995,13 @@ def _pending_build_is_stale(con, cfg):
     if (isinstance(pub, dict) and isinstance(bid, str) and bid and isinstance(fp, str) and fp
             and pub.get("build_id") == bid and pub.get("fingerprint") == fp):
         return False
-    if pending.get("additive_only") is True:
-        if isinstance(pub, dict) and isinstance(fp, str) and fp and pub.get("fingerprint") != fp:
-            return True
+    from fleetwatch.memory.refresh import lock_holder, pid_alive
+    holder = lock_holder(marker.parent / "refresh.lock.d")
+    if holder is not None and pid_alive(holder) and (
+            pending.get("writer_pid") in (None, holder)):
         return False
-    return True
+    return not (pending.get("additive_only") is True and isinstance(bid, str) and bid
+                and isinstance(fp, str) and fp)
 
 
 def connect(cfg):
@@ -1025,7 +1026,7 @@ def connect(cfg):
                          "  python search.py build" % db)
     if _pending_build_is_stale(con, cfg):
         con.close()
-        raise IndexStale("Index at %s has an unfinished refresh (corpus changed before the "
+        raise IndexStale("Index at %s is stale: unfinished refresh (corpus changed before the "
                          "build finished). Rebuild it:\n  fleetwatch index refresh %s"
                          % (db, cfg["_corpus_root"].name))
     return con

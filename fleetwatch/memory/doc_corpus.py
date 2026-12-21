@@ -1350,13 +1350,9 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
             md = "(empty)"
         texts.append(md)
         kept.append((key, p, label, rel, st, sha))
-    marked = False
-
-    def mark():
-        nonlocal marked
-        if not marked and before_write is not None:
-            before_write()
-            marked = True
+    def mark(changes_existing):
+        if before_write is not None:
+            before_write(changes_existing)
 
     if texts:
         seen_text = {e["text_sha"]: k for k, e in new_entries.items() if e.get("text_sha") and k in files}
@@ -1380,7 +1376,7 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
                 new_entries[key] = dict(mtime=st.st_mtime, size=st.st_size, sha1=sha, out=None,
                                         scan=cats, skip=why)
                 if old_out and safe_corpus_path(corpus_dir, old_out, root).exists():
-                    mark()
+                    mark(True)
                     safe_corpus_path(corpus_dir, old_out, root).unlink()
                     removed(old_out, REMOVED_DROPPED)
                 continue
@@ -1394,8 +1390,8 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
                                         skip="same text as another file")
                 continue
             seen_text[tsha] = key
-            mark()
             dest = safe_corpus_path(corpus_dir, out, root)
+            mark(dest.exists() or bool((stored.get(key) or {}).get("out")))
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_text(body)
             # A one-file run skips the sweep, so this file's copy under its old spelling (an
@@ -1403,7 +1399,7 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
             old_out = (stored.get(key) or {}).get("out")
             if (only and old_out and old_out != out and safe_corpus_path(corpus_dir, old_out, root).exists()
                     and not any(e.get("out") == old_out for k, e in new_entries.items() if k != key)):
-                mark()
+                mark(True)
                 safe_corpus_path(corpus_dir, old_out, root).unlink()
                 removed(old_out, REMOVED_RENAMED)
             new_entries[key] = dict(mtime=st.st_mtime, size=st.st_size, sha1=sha,
@@ -1429,7 +1425,7 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
             for p in corpus_dir.rglob("*.md"):
                 rp = str(p.relative_to(corpus_dir))
                 if rp not in wanted:
-                    mark()
+                    mark(True)
                     p.unlink()
                     if rp not in res["removed"]:
                         removed(rp, gone.get(rp, REMOVED_ORPHAN))

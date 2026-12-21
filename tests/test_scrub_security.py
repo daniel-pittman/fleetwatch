@@ -102,6 +102,23 @@ class NameShapes(unittest.TestCase):
             self.assertTrue(privacy_scan.TITLE_NAME_RE.search(n), n)
         self.assertFalse(privacy_scan.TITLE_NAME_RE.search("Dr. API"))
 
+    def test_mixed_initials_and_lowercase_hyphens_leave_no_name_text(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sc = scanner(tmp, "version: 1\n")
+            for name in ("J.-Paul Smith", "Jean-J. Smith"):
+                with self.subTest(name=name), patch.object(
+                        sc, "person_found", return_value=[([name], set())]):
+                    self.assertTrue(privacy_scan.NAMEISH_RE.match(name))
+                    out, _, _ = sc.scan_text("Met " + name + " today.")
+                    self.assertNotIn("Smith", out)
+                    self.assertNotIn("Paul", out)
+                    self.assertNotIn("Jean", out)
+            with patch.object(sc, "person_found", return_value=[([], set())]):
+                out, _, _ = sc.scan_text("Dr. Soo-jin Park approved it.")
+            self.assertNotIn("Soo", out)
+            self.assertNotIn("jin", out)
+            self.assertNotIn("Park", out)
+
     def test_acronyms_and_lowercase_words_are_not_names(self):
         for x in ["NASA", "USA FBI", "J. K.", "the budget", "Claude API", "Jordan JSON", "OpenAPI", "SQLite"]:
             self.assertFalse(privacy_scan.NAMEISH_RE.match(x), x)

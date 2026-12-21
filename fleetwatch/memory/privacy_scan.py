@@ -24,6 +24,7 @@ Allowlist file (YAML):
              rule's match is left alone only when one literal covers all of it]
     keep_patterns: [regexes; a span they cover is left alone by every rule except the secret rules]
 Denylist file: one sha256 of a lowercased name token per line (names never stored on disk).
+Hashes of NFKD-normalized tokens with combining marks stripped and casefolded are also accepted.
 
 Rule pack (built in: core, always on, and education; or a YAML file of the same keys, all
 optional):
@@ -44,7 +45,7 @@ from pathlib import Path
 
 import yaml
 
-SCAN_RULES_VERSION = 21
+SCAN_RULES_VERSION = 24
 
 EMAIL_RE = re.compile(r"(?<![\w.+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
 # A local part whose domain was cut off ("jdoe@" in a table cell) still carries a surname.
@@ -77,7 +78,8 @@ NAME_GAP = r"(?:%s )*%s" % (_PARTICLE, NAME_GLUED)
 # A hyphenated name may join capitalized tokens ("Smith-Jones"), a glued particle and token
 # ("al-Brimwell"), or a lowercase syllable ("Soo-jin"). The two branches after a hyphen start
 # with disjoint character classes (upper vs lower), so matching stays linear.
-NAME_WORD = r"{t}(?:-(?:{t}|[{lo}]+))*".format(t=NAME_TOKEN, lo=NAME_LOWER)
+NAME_WORD = r"(?:{t}|[{u}]\.)(?:-(?:{t}|[{lo}]+|[{u}]\.))*".format(
+    t=NAME_TOKEN, lo=NAME_LOWER, u=NAME_UPPER)
 
 
 def name_parts(toks):
@@ -102,8 +104,9 @@ CAPS_PART_RE = re.compile(CAPS_PART)
 _TITLE_PART = r"(?:%s|%s)" % (NAME_TOKEN, CAPS_PART)
 TITLE_NAME_RE = re.compile(
     r"\b(Dean|Provost|Chancellor|President|Professor|Prof\.|Dr\.|Dr|Mr\.|Mrs\.|Ms\.|Mx\.)"
-    r"( {t}(?:-{g}{p})*(?: {gap}{p}(?:-{g}{p})*)?){end}".format(
-        t=NAME_TOKEN, p=_TITLE_PART, g=NAME_GLUED, gap=NAME_GAP, end=NAME_END))
+    r"( {t}(?:-{g}(?:{p}|[{lo}]+))*(?: {gap}{p}(?:-{g}(?:{p}|[{lo}]+))*)?){end}".format(
+        t=NAME_TOKEN, p=_TITLE_PART, g=NAME_GLUED, gap=NAME_GAP,
+        lo=NAME_LOWER, end=NAME_END))
 # A roster entry, "SURNAME, Given" or "SURNAME, Given Middle". The scan redacts it only when the
 # surname passes surname_ok and spaCy tagged the surname or a given name as a person, or the
 # denylist holds one of them, so "NASA, Boeing" stays.
@@ -460,8 +463,17 @@ def split_pieces(t, size=25_000):
     return out
 
 
+def name_key(tok):
+    return "".join(c for c in unicodedata.normalize("NFKD", tok)
+                   if not unicodedata.combining(c)).casefold()
+
+
 def token_hash(tok):
     return hashlib.sha256(tok.lower().encode("utf-8")).hexdigest()
+
+
+def normalized_token_hash(tok):
+    return hashlib.sha256(name_key(tok).encode("utf-8")).hexdigest()
 
 
 def email_allowed(addr, allow_emails):
@@ -625,7 +637,7 @@ class Scanner:
             for e in doc.ents:
                 if e.label_ != "PERSON":
                     continue
-                seen[i].update(re.findall(r"\w+", e.text))
+                seen[i].update(name_key(w) for w in re.findall(r"\w+", e.text))
                 x = re.sub(r"'s$|\u2019s$", "", e.text.strip().strip("'\u2019").strip())
                 if len(x) >= 3 and person_shaped(x):
                     found[i].add(x)
@@ -641,16 +653,21 @@ class Scanner:
         low = part.lower()
         return surname_ok(part) and low not in self.names and low not in self.inst
 
+    def denylisted(self, tok):
+        return token_hash(tok) in self.deny or normalized_token_hash(tok) in self.deny
+
     def roster_entry(self, m, seen):
         """The replacement for ROSTER_RE match `m`, or None to leave it. `seen` holds the
         words of the text's PERSON entities."""
         sur, given, mid = m.group(1), m.group(2), m.group(3)
         if not self.caps_surname(sur):
             return None
+        seen = {name_key(w) for w in seen}
         plain = lambda w: w.lower() not in self.names and all(
             p.lower() not in self.names and p.lower() not in self.inst
             for p in w.split("-"))
-        known = lambda w: any(p in seen or token_hash(p) in self.deny for p in w.split("-"))
+        known = lambda w: any(name_key(p) in seen or self.denylisted(p)
+                              for p in w.split("-"))
         institutional_given = all(p.lower() in self.inst and p.lower() not in self.names
                                   for p in given.split("-"))
         if institutional_given and (known(sur) or known(given)):
@@ -817,13 +834,13 @@ class Scanner:
                     for m in APOS_TOKEN_RE.finditer(f):
                         tok = m.group(0)
                         forms = {tok, POSSESSIVE_RE.sub("", tok)}
-                        if any(token_hash(x) in self.deny for x in forms):
+                        if any(self.denylisted(x) for x in forms):
                             spans.append((m.start(), m.end()))
                             taken.append((m.start(), m.end()))
                     for m in CAP_TOKEN_RE.finditer(f):
                         if any(a <= m.start() < b for a, b in taken):
                             continue
-                        if token_hash(m.group(0)) in self.deny:
+                        if self.denylisted(m.group(0)):
                             lead = LEAD_RE.search(f[max(0, m.start() - 40):m.start()])
                             st = m.start() - (len(lead.group(0)) if lead else 0)
                             if lead and lead.group(0).split()[0].lower() in self.staff:
@@ -836,7 +853,7 @@ class Scanner:
                         for a, b in segs:
                             if any(a < e and s_ < b for s_, e in spans):
                                 continue
-                            if token_hash(f[a:b]) in self.deny:
+                            if self.denylisted(f[a:b]):
                                 spans.append((a, b))
                     for st, en in sorted(spans, reverse=True):
                         f = f[:st] + NAME_MARK + f[en:]

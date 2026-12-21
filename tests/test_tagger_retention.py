@@ -7,7 +7,6 @@ lists identify them; older `claude` versions without `--name` still tag.
 """
 import json
 import os
-import stat
 import sys
 import tempfile
 import unittest
@@ -15,12 +14,12 @@ from pathlib import Path
 from unittest import mock
 
 from fleetwatch.memory import session_tagger
+from tests import shared_executables
 
 
 def _write_fake_claude(bin_dir, log_path, help_text):
     """Create a fake `claude` executable in `bin_dir` that logs every argv to `log_path`."""
-    script = bin_dir / "claude"
-    script.write_text(
+    body = (
         "#!%s\n"
         "import json, sys\n"
         "with open(%r, 'a') as fh:\n"
@@ -34,8 +33,8 @@ def _write_fake_claude(bin_dir, log_path, help_text):
         "print(json.dumps({'result': json.dumps(out), 'modelUsage': {'haiku': {'inputTokens': 1}}}))\n"
         % (sys.executable, str(log_path), help_text)
     )
-    script.chmod(script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    return script
+    return shared_executables.link(bin_dir, "claude", "tagger-claude-" +
+                                   str(abs(hash(body))), body)
 
 
 class TaggerRetention(unittest.TestCase):
