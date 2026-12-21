@@ -336,16 +336,16 @@ def main(argv=None, out=None, err=None, install=None):
     current = load()
     doc = _document(current)
     if args.index:
-        from . import indexes
-        entry = indexes.load_registry().get("indexes", {}).get(args.index)
-        if entry is None and args.action == "enforce":
-            parser.error("index is not registered")
         if args.action == "release":
             for group, names in list(doc["enforced_indexes"].items()):
                 doc["enforced_indexes"][group] = [name for name in names if name != args.index]
                 if not doc["enforced_indexes"][group]:
                     del doc["enforced_indexes"][group]
         else:
+            from . import indexes
+            entry = indexes.load_registry().get("indexes", {}).get(args.index)
+            if entry is None:
+                parser.error("index is not registered")
             group = entry.get("group") or ""
             pins = doc["enforced_indexes"].setdefault(group, [])
             if args.index not in pins:
