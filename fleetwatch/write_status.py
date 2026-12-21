@@ -125,7 +125,7 @@ def validate_scope(value):
 
 UPCOMING_KEYS = ("what", "due", "kind", "id", "since", "done", "moved_from", "snoozed_until", "done_at",
                  "converted_at")
-DUE_REQUIRED = "every to-do needs a due date (YYYY-MM-DD or an ISO date-time with an offset)"
+DUE_REQUIRED = "every to-do needs a due date (YYYY-MM-DD or an ISO date-time, local if no offset)"
 # Keys sessions reach for when they mean `due`; naming the fix teaches the session at once
 DUE_SYNONYMS = ("when", "date", "by", "deadline", "due_date", "on")
 
@@ -715,29 +715,6 @@ def _pair_upcoming(before, after):
     return pairs
 
 
-def _due_warning(before, after, old_index, index):
-    old, item = before[old_index], after[index]
-    label = shown(item["what"], None)
-    ident = old.get("id")
-
-    def selects_item(selector):
-        return (_selector_matches(before, selector) == [old_index] and
-                [i for i in _selector_matches(after, selector) if not after[i].get("done")] == [index])
-
-    if isinstance(ident, str) and ident and ident == item.get("id") and ident == shown(ident, None) and selects_item(ident):
-        selector = ident
-    else:
-        selector = item_label(old)
-        if selector != label or not selects_item(selector):
-            guidance = "its text is ambiguous for --change. Give" if selector == label else "give"
-            return ("upcoming item %r has no due date; %s it a due date in upcoming or finish it "
-                    "with fleetwatch status todo done." % (label, guidance))
-    flag = "--change=" if selector.startswith("-") else "--change "
-    quoted = "'" + selector.replace("'", "'\"'\"'") + "'"
-    return ("upcoming item %r has no due date; give it one (%s%s) or finish it with "
-            "fleetwatch status todo done." % (label, flag, quoted))
-
-
 def _check_due_dates(before, after, pairs, submitted_count):
     """Require dates in the payload, except for unchanged undated items from the stored file."""
     warnings = []
@@ -749,7 +726,8 @@ def _check_due_dates(before, after, pairs, submitted_count):
         if old_index is None or not _same_upcoming(before[old_index], item):
             label = shown(item["what"], None)
             raise StatusError("bad upcoming item %r: %s" % (label, DUE_REQUIRED))
-        warnings.append(_due_warning(before, after, old_index, index))
+        warnings.append("upcoming item %r has no due date; add due in upcoming or finish it with "
+                        "fleetwatch status todo done." % shown(item["what"], None))
     return warnings
 
 
@@ -861,9 +839,10 @@ def _guard_cleared(submitted, records):
         for item in submitted.get(field, []):
             if record := find_clearance(field, item):
                 text = item[text_key] if isinstance(item, dict) else item
-                raise StatusError("refusing to revive %r (%s), cleared at %s by fleetwatch status %s; use --revive %s"
+                raise StatusError("refusing to revive %r (%s), cleared at %s by fleetwatch %s; use --revive %s"
                                   % (shown(text, None), record["id"], shown(record["at"]),
-                                     shown(record["by"]), record["id"]), 2)
+                                     ("" if record["by"] == "handover" else "status ") + shown(record["by"]),
+                                     record["id"]), 2)
 
 
 def guard_changes(old, doc, drops, changes, submitted_count, submitted_reminders):
@@ -993,12 +972,12 @@ def carry_ids(old, doc, notes=None):
                                  "Use fleetwatch status todo edit to change it" % (field, shown(entry["id"])))
                 entry.pop(other, None)
                 entry[field] = stored[field]
-    # A question must keep its protection when the replacement supplies its ID alone.
+    # A question must keep its age and protection when the replacement supplies its ID alone.
     protected = {x["id"]: x for x in prior if _protected_question(x) and x.get("id")}
     for entry in questions:
         if isinstance(entry, dict) and entry.get("id") in protected:
             stored = protected[entry["id"]]
-            for stamp in ("moved_from", "via"):
+            for stamp in ("moved_from", "via", "since"):
                 if stamp in stored:
                     entry.setdefault(stamp, stored[stamp])
 

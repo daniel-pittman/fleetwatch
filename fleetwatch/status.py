@@ -322,7 +322,7 @@ def _transfer(args, doc, name, sid, paths, stamp):
                     write_status.shown(clash.get(text_key, ""), None), text), 2)
     transferred_ids = {held[index]["id"] for index in picked}
     for index in sorted(picked, reverse=True):
-        _record_clear(holder, held[index], noun, f"{noun} {args.action}", stamp)
+        _record_clear(holder, held[index], noun, ("handover" if getattr(args, "handover", False) else f"{noun} {args.action}"), stamp)
         del held[index]
     kept.extend(arriving)
     previous_cleared = receiver.get("cleared")
@@ -387,7 +387,7 @@ def transfer_items(paths, name, unnamed, sid, other, action, now=None, dry_run=F
         parked = None
         for command in ("todo", "question"):
             args = argparse.Namespace(command=command, action=action, all=True, match=None, other=other,
-                                      allow_empty=True)
+                                      allow_empty=True, handover=True)
             try:
                 message, writes = _transfer(args, doc, name, sid, paths, stamp)
                 if not dry_run:
@@ -428,7 +428,7 @@ def _edit_todo(entries, args, now=None):
     old = {k: v for k, v in entries[index].items() if k != "yours"}
     if old.get("due") is None and args.due is None and (args.text is not None or args.kind is not None):
         raise write_status.StatusError(
-            "to-do %s has no due date; give --due (YYYY-MM-DD or an ISO date-time with an offset)"
+            "to-do %s has no due date; give --due (YYYY-MM-DD or an ISO date-time, local if no offset)"
             % write_status.shown(old.get("id", "")), 2)
     candidate = dict(old)
     for key, value in (("due", args.due), ("what", args.text), ("kind", args.kind)):
@@ -600,7 +600,7 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
                 if args.action == "add":
                     text = _question_text(args.text)
                     used = {x.get("id") for x in entries if isinstance(x, dict)}
-                    item = {"q": text, "id": write_status.new_id(used), "via": "status"}
+                    item = {"q": text, "id": write_status.new_id(used), "via": "status", "since": stamp}
                     entries.append(item)
                     message = "added question %s: %s" % (item["id"], text)
                 elif args.action == "edit":
@@ -619,6 +619,9 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
             elif args.command == "scope":
                 if args.setting is None:
                     raise write_status.StatusError("use fleetwatch status scope AREA off or on", 2)
+                if args.setting == "on" and args.area.strip().casefold() == "everyone":
+                    print("scope: everyone is always on", file=out)
+                    return 0
                 key = write_status.scope_key(args.area)
                 scope = write_status.validate_scope(doc.get("scope", {}))
                 if args.setting == "off":

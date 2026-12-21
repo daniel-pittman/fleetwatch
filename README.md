@@ -739,7 +739,7 @@ bad upcoming item 'Rotate the staging key': the yours key was removed in 1.5; ev
 Remove `yours` from each entry you send and keep a session's own tasks in its notes. A new undated item also fails with exit 1.
 
 ```text
-bad upcoming item 'Pick a venue': every to-do needs a due date (YYYY-MM-DD or an ISO date-time with an offset)
+bad upcoming item 'Pick a venue': every to-do needs a due date (YYYY-MM-DD or an ISO date-time, local if no offset)
 ```
 
 An unchanged undated item already in the session's file can be resubmitted. `write-status` warns once per such item. Supply `due` on its own, or finish the item with `fleetwatch status todo done ID-OR-TEXT`. If you also change the item's text or kind, use `--change ID-OR-TEXT` with an ID already stored in the file or unique item text. `status show` can display a generated ID for an item that has no stored ID yet. If the text matches multiple items, add the date by itself first.

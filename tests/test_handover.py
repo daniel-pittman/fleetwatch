@@ -148,6 +148,7 @@ class HandTo(Handover):
         self.assertEqual(code, 0)
         self.assertEqual(self.index()["owner_session_id"], ME)
         self.assertTrue(out.endswith("handed 2 to-dos and 1 question to Billing API\n"), out)
+        self.assertEqual([x["by"] for x in self.load(self.mine)["cleared"]], ["handover"] * 3)
 
     def test_index_and_no_index_conflict(self):
         self.assertEqual(self.handover("--to", "Billing API", "--index", "widget", "--no-index")[0], 2)

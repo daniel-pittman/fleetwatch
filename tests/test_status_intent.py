@@ -113,7 +113,9 @@ class StatusIntent(Tree):
         self.assertEqual(self.doc()["questions"], [stamped])
         code, out, err = self.command("show", "--json")
         self.assertEqual(code, 0, err)
-        self.assertEqual(json.loads(out)["questions"], [{"q": stamped["q"], "id": stamped["id"]}])
+        self.assertTrue(data.to_epoch(stamped["since"]))
+        self.assertEqual(json.loads(out)["questions"], [{"q": stamped["q"], "id": stamped["id"],
+                                                        "since": stamped["since"]}])
 
     def test_full_write_refuses_resurrection_until_revived(self):
         now = datetime(2026, 12, 8, 9, tzinfo=timezone(timedelta(hours=-7)))
@@ -228,7 +230,7 @@ class StatusIntent(Tree):
         self.assertEqual(self.command("question", "add", "Which format should the report use?")[0], 0)
         self.assertEqual(self.command("question", "answer", "Which format")[0], 0)
         item = self.doc()["questions"][0]
-        visible = {"q": item["q"], "id": item["id"]}
+        visible = {"q": item["q"], "id": item["id"], "since": item["since"]}
         code, out, err = self.command("show", "--json")
         self.assertEqual(code, 0, err)
         shown = json.loads(out)
@@ -335,6 +337,7 @@ class StatusIntent(Tree):
     def test_scope_refuses_everyone(self):
         self.command("working-on", "Keep this")
         before = self.raw()
+        self.assertEqual(self.command("scope", " Everyone ", "on"), (0, "scope: everyone is always on\n", ""))
         code, _, err = self.command("scope", " Everyone ", "off")
         self.assertNotEqual(code, 0)
         self.assertIn("everyone", err)
@@ -1430,7 +1433,7 @@ class StatusDocs(unittest.TestCase):
             "bad upcoming item 'Rotate the staging key': the yours key was removed in 1.5; every upcoming item "
             "is shown to you. Keep a session's own task in its notes, not in upcoming.",
             "bad upcoming item 'Pick a venue': every to-do needs a due date "
-            "(YYYY-MM-DD or an ISO date-time with an offset)",
+            "(YYYY-MM-DD or an ISO date-time, local if no offset)",
             "`--change ID-OR-TEXT`",
             "`fleetwatch status todo done ID-OR-TEXT`",
             "`fleetwatch --json`",
