@@ -10,7 +10,6 @@ missing folder, retire an older job) and reports everything else.
 import argparse
 import hashlib
 import json
-import os
 import sys
 
 from . import dependencies as deps
