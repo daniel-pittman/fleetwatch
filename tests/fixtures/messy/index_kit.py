@@ -26,6 +26,7 @@ except ImportError:      # the memory extra is not installed; the tests skip
     yaml = None
 
 from tests.fixtures.messy import harness as H
+from tests import shared_executables
 
 HAVE_EXTRAS = all(importlib.util.find_spec(m) is not None for m in ("yaml", "numpy", "spacy"))
 HAVE_MODEL = HAVE_EXTRAS and importlib.util.find_spec("en_core_web_sm") is not None
@@ -66,13 +67,10 @@ class IndexHome(H.Home):
     def __init__(self, test, protected=("sealed",)):
         super().__init__(test, settings="")
         self.kill_flag = self.root / "kill-next-build"
-        build = self.root / "stand-ins" / "build-python"
-        build.parent.mkdir()
-        build.write_text(BUILD_PYTHON % {"python": sys.executable, "flag": str(self.kill_flag)})
-        build.chmod(0o755)
-        self.reranker = self.root / "stand-ins" / "reranker-python"
-        self.reranker.write_text(RERANKER % {"python": sys.executable})
-        self.reranker.chmod(0o755)
+        build = shared_executables.script(
+            "index/build-" + self.root.name,
+            BUILD_PYTHON % {"python": sys.executable, "flag": str(self.kill_flag)})
+        self.reranker = shared_executables.script("index/reranker", RERANKER % {"python": sys.executable})
         hide = self.root / "stand-ins" / "hide" / "sentence_transformers"
         hide.mkdir(parents=True)
         (hide / "__init__.py").write_text(HIDE_ST)

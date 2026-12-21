@@ -4,19 +4,19 @@ A firing right after a laptop wakes: one `gh api` call drops or times out, the n
 read must succeed inside the module's budget (below the module's `timeout_s`), while an HTTP 404
 fails at once with no retry. Overlapping pages that repeat a run ID must not fail the read.
 
-The modules are copied into the temp HOME, as the examples README tells a user to do, and run
-with a stand-in `gh` (tests/fixtures/messy/gh/flaky_gh.py) first on PATH.
+The modules run from the shared executable fixture with a stand-in `gh`
+(tests/fixtures/messy/gh/flaky_gh.py) first on PATH.
 """
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import time
 import unittest
 
 from tests.fixtures.messy import harness
+from tests import shared_executables
 
 EXAMPLES = harness.REPO / "examples" / "persona-modules"
 FLAKY = harness.MESSY / "gh" / "flaky_gh.py"
@@ -37,12 +37,11 @@ def run(n):
 class FlakyGh(unittest.TestCase):
     def setUp(self):
         self.h = harness.Home(self)
-        self.modules = self.h.config / "persona-modules"
-        self.modules.mkdir()
-        for name in ("gh_prs.py", "gh_closed_prs.py", "gh_ci_runs.py", "gh_outside_issues.py"):
-            target = self.modules / name
-            shutil.copy(EXAMPLES / name, target)
-            target.chmod(0o700)
+        self.modules = {}
+        for name in ("gh_prs.py", "gh_closed_prs.py", "gh_ci_runs.py", "gh_outside_issues.py",
+                     "gh_retry.py"):
+            self.modules[name] = shared_executables.script("journey-gh/" + name,
+                                                           (EXAMPLES / name).read_text())
         self.h.executable("gh", "#!%s\nexec %s %s \"$@\"\n" % ("/bin/sh", sys.executable, FLAKY))
         self.routes = self.h.root / "routes.json"
         self.log = self.h.root / "gh-calls.log"
@@ -56,7 +55,7 @@ class FlakyGh(unittest.TestCase):
     def module(self, name, *args, routes, timeout=TIMEOUT_S + 30):
         self.routes.write_text(json.dumps(routes))
         start = time.monotonic()
-        p = subprocess.run([sys.executable, str(self.modules / name), *args], cwd=self.h.root,
+        p = subprocess.run([sys.executable, str(self.modules[name]), *args], cwd=self.h.root,
                            env=dict(self.h.env, **self.env), capture_output=True, text=True,
                            timeout=timeout, stdin=subprocess.DEVNULL)
         return p, time.monotonic() - start
@@ -73,7 +72,7 @@ class FlakyGh(unittest.TestCase):
         path = json.dumps(self.env["PATH"].split(os.pathsep))
         config.write_text('timeout_s = %d\npath = %s\n\n[[module]]\nid = "outside"\npath = "%s"\n'
                           'args = ["%s"]\nenv_pass = ["FLAKY_GH_ROUTES", "FLAKY_GH_LOG"]\n'
-                          % (TIMEOUT_S, path, self.modules / "gh_outside_issues.py", REPO))
+                          % (TIMEOUT_S, path, self.modules["gh_outside_issues.py"], REPO))
         config.chmod(0o600)
         self.routes.write_text(json.dumps({ISSUES: [{"neterr": "io-timeout"}, {"body": [ISSUE]}]}))
         env = {k: v for k, v in self.env.items() if k != "PATH"}
