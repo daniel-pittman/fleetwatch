@@ -2,15 +2,11 @@
 import asyncio
 import os
 import sys
-import tempfile
 import unittest
 from datetime import datetime
 
 from textual.app import App
 
-_CONFIG = tempfile.TemporaryDirectory()
-os.environ["FLEETWATCH_CONFIG_DIR"] = _CONFIG.name
-os.environ.setdefault("FLEETWATCH_NO_MIGRATE", "1")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from fleetwatch import app as fapp, data, holds  # noqa: E402
 from waiting import settle  # noqa: E402
@@ -39,6 +35,19 @@ class PickerPilotTests(unittest.TestCase):
                 await settle(pilot, lambda: isinstance(host.screen, fapp.SnoozeScreen), "picker")
                 return await steps(host, pilot)
         return asyncio.run(go())
+
+    def test_preview_click_and_tab_keep_the_date_input_focused(self):
+        async def steps(host, pilot):
+            await pilot.press("end", "enter")
+            box = host.screen.query_one("#when")
+            await pilot.click("#problem")
+            await pilot.press("3", "d")
+            self.assertEqual(box.value, "3d")
+            await pilot.press("tab")
+            self.assertTrue(box.has_focus)
+            await pilot.press("escape", "escape")
+            self.assertIsNone(host.chosen)
+        self.drive(self.now(), steps)
 
     def test_typed_view_shows_input_and_problem_in_small_pane(self):
         async def steps(host, pilot):

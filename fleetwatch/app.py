@@ -820,7 +820,7 @@ class DetailScreen(ModalScreen):
 
 
 class CalendarDays(Static):
-    """Six Monday-first weeks, with four cells per day for click targeting."""
+    """The month's Monday-first weeks, with four cells per day for click targeting."""
 
     can_focus = True
 
@@ -907,6 +907,7 @@ class SnoozeScreen(ModalScreen):
             yield Static("", id="notice")
 
     def on_mount(self):
+        self.query_one("#picker").can_focus = False
         self.query_one("#typed").display = False
         self.query_one("#calendar").display = False
         self.query_one("#notice").display = False
