@@ -897,6 +897,21 @@ class AgentHooks(unittest.TestCase):
         self.assertIn("turned off", rows["turn-context"].detail)
         self.assertEqual(rows["status-question"].status, deps.WARN)
 
+    def test_a_wired_hook_turned_off_in_settings_says_turned_off_not_wired(self):
+        for label, doc in (
+            ("manual", HOOK_SNIPPET),
+            ("plugin", {"enabledPlugins": {deps.CLAUDE_PLUGIN_ID: True}}),
+            ("both", {"enabledPlugins": {deps.CLAUDE_PLUGIN_ID: True}, "hooks": HOOK_SNIPPET["hooks"]}),
+        ):
+            with self.subTest(wiring=label):
+                self.write(self.home / ".claude" / "settings.json", doc)
+                with mock.patch("fleetwatch.settings.hook_settings", return_value={"status_question": False}):
+                    rows = self.rows()
+                self.assertEqual(rows["status-question"].status, deps.OK)
+                self.assertIn("turned off", rows["status-question"].detail)
+                self.assertNotIn("wired", rows["status-question"].detail)
+                self.assertIn("wired", rows["turn-context"].detail)
+
     def test_wired_in_user_settings(self):
         self.write(self.home / ".claude" / "settings.json", HOOK_SNIPPET)
         self.assertEqual({r.status for r in self.rows().values()}, {deps.OK})

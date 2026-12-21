@@ -128,6 +128,17 @@ class StatusQuestion(HookCase):
         for command in ("fleetwatch status question add 'Publish it?'", "fleetwatch write-status",
                         "cd /work/example-widget && fleetwatch persona  commit",
                         "fleetwatch status --status-dir /work/status question add 'Publish it?'",
+                        "fleetwatch status question add -- --help",
+                        "fleetwatch write-status -- --dry-run",
+                        "fleetwatch status scope bulletin off",
+                        "fleetwatch status scope bulletin on",
+                        "python -m fleetwatch status question add 'Publish it?'",
+                        "python3 -P -m fleetwatch write-status",
+                        "/usr/bin/python3.12 -u -W ignore -m fleetwatch status working-on 'Drafting'",
+                        "python3 -mfleetwatch persona commit",
+                        "uvx fleetwatch status question add 'Publish it?'",
+                        "uvx --from fleetwatch==1.14.0 fleetwatch write-status",
+                        "uvx --python 3.12 -- fleetwatch@latest status working-on 'Drafting'",
                         "printf '%s' '{}' | /opt/example/bin/fleetwatch write-status"):
             with self.subTest(command=command):
                 self.record(entry("user", "Review the draft."),
@@ -141,9 +152,17 @@ class StatusQuestion(HookCase):
 
     def test_read_only_commands_and_command_mentions_do_not_count(self):
         for command in ("fleetwatch status show", "fleetwatch status --status-dir /work/status show --json",
+                        "fleetwatch status scope", "fleetwatch status --status-dir /work/status scope",
+                        "fleetwatch status scope bulletin",
                         "fleetwatch status --help", "fleetwatch status question add --help",
                         "fleetwatch write-status --print-path", "fleetwatch write-status --dry-run",
                         "fleetwatch write-status --help", "fleetwatch persona commit --help",
+                        "python3 -m fleetwatch status show",
+                        "python3 -m fleetwatch status scope",
+                        "python3 -c 'fleetwatch write-status'",
+                        "uvx fleetwatch status show",
+                        "uvx fleetwatch status scope",
+                        "bash -c 'fleetwatch write-status'",
                         "echo 'fleetwatch status question add Publish?'"):
             with self.subTest(command=command):
                 self.record(entry("user", "Review the draft."),
@@ -155,6 +174,35 @@ class StatusQuestion(HookCase):
                     entry("assistant", [tool("ls", description="Use fleetwatch status question add later."),
                                         text("Should I publish it?")]))
         self.assertEqual((self.stop() or {}).get("decision"), "block")
+
+    def test_stop_stays_silent_when_status_updated_after_turn_began_despite_transcript_lag(self):
+        # Transcript lags: the user prompt is on disk, the assistant reply came via the event,
+        # and the turn's status write is not in the transcript yet, but the status file updated.
+        self.record(entry("user", "Review the draft.", timestamp="2026-12-10T12:00:05.412Z"))
+        self.status(updated="2026-12-10T12:00:05Z")
+        self.assertIsNone(self.stop(last_assistant_message="Should I publish it?"))
+        self.assertFalse(self.state.exists())
+
+        self.status(updated="2026-12-10T12:00:08Z")
+        self.assertIsNone(self.stop(last_assistant_message="Should I publish it?"))
+        self.assertFalse(self.state.exists())
+
+        # A status written before the turn began does not suppress the reminder.
+        self.status(updated="2026-12-10T12:00:04Z")
+        self.assertEqual(self.stop(last_assistant_message="Should I publish it?")["decision"], "block")
+
+        # Another session's fresh status file does not suppress this session's reminder.
+        self.status("other-session", sessionId="other-session", updated="2026-12-10T12:00:09Z")
+        self.assertEqual(self.stop(last_assistant_message="Should I publish it?")["decision"], "block")
+
+    def test_status_question_log_prunes_oldest_entries_when_over_limit(self):
+        self.record(entry("user", "Review the draft."), entry("assistant", [text("Should I publish it?")]))
+        with mock.patch.object(hooks, "LOG_MAX_BYTES", 80), mock.patch.object(hooks, "LOG_KEEP_LINES", 2):
+            for idx in range(5):
+                self.assertEqual(self.stop(cwd=f"/work/widget-{idx}")["decision"], "block")
+        lines = (self.state / "status-question.log").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertEqual([line.split("\t")[2] for line in lines], ["widget-3", "widget-4"])
 
     def test_tool_errors_are_matched_to_their_own_calls(self):
         read = tool("fleetwatch status show", "tool-read")
@@ -241,9 +289,11 @@ class StatusQuestion(HookCase):
     def test_long_internal_whitespace_finishes_under_one_second(self):
         self.record(entry("user", "Review the draft."))
         event = dict(self.stop_event, last_assistant_message="The draft is ready." + " " * 90000 + " Publish it?")
-        result = self.cli("hook", "status-question", event=event, timeout=1)
-        self.assertEqual((result.returncode, result.stderr), (0, ""))
-        self.assertEqual(json.loads(result.stdout)["decision"], "block")
+        start = time.perf_counter()
+        answer = self.invoke("status-question", event)
+        elapsed = time.perf_counter() - start
+        self.assertEqual(answer["decision"], "block")
+        self.assertLess(elapsed, 1.0, f"90k spaces took {elapsed:.3f} seconds")
 
     def test_5000_entries_in_one_turn_finish_under_one_second(self):
         # The first prompt forces the scan over the whole turn, including an entry
@@ -253,10 +303,9 @@ class StatusQuestion(HookCase):
         self.record(entry("user", "Review the draft."), *([progress] * 4997), long_progress,
                     entry("assistant", [text("Should I publish the résumé?")]), trailing_newline=False)
         start = time.perf_counter()
-        result = self.cli("hook", "status-question", event=self.stop_event)
+        answer = self.invoke("status-question", self.stop_event)
         elapsed = time.perf_counter() - start
-        self.assertEqual((result.returncode, result.stderr), (0, ""))
-        self.assertEqual(json.loads(result.stdout)["decision"], "block")
+        self.assertEqual(answer["decision"], "block")
         self.assertLess(elapsed, 1.0, f"5,000 entries took {elapsed:.3f} seconds")
 
 
@@ -292,7 +341,8 @@ class TurnContext(HookCase):
         self.assertEqual(self.prompt(), "fleetwatch: status written 11 min ago")
 
     def test_reminder_uses_one_cadence_and_requires_strictly_older(self):
-        for cadence, suffix in ((11, ""), (10.5, " (expected every 10.5 min; overdue)")):
+        for cadence, suffix in ((11, ""), (10.5, " (expected every 10.5 min; overdue)"),
+                                (0, ""), (-5, ""), (True, ""), ("10", "")):
             with self.subTest(cadence=cadence):
                 self.status(cadence_min=cadence)
                 self.assertEqual(self.prompt(), "fleetwatch: status written 11 min ago" + suffix)
@@ -306,6 +356,7 @@ class TurnContext(HookCase):
                               {"what": "Review due today", "due": "2026-12-10"},
                               {"what": "Review at noon", "due": "2026-12-10T12:00:00Z"},
                               {"what": "An undated item"},
+                              {"what": "A done flag item", "due": "2026-12-01", "done": True},
                               {"what": "A completed item", "due": "2026-12-01", "done_at": "2026-12-02"},
                               {"what": "A snoozed item", "due": "2026-12-01", "snoozed_until": "2026-12-11"}])
         self.assertEqual(self.prompt(),
@@ -349,10 +400,32 @@ class TurnContext(HookCase):
         for upcoming, expected in (([42, valid], first + overdue),
                                    ([{"due": "2026-12-08"}, valid], first + overdue),
                                    ([{"what": "Typo", "due": "soon"}, valid], first + overdue),
-                                   ({"what": "Publish", "due": "2026-12-08"}, first)):
+                                   ({"what": "Publish", "due": "2026-12-08"}, first),
+                                   (42, first),
+                                   ("not a list", first),
+                                   (True, first)):
             with self.subTest(upcoming=upcoming):
                 self.status(upcoming=upcoming)
                 self.assertEqual(self.prompt(), expected)
+
+    def test_turn_context_prunes_expired_and_excess_markers(self):
+        markers = self.state / "turn-context"
+        markers.mkdir(parents=True)
+        expired = markers / "expired-marker"
+        expired.touch()
+        os.utime(expired, (NOW - hooks.MARKER_MAX_AGE_S - 60, NOW - hooks.MARKER_MAX_AGE_S - 60))
+        older = markers / "older-marker"
+        older.touch()
+        os.utime(older, (NOW - 120, NOW - 120))
+        newer = markers / "newer-marker"
+        newer.touch()
+        os.utime(newer, (NOW - 30, NOW - 30))
+        with mock.patch.object(hooks, "MARKER_MAX_COUNT", 2):
+            self.assertIn("this session has no status yet", self.prompt())
+        self.assertFalse(expired.exists())
+        self.assertFalse(older.exists())
+        self.assertTrue(newer.exists())
+        self.assertEqual(len(list(markers.iterdir())), 2)
 
     def test_missing_ancestry_malformed_status_and_disabled_hook_are_silent(self):
         with mock.patch.object(hooks.os, "getppid", return_value=1):
