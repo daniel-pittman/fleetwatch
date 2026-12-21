@@ -11,7 +11,8 @@ not in code, defaults, tests, fixtures, comments, docs or commit messages.
 - No default that points into a private folder (a notes folder, a methodology library, a folder
   under the home `.claude/` that Claude Code itself does not write).
 - No program run by name unless `fleetwatch/dependencies.py` declares it as a `Tool`, so
-  `fleetwatch doctor` can report it missing.
+  `fleetwatch doctor` can report it missing, except the operating-system basics exempted in
+  `scripts/leak_check.py` (`ps`, `launchctl`, `systemctl`, `textutil`, and `fleetwatch` itself).
 - No behavior keyed to one team's naming habits or one repository's workflow.
 
 **Extend instead:**

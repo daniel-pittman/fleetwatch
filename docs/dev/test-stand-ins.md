@@ -1,11 +1,11 @@
 # Test executable stand-ins
 
-This audit covers executable files made by tests on `tranche/1.10`. Counts are
+This audit covers executable files made by tests. Counts are
 per test invocation; a range means only some tests in the module create the
 file. The source scan covered every Python file under `tests/` for `chmod`,
 `fchmod`, executable modes, shebangs and mode-preserving copies, then read each matching creation site.
 It did not read unrelated test bodies line by line, shell files outside the
-matching sites, or the full suite's runtime trace. The coordinator runs
+matching sites, or the full suite's runtime trace. Run
 `scripts/dev/count_stand_ins.py` on the full suite for measured totals.
 
 | Test file or helper | Command represented | New executables per test | Removed in per-test cleanup? | Class |
