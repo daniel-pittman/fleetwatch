@@ -132,7 +132,8 @@ class Plan:
 
 def make_plan(paths, now, records, settings, include_named=False):
     """Classify every status file. `records` come from data.build_records."""
-    live_ids = {r["sessionId"] for r in records if r["live"] and r["sessionId"]}
+    live_ids = {sid for r in records if r["live"]
+                for sid in (r["sessionId"], r.get("terminal_session_id")) if sid}
     live_names = {r["name"] for r in records if r["live"]}
     quiet_s, keep = settings["quiet_s"], settings["keep"]
     plan = Plan(paths, now, settings, include_named=include_named)

@@ -7,7 +7,7 @@ from rich.text import Text
 from collections import Counter
 
 from .config import OTHER
-from .data import (ITEM_MARKER, LOCAL_TZ, NEEDS_STATES, TASK_KINDS, address, ago, build_view, clean,
+from .data import (ITEM_MARKER, LOCAL_TZ, TASK_KINDS, address, ago, build_view, clean,
                    date_label, day, dedup_key,
                    due_label, has_overdue, ident, items_of, plural, short_name, short_name_with, suffix_pattern,
                    silent_text, task_label, timeline_rows)
@@ -19,7 +19,7 @@ from .write_status import shown
 
 RED = "bold red"
 DIM = "dim"
-BREAKDOWN_KINDS = ("prompt", "question", "overdue", "today", "todo")
+BREAKDOWN_KINDS = ("prompt", "silent", "question", "overdue", "today", "todo")
 NEEDS_FILTERS = (("urgent", "u"), ("overdue", "o"), ("due today", "d"),
                  ("blocked", "b"), ("health", "h"),
                  ("questions", "q"), ("to-dos", "t"), ("all", "a"))
@@ -95,7 +95,7 @@ FILTERS = tuple(tuple((label, key,
                        if tab == 0 else _row_matches(tab, choice, row, now))
                       for label, key in options)
                 for tab, options in enumerate(_FILTER_CHOICES))
-BREAKDOWN_MARKERS = {"prompt": "!", "question": "?", "overdue": "⏰", "today": "◷", "todo": "✎"}
+BREAKDOWN_MARKERS = {"prompt": "!", "silent": "~", "question": "?", "overdue": "⏰", "today": "◷", "todo": "✎"}
 TAB_TITLES = ("Needs you", "Your to-dos", "Sessions", "Resume", "Indexes", "Settings")
 SHORT_TITLES = ("Needs", "To-dos", "Sessions", "Resume", "Indexes", "Settings")
 SHORTER_TITLES = SHORT_TITLES[:-1] + ("Set",)       # keeps the real names at 80 columns with large counts
@@ -298,11 +298,8 @@ def needs_nodes(view, now, sort="oldest"):
         bits = []
         if x.get("gone"):
             bits.append(("not running", DIM))
-        elif x["stuck"] is None:
-            if x["r"]["live"] and x["r"]["state"] in NEEDS_STATES:
-                bits.append((x["r"]["state"], RED))
-            else:
-                bits.append(session_state(x))      # a stuck session says so below, with its age
+        elif x["stuck"] is None and not x.get("prompt_hidden"):
+            bits.append(session_state(x))
         if x["stuck"] is not None:
             bits.append(("stuck on a prompt %s" % ago(x["stuck"]), RED))
         elif x["helper_stuck"]:
@@ -381,13 +378,16 @@ def filtered_needs(view, choice):
         if not matches[choice]:
             continue
         row = dict(x)
+        if choice not in ("blocked", "urgent"):
+            # Removing a prompt from the filter must not relabel a waiting session as idle.
+            row.update(prompt_hidden=x["stuck"] is not None, stuck=None, helper_stuck=[], silent=None)
         kinds = {"urgent": {"overdue"}, "overdue": {"overdue"}, "due today": {"today"},
                  "blocked": set(), "questions": set(),
                  "to-dos": set(TASK_KINDS)}[choice]
         row["tasks"] = [t for t in x["tasks"] if t["kind"] in kinds]
         if choice != "questions":
-            for field in ("qs", "q_helpers", "q_keys", "q_tell"):
-                row[field] = []
+            for key in ("qs", "q_helpers", "q_keys", "q_tell"):
+                row[key] = []
         rows.append(row)
     return dict(view, for_you=rows)
 
@@ -588,15 +588,16 @@ def _prompt_count(row):
 
 
 def breakdown(needs=(), todos=(), sessions=(), now=None):
-    """Per-kind item counts for a group header: {prompt, question, overdue, today, todo}.
+    """Per-kind item counts for a group header: {prompt, silent, question, overdue, today, todo}.
 
     `needs` counts Needs-you session rows (prompts, questions, and tasks deduplicated by id; undated
-    counts as todo). `sessions` counts prompts and questions on Sessions rows. `todos` counts timeline
+    counts as todo). `sessions` counts prompts, silent sessions and questions on Sessions rows. `todos` counts timeline
     rows (`red` overdue, due today today, the rest todo)."""
     counts = dict.fromkeys(BREAKDOWN_KINDS, 0)
     seen_tasks = set()
     for x in needs:
         counts["prompt"] += _prompt_count(x)
+        counts["silent"] += int(x.get("silent") is not None)
         counts["question"] += len(x["qs"])
         for t in x["tasks"]:
             tid = t["id"]
@@ -611,6 +612,7 @@ def breakdown(needs=(), todos=(), sessions=(), now=None):
                 counts["todo"] += 1
     for x in sessions:
         counts["prompt"] += _prompt_count(x)
+        counts["silent"] += int(x.get("silent") is not None)
         counts["question"] += len(x["qs"])
     if todos:
         today = datetime.fromtimestamp(now, LOCAL_TZ).date() if now is not None else datetime.now(LOCAL_TZ).date()
@@ -632,11 +634,13 @@ def _count_parts(counts):
         return None
 
     def style_of(k):
-        return RED if k in ("prompt", "overdue") else ""
+        return RED if k in ("prompt", "silent", "overdue") else ""
 
     def label_f1(k, n):
         if k == "prompt":
             return plural(n, "prompt")
+        if k == "silent":
+            return "%d silent" % n
         if k == "question":
             return plural(n, "question")
         if k == "overdue":
@@ -646,7 +650,7 @@ def _count_parts(counts):
         return plural(n, "to-do")
 
     def label_f2(k, n):
-        return "%d %s" % (n, {"prompt": "stuck", "question": "q", "overdue": "overdue",
+        return "%d %s" % (n, {"prompt": "stuck", "silent": "silent", "question": "q", "overdue": "overdue",
                               "today": "today", "todo": "to-do"}[k])
 
     f1, f2, f3 = [], [], []
@@ -683,7 +687,7 @@ def _group_head_forms(group, counts, sessions=None):
 
 def session_counts(view, now):
     """{session ident: per-kind counts} for each top-level session row, by the Sessions tab's rule: its
-    prompts (helpers' included) and questions, and the to-dos whose first report is its own."""
+    prompts (helpers' included), silence and questions, and the to-dos whose first report is its own."""
     todos = timeline_rows(view["timeline"])
     out = {}
     for x in view["rows"]:

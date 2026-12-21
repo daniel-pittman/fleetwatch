@@ -11,7 +11,7 @@ from unittest import mock
 import test_app  # noqa: F401  (isolates configuration before fleetwatch loads)
 import standin
 from waiting import settle
-from fleetwatch import app as fapp, data, holds, iterm, jump, procbind, resume, send, views
+from fleetwatch import app as fapp, config, data, holds, iterm, jump, procbind, prune, resume, send, views
 
 
 NAME = "Archive Helper"
@@ -82,6 +82,22 @@ class ParkedFixture:
 
 
 class ParkedSessionTests(unittest.TestCase):
+    def test_unnamed_job_does_not_hide_its_named_terminal(self):
+        fixture = ParkedFixture(background=False)
+        self.addCleanup(fixture.close)
+        fixture.reg(BACKGROUND, fixture.background_pid, "bg", "busy", name=None, jobId=JOB)
+        self.assertEqual([r["sessionId"] for r in fixture.records()], [INTERACTIVE])
+
+    def test_prune_keeps_terminal_status_even_under_a_previous_name(self):
+        fixture = ParkedFixture()
+        self.addCleanup(fixture.close)
+        fixture.transcript()
+        with open(os.path.join(fixture.paths["status"], "interactive.json"), "w") as fh:
+            json.dump({"session": "Earlier name", "sessionId": INTERACTIVE, "updated": standin.iso(-864000)}, fh)
+        plan = prune.make_plan(fixture.paths, standin.NOW, fixture.records(), config.default_prune(), True)
+        self.assertEqual(plan.left["live"], 2)
+        self.assertFalse(plan.candidates)
+
     def test_linked_pair_has_background_data_and_interactive_target(self):
         fixture = ParkedFixture()
         try:
@@ -159,6 +175,12 @@ class ParkedSessionTests(unittest.TestCase):
             snap = fixture.snapshot()
             self.assertEqual(len(snap.view["rows"]), 1)
             self.assertIn("Archive the draft?", [q[0] for q in snap.view["rows"][0]["qs"]])
+            item = snap.view["timeline"]["buckets"]["no_date"][0]
+            for address in (item["owners"][0][1], snap.view["rows"][0]["q_tell"][-1]):
+                tty, reason, writer = snap.send_target(*address)
+                self.assertEqual((tty, reason), (TTY, None))
+                self.assertEqual((writer["sessionId"], writer["pid"], writer["state"]),
+                                 (INTERACTIVE, fixture.interactive_pid, "idle"))
             self.assertIn("Review the draft", [i["what"] for i in snap.view["timeline"]["buckets"]["no_date"]])
             item = next(i for i in data.session_upcoming(
                 {"remind": ["Review the draft"]}, NAME, []) if i["what"] == "Review the draft")
@@ -170,6 +192,36 @@ class ParkedSessionTests(unittest.TestCase):
             self.assertIn(key, memory.items)
         finally:
             fixture.close()
+
+    def test_terminal_item_send_uses_writer_and_refuses_a_reassigned_pid(self):
+        fixture = ParkedFixture()
+        self.addCleanup(fixture.close)
+        fixture.reg(INTERACTIVE[:9] + "9999-4999-8999-999999999999", standin.DEAD_PID, "interactive", "idle")
+        with open(os.path.join(fixture.paths["status"], "interactive.json"), "w") as fh:
+            json.dump({"session": NAME, "sessionId": INTERACTIVE, "updated": standin.iso(-60),
+                       "questions": ["Archive the draft?"]}, fh)
+
+        async def go():
+            app = fapp.FleetwatchApp(fixture.snapshot, interval=3600, paths=fixture.paths)
+            async with app.run_test(size=(80, 24)) as pilot:
+                await settle(pilot, lambda: app.refreshes, "board load")
+                await pilot.press("e")
+                app.current.move_to(next(k for k, n in app.current._by_key.items()
+                                         if n.question and "Archive the draft?" in n.head.plain))
+                await pilot.press("t")
+                box = app.screen
+                self.assertEqual(box.where, "ttys088 · 11111111-1")
+                self.assertEqual(box.deliver("Review"), (True, ""))
+                typed.assert_called_once_with(TTY, "Review")
+                os.remove(os.path.join(fixture.paths["sessions"], INTERACTIVE + ".json"))
+                fixture.reg("another-session", fixture.interactive_pid, "interactive", "idle", parkedJobId=JOB)
+                self.assertFalse(box.deliver("Retry")[0])
+                typed.assert_called_once()
+
+        with mock.patch.object(send, "terminal_problem", return_value=None), \
+                mock.patch.object(iterm, "type_into_tty", return_value=(True, "")) as typed, \
+                mock.patch.object(iterm, "submit_tty", return_value=(True, "")):
+            asyncio.run(go())
 
     def test_helper_of_interactive_pid_rolls_into_merged_row(self):
         fixture = ParkedFixture()
@@ -249,6 +301,11 @@ class ParkedSessionTests(unittest.TestCase):
                 resume._refuse_if_held(entry, fixture.paths)
             self.assertEqual(caught.exception.kind, "live")
             self.assertIn("still running", str(caught.exception))
+            with mock.patch.object(iterm, "jump_context", return_value=fixture.snapshot().jump), \
+                    mock.patch.object(iterm, "jump_to_tty", return_value=(True, "")) as raised:
+                for answer in ("n", "y"):
+                    self.assertEqual(resume._offer_jump(caught.exception, io.StringIO(), lambda _: answer), 3)
+                raised.assert_called_once_with(TTY)
             out = io.StringIO()
             with mock.patch.object(data, "default_paths", return_value=fixture.paths), \
                     mock.patch.object(resume, "exec_here") as launch, mock.patch("sys.stdout", out):

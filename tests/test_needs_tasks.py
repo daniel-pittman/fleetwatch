@@ -276,7 +276,7 @@ class NeedsFilterModelTests(unittest.TestCase):
         self.assertEqual(len(original["tasks"]), 2)
         self.assertEqual(len(original["qs"]), 1)
 
-    def test_stuck_wording_and_sort_are_stable_in_each_matching_filter(self):
+    def test_only_prompt_filters_keep_prompt_details_and_sort_priority(self):
         e = Env()
         for name, sid, state in (("A Normal", "n1", "idle"), ("Z Prompt", "p1", "waiting"),
                                  ("Helper Owner", "h1", "idle")):
@@ -288,11 +288,22 @@ class NeedsFilterModelTests(unittest.TestCase):
                          {"what": "Undated task", "yours": True}])
         view = view_of(e)
         helper_owner = next(x for x in view["for_you"] if x["name"] == "Helper Owner")
+        helper_owner.update(silent=60, quiet=15)
         helper_owner["helper_stuck"] = [({"name": "Widget Helper", "sessionId": "child1"}, 60)]
         for choice in ("urgent", "overdue", "due today", "blocked", "questions", "to-dos", "all"):
             filtered = views.filtered_needs(view, choice)
             for sort in ("oldest", "count", "recent", "name"):
                 nodes = views.needs_nodes(filtered, NOW, sort)
+                if choice not in ("all", "urgent", "blocked"):
+                    if sort == "name":
+                        self.assertEqual(nodes[0].session, "A Normal")
+                    for node in nodes:
+                        self.assertNotIn("stuck", node.head.plain)
+                        self.assertNotIn("silent", node.head.plain)
+                        self.assertFalse(any(c.helper or "no status" in c.head.plain for c in node.children))
+                        if node.session == "Z Prompt":
+                            self.assertNotIn("idle", node.head.plain)
+                    continue
                 self.assertEqual({n.session for n in nodes[:2]}, {"Helper Owner", "Z Prompt"},
                                  (choice, sort))
                 by_name = {n.session: n for n in nodes}

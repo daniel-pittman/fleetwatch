@@ -2,27 +2,25 @@
 import asyncio
 import os
 import sys
-import tempfile
 import unittest
 from datetime import datetime
 
 from textual.app import App
 
-_CONFIG = tempfile.TemporaryDirectory()
-os.environ["FLEETWATCH_CONFIG_DIR"] = _CONFIG.name
-os.environ.setdefault("FLEETWATCH_NO_MIGRATE", "1")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from fleetwatch import app as fapp, data, holds  # noqa: E402
 from waiting import settle  # noqa: E402
 
 
 class PickerHost(App):
-    def __init__(self, now, due=None, clock=None):
+    def __init__(self, now, due=None, clock=None, allow_today=False):
         super().__init__()
+        self.allow_today = allow_today
         self.now, self.due, self.clock, self.chosen = now, due, clock or (lambda: now), None
 
     def on_mount(self):
-        self.push_screen(fapp.SnoozeScreen("Review draft", self.now, self.due, clock=self.clock), self._chosen)
+        self.push_screen(fapp.SnoozeScreen("Review draft", self.now, self.due, clock=self.clock,
+                                          allow_today=self.allow_today), self._chosen)
 
     def _chosen(self, value):
         self.chosen = value
@@ -32,13 +30,26 @@ class PickerPilotTests(unittest.TestCase):
     def now(self, year=2026, month=12, day=7):
         return datetime(year, month, day, 12, tzinfo=data.LOCAL_TZ).timestamp()
 
-    def drive(self, now, steps, due=None, clock=None, size=(80, 24)):
+    def drive(self, now, steps, due=None, clock=None, size=(80, 24), allow_today=False):
         async def go():
-            host = PickerHost(now, due, clock)
+            host = PickerHost(now, due, clock, allow_today)
             async with host.run_test(size=size) as pilot:
                 await settle(pilot, lambda: isinstance(host.screen, fapp.SnoozeScreen), "picker")
                 return await steps(host, pilot)
         return asyncio.run(go())
+
+    def test_preview_click_and_tab_keep_the_date_input_focused(self):
+        async def steps(host, pilot):
+            await pilot.press("end", "enter")
+            box = host.screen.query_one("#when")
+            await pilot.click("#problem")
+            await pilot.press("3", "d")
+            self.assertEqual(box.value, "3d")
+            await pilot.press("tab")
+            self.assertTrue(box.has_focus)
+            await pilot.press("escape", "escape")
+            self.assertIsNone(host.chosen)
+        self.drive(self.now(), steps)
 
     def test_typed_view_shows_input_and_problem_in_small_pane(self):
         async def steps(host, pilot):
@@ -105,12 +116,7 @@ class PickerPilotTests(unittest.TestCase):
         current = [self.now(2026, 12, 7)]
 
         async def steps(host, pilot):
-            screen = host.screen
             current[0] = self.now(2026, 12, 8)
-            await pilot.press("1")
-            self.assertIsNone(host.chosen)
-            self.assertEqual(screen.today.isoformat(), "2026-12-08")
-            self.assertIn("day changed", str(screen.query_one("#notice").render()))
             await pilot.press("1")
             await settle(pilot, lambda: host.chosen is not None, "new preset dismissal")
             return host.chosen
@@ -128,8 +134,33 @@ class PickerPilotTests(unittest.TestCase):
             await pilot.press("enter")
             self.assertIsNone(host.chosen)
             self.assertEqual(screen.mode, "typed")
-            self.assertIn("day changed", str(screen.query_one("#notice").render()))
+            self.assertIn("after today", str(screen.query_one("#problem").render()))
         self.drive(self.now(), steps, clock=lambda: current[0], size=(80, 12))
+
+    def test_relative_preview_follows_midnight_without_another_keystroke(self):
+        current = [self.now()]
+
+        async def steps(host, pilot):
+            await pilot.press("d", "3", "d")
+            preview = host.screen.query_one("#problem")
+            self.assertIn("Thu Dec 10", str(preview.render()))
+            current[0] = self.now(day=8)
+            await settle(pilot, lambda: "Fri Dec 11" in str(preview.render()), "updated preview")
+            await pilot.press("enter")
+            return host.chosen
+        self.assertEqual(self.drive(self.now(), steps, clock=lambda: current[0]),
+                         holds.day_start(datetime(2026, 12, 11).date()))
+
+    def test_first_typed_submit_after_midnight_uses_the_new_day(self):
+        current = [self.now()]
+
+        async def steps(host, pilot):
+            await pilot.press("d", "3", "d")
+            current[0] = self.now(day=8)
+            await pilot.press("enter")
+            return host.chosen
+        self.assertEqual(self.drive(self.now(), steps, clock=lambda: current[0]),
+                         holds.day_start(datetime(2026, 12, 11).date()))
 
     def test_each_preset_shortcut_picks_local_day_start(self):
         for key, expected in (("1", "2026-12-08"), ("2", "2026-12-09"),
@@ -177,6 +208,17 @@ class PickerPilotTests(unittest.TestCase):
             await pilot.press("escape")
             return host.chosen
         self.assertIsNone(self.drive(self.now(2027, 1, 30), steps))
+
+    def test_due_date_accepts_today_by_word_or_date(self):
+        for value in ("today", "20261207", "2026-12-07"):
+            async def steps(host, pilot):
+                await pilot.press("d", *value)
+                self.assertIn("Mon Dec 7", str(host.screen.query_one("#problem").render()))
+                await pilot.press("enter")
+                return host.chosen
+            with self.subTest(value=value):
+                self.assertEqual(self.drive(self.now(), steps, allow_today=True),
+                                 holds.day_start(datetime(2026, 12, 7).date()))
 
     def test_typed_preview_and_submit(self):
         async def steps(host, pilot):

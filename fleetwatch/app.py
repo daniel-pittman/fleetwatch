@@ -72,8 +72,8 @@ HELP_KEYS = [
     ("G", "group every tab by project folder, or ungroup; on To-dos, cycle by day, by project folder and "
           "no groups"),
     ("m", "move the highlighted session to another group"),
-    ("S", "snooze the highlighted to-do: 1/2/3 days, w one week, m next Monday, c calendar, or a typed "
-          "date; it comes back by itself; writes to its status file when the item has an owner"),
+    ("S", "snooze the highlighted to-do: 1/2/3 days, w one week, m next Monday, c calendar, d type "
+          "a date; it comes back by itself; writes to its status file when the item has an owner"),
     ("x", "mark the highlighted to-do done; it stays hidden until cleared; writes to its status file "
           "when the item has an owner"),
     ("v", "convert the highlighted question to a dated to-do with the date picker, or raise a to-do "
@@ -99,10 +99,12 @@ HELP_NOTES = [
     "otherwise they are held locally.",
     "Snooze calendar: Monday first; arrow keys move one day or week, PgUp/PgDn move a month, t returns "
     "to tomorrow, Enter picks, Esc returns to the list, and a click picks a day. Today and earlier are "
-    "dimmed and cannot be picked. * marks the item's due date. Typed dates: YYYY-MM-DD, 3d, 2w, fri or friday, dec 15 "
+    "dimmed and cannot be picked. * marks the item's due date. Press d to type a date. Try tomorrow, "
+    "today (due dates only), YYYY-MM-DD, YYYYMMDD, 3d, 2w, fri or friday, dec 15 "
     "or 15 dec, 12/15 (US month/day), or 15 (this or next month; clamps in short months).",
-    "Group headers show nonzero counts of what needs you: prompts, questions, overdue, due today and other "
-    "to-dos. In a narrow terminal those shorten to ! prompt, ? question, ⏰ overdue, ◷ due today and ✎ to-do.",
+    "Group headers show nonzero counts of what needs you: prompts, silent sessions, questions, overdue, "
+    "due today and other to-dos. In a narrow terminal those shorten to ! prompt, ~ silent, "
+    "? question, ⏰ overdue, ◷ due today and ✎ to-do.",
     "Sessions shows the last persona check. The Personas section on Needs you flags live sessions whose "
     "last check failed or is older than three times their cadence. Enter jumps to the session and t opens Tell.",
 ]
@@ -121,7 +123,7 @@ HELP_SETTINGS = [
     ("R", "reset all: remove every option the tab manages after naming them (asks first); other lines of "
           "settings.toml, comments and order stay as they are"),
     ("p", "preview: what the option does now; Ctrl-T types exactly the review message, and name suffixes "
-          "show some session names on the board"),
+          "show how names look on Your to-dos and in --once timelines"),
     ("*", "beside an option whose value differs from its default"),
 ]
 HELP_HOTKEY = [("Ctrl-Shift-F", "hides this window; q quits fleetwatch; a resume always opens a new window")]
@@ -279,10 +281,13 @@ class Snapshot:
         # name the first of two wins, and a helper falls back to its parent.
         self.send_records = {}
         for rows in list(self.sections.values()) + [stale]:
-            for r in rows:
-                found = self.send_records.setdefault(r.get("sessionId"), [])
-                if not any(r is x for x in found):
-                    found.append(r)
+            for row in rows:
+                for r in (row, row.get("terminal_record")):
+                    if r is None:
+                        continue
+                    found = self.send_records.setdefault(r.get("sessionId"), [])
+                    if not any(r is x for x in found):
+                        found.append(r)
         self.grouping = views.Grouping(
             {x["name"]: self.groups.of(x["name"], x["r"]["cwd"], x["r"]["sessionId"]) for x in self.view["rows"]},
             self.groups.names(), fallback=lambda name: self.groups.of(
@@ -560,7 +565,7 @@ class FoldList(ScrollView, can_focus=True):
         width = self.scrollable_content_region.width or event.size.width
         if width != self._width:
             self._width = width
-            if self.nodes:
+            if self.loaded:
                 self._layout()
                 self._repaint()
 
@@ -817,7 +822,7 @@ class DetailScreen(ModalScreen):
 
 
 class CalendarDays(Static):
-    """Six Monday-first weeks, with four cells per day for click targeting."""
+    """The month's Monday-first weeks, with four cells per day for click targeting."""
 
     can_focus = True
 
@@ -877,16 +882,15 @@ class SnoozeScreen(ModalScreen):
 
     def _options(self):
         today = (("0", "today", 0),) if self.allow_today else ()
-        self.options = tuple((key, label, self.today + timedelta(days=days))
-                             for key, label, days in today + (("1", "1 day", 1), ("2", "2 days", 2),
-                                                              ("3", "3 days", 3), ("w", "1 week", 7))) + (
+        presets = today + (("1", "tomorrow", 1), ("2", "in 2 days", 2),
+                           ("3", "in 3 days", 3), ("w", "in 1 week", 7))
+        return tuple((key, label, self.today + timedelta(days=days)) for key, label, days in presets) + (
             ("m", "next Monday", holds.next_monday(self.now)),)
-        return self.options
 
     def _choice_options(self):
         return [Option(Text("%s  %s · %s" % (key, label, d.strftime("%a %b %-d"))), id=key)
                 for key, label, d in self.options] + [Option("c  pick on a calendar…", id="calendar"),
-                                                      Option("a date…", id="typed")]
+                                                      Option("d  type a date…", id="typed")]
 
     def compose(self):
         with VerticalScroll(id="picker"):
@@ -899,33 +903,36 @@ class SnoozeScreen(ModalScreen):
                 yield Static("←/→ day  ↑/↓ week  PgUp/PgDn month", id="calendar_help")
                 yield Static("t tomorrow  Enter pick  Esc list", id="calendar_close")
             with Vertical(id="typed"):
-                yield Input(placeholder="YYYY-MM-DD, 3d, fri, dec 15, 12/15 (US), 15", id="when")
+                examples = ("today, " if self.allow_today else "") + "tomorrow, YYYY-MM-DD, YYYYMMDD, 3d, fri"
+                yield Input(placeholder=examples, id="when")
                 yield Static("", id="problem")
             yield Static("", id="notice")
 
     def on_mount(self):
+        self.query_one("#picker").can_focus = False
         self.query_one("#typed").display = False
         self.query_one("#calendar").display = False
         self.query_one("#notice").display = False
         self.query_one("#choices", OptionList).focus()
+        self.set_interval(1, self._sync_day)
 
     def on_option_list_option_selected(self, event):
         event.stop()
+        self._sync_day()
         if event.option.id == "typed":
-            self.mode = "typed"
-            self.query_one("#choices").display = False
-            self.query_one("#typed").display = True
-            box = self.query_one("#when", Input)
-            box.focus()
-            self._preview(box.value)
+            self.open_typed()
         elif event.option.id == "calendar":
             self.open_calendar()
         else:
             self.pick(next(day for key, _label, day in self.options if key == event.option.id))
 
     def on_key(self, event):
+        self._sync_day()
         if self.mode == "list" and event.key in {key for key, _label, _day in self.options}:
             self.pick(next(day for key, _label, day in self.options if key == event.key))
+            event.stop()
+        elif self.mode == "list" and event.key == "d":
+            self.open_typed()
             event.stop()
         elif self.mode == "list" and event.key == "c":
             self.open_calendar()
@@ -949,6 +956,14 @@ class SnoozeScreen(ModalScreen):
             self.draw_calendar()
             event.stop()
 
+    def open_typed(self):
+        self.mode = "typed"
+        self.query_one("#choices").display = False
+        self.query_one("#typed").display = True
+        box = self.query_one("#when", Input)
+        box.focus()
+        self._preview(box.value)
+
     def open_calendar(self):
         self.mode = "calendar"
         self.query_one("#choices").display = False
@@ -966,23 +981,31 @@ class SnoozeScreen(ModalScreen):
 
     def calendar_pick(self, day):
         if day is not None:
+            self._sync_day()
             self.pick(day)
 
-    def pick(self, day):
+    def _sync_day(self):
+        """Refresh idle previews and resolve shortcuts against the day of the actual selection."""
         now = self.clock()
         today = datetime.fromtimestamp(now, holds.LOCAL_TZ).date()
-        if today != self.today:
-            self.now, self.today = now, today
-            self._options()
-            choices = self.query_one("#choices", OptionList)
-            choices.clear_options()
-            choices.add_options(self._choice_options())
-            self.selected = max(self.selected, self.earliest())
-            self.month = self.selected.replace(day=1)
-            self.draw_calendar()
-            self.query_one("#notice", Static).update("The day changed. %s." % self.choose())
-            self.query_one("#notice").display = True
+        if today == self.today:
             return
+        self.now, self.today = now, today
+        self.options = self._options()
+        choices = self.query_one("#choices", OptionList)
+        highlighted = choices.highlighted
+        choices.clear_options()
+        choices.add_options(self._choice_options())
+        choices.highlighted = highlighted
+        self.selected = max(self.selected, self.earliest())
+        self.month = self.selected.replace(day=1)
+        self.query_one("#notice").display = False
+        if self.mode == "calendar":
+            self.draw_calendar()
+        elif self.mode == "typed":
+            self._preview(self.query_one("#when", Input).value)
+
+    def pick(self, day):
         if day < self.earliest():
             self.query_one("#notice", Static).update(self.choose() + ".")
             self.query_one("#notice").display = True
@@ -990,24 +1013,25 @@ class SnoozeScreen(ModalScreen):
         self.dismiss(holds.day_start(day))
 
     def on_input_changed(self, event):
+        self._sync_day()
         self._preview(event.value)
 
     def _preview(self, value):
         try:
-            day = holds.parse_date(value, self.now)
+            day = holds.parse_picker_date(value, self.now, allow_today=self.allow_today)
             message = Text("→ " + day.strftime("%a %b %-d" + (" %Y" if day.year != self.today.year else "")))
         except ValueError as exc:
+            day = None
             message = Text(str(exc), style="bold")
         self.query_one("#problem", Static).update(message)
+        return day
 
     def on_input_submitted(self, event):
         event.stop()
-        try:
-            day = holds.parse_date(event.value, self.now)
-        except ValueError as exc:
-            self.query_one("#problem", Static).update(Text(str(exc), style="bold"))
-            return
-        self.pick(day)
+        self._sync_day()
+        day = self._preview(event.value)
+        if day is not None:
+            self.pick(day)
 
     def action_cancel(self):
         if self.mode in ("calendar", "typed"):
@@ -1413,7 +1437,7 @@ class NeedsFilterScreen(ModalScreen):
 
     DEFAULT_CSS = """
     NeedsFilterScreen { align: center middle; }
-    NeedsFilterScreen #picker { width: 48; max-width: 90%; height: auto; max-height: 90%;
+    NeedsFilterScreen #picker { width: 60; max-width: 90%; height: auto; max-height: 90%;
                                 border: round $primary; padding: 0 1; background: $surface; }
     NeedsFilterScreen OptionList { height: auto; max-height: 10; border: none; padding: 0; }
     """
@@ -1695,7 +1719,7 @@ class SettingEditScreen(ModalScreen):
 
 
 class SettingListScreen(ModalScreen):
-    """Edit a list option, one entry per line, with a preview of the session names on the board as the
+    """Edit a list option, one entry per line, with a preview of the session names on Your to-dos as the
     entries would trim them. Ctrl-S saves a valid list, Esc cancels. `save(text)` and its results are the
     same as SettingEditScreen's; `names` are the session names to preview."""
 
@@ -1733,7 +1757,7 @@ class SettingListScreen(ModalScreen):
         if reason:
             body.append("No preview until every word is valid.", style="dim")
         else:
-            body.append("On the board now:\n", style="dim")
+            body.append("Session names on Your to-dos and in --once timelines:\n", style="dim")
             lines = views.name_preview(self.names, self.opt.parse(text)[0])
             for before, after, trimmed in lines:
                 body.append("  %s" % before)
@@ -2112,7 +2136,8 @@ class FleetwatchApp(ReviewGate, App):
             room = self.size.width - 2
             shown = next((h for h in (snap.header, snap.header_mid) if h.cell_len <= room), snap.header_short)
             if self.active == 0 and self.needs_filter != "all":
-                shown = Text("Needs you · " + self.needs_filter_summary(), style="bold", no_wrap=True)
+                shown = Text("Needs you · " + self.needs_filter_summary(), style="bold",
+                             no_wrap=True, overflow="ellipsis")
                 warnings = len({data.clean(w) for w in snap.warnings})
                 if warnings:
                     shown.append(" · " + data.plural(warnings, "warning"), style="yellow")
@@ -3056,7 +3081,7 @@ class FleetwatchApp(ReviewGate, App):
             return None
         about = " ".join(node.head.plain[node.hang:].split()) if question is not None else None
         self.push_screen(
-            SendScreen(name, send_where(tty, sid), resume.short_folder(rec.get("cwd"), 70),
+            SendScreen(name, send_where(tty, sid, self.snapshot.send_records), resume.short_folder(rec.get("cwd"), 70),
                        lambda text: send.deliver(name, pid, sid, tty, text, paths,
                                                  **({"terminal_pid": rec["terminal_pid"], "job_id": rec["job_id"]}
                                                     if rec.get("terminal_pid") is not None else {})), about, check),
@@ -3526,11 +3551,14 @@ class FleetwatchApp(ReviewGate, App):
         owners = [self.holds.owners.get(key) for key in keys]
         sessions = {owner[:2] if owner else ("key", key) for key, owner in zip(keys, owners)}
         if len(sessions) > 1:
-            self.say("this row combines %d sessions' items; convert from that session or with "
-                     "fleetwatch status" % len(sessions))
+            self.say("this row combines %d sessions' items. Use Needs you or fleetwatch status." % len(sessions))
             return
         if len(keys) > 1:
-            self.say("this row combines %d items; convert one with fleetwatch status" % len(keys))
+            self.say("this row combines %d items. Use fleetwatch status todo to-question ID." % len(keys))
+            return
+        # An item without an ID uses its legacy content key as its only hold key.
+        if keys and self.holds.aliases.get(keys[0]) == keys[0]:
+            self.say("v needs a to-do ID. Ask the session to report this item with an ID.")
             return
         if not keys or owners[0] is None:
             self.say("could not identify the to-do's owning status file")

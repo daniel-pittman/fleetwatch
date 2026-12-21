@@ -100,6 +100,20 @@ class NeedsFilterTests(unittest.TestCase):
                 self.assertEqual(app.needs_filter, "all")
         asyncio.run(go())
 
+    def test_blocked_current_label_fits_one_line(self):
+        async def go():
+            app = self.app()
+            async with app.run_test(size=(80, 24)) as pilot:
+                await boot(app, pilot)
+                await self.choose(app, pilot, "b")
+                await pilot.press("f")
+                choices = app.screen.query_one("#choices")
+                self.assertIn("(current)", str(choices.get_option("b").prompt))
+                self.assertEqual(choices.virtual_size.height, choices.option_count)
+                await pilot.press("escape")
+                self.assertEqual(app.needs_filter, "blocked")
+        asyncio.run(go())
+
     def test_empty_escape_restart_and_other_tabs(self):
         async def go():
             app = self.app()
@@ -164,6 +178,7 @@ class NeedsFilterTests(unittest.TestCase):
                 app.say("sample status")
                 await self.choose(app, pilot, "q")
                 self.assertIn("1 warning", self.header(app))
+                self.assertEqual(app.query_one("#top").content.overflow, "ellipsis")
                 self.assertEqual(app.status_text, "sample status")
                 self.assertIn("sample status", app.query_one("#status", fapp.Static).render().plain)
                 self.assertIn("b blocked (stuck on a prompt)", dict(fapp.HELP_KEYS)["f"])
