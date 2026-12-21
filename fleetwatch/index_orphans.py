@@ -121,7 +121,8 @@ def sync(doc, prior, taken, aside, stamp):
             if _managed(item, history) and item not in (doc.get("questions") or []):
                 doc.setdefault("questions", []).append(item)
         return ["could not check index ownership. Run fleetwatch index status to check"]
-    ages = {item["id"]: item.get("since", stamp) for item in existing if _managed(item, history)}
+    managed_existing = {item["id"]: item for item in existing if _managed(item, history)}
+    ages = {ident: item.get("since", stamp) for ident, item in managed_existing.items()}
     questions = [item for item in doc.get("questions") or [] if not _managed(item, history)]
     warnings = []
     for name, old in owners.items():
@@ -129,7 +130,10 @@ def sync(doc, prior, taken, aside, stamp):
         text = _advice(name, entry.get("group", "?"), old, new)
         ident = _question_id(name, old)
         questions.append({"id": ident, "q": text, "since": ages.get(ident, stamp), "via": "index-advisory"})
-        if old in changed:
+        prior_text = managed_existing.get(ident, {}).get("q")
+        if prior_text and prior_text != text:
+            warnings.append("updated index ownership advisory: %s" % prior_text)
+        if old in changed or (prior_text and prior_text != text):
             warnings.append(text)
     if questions or "questions" in doc:
         doc["questions"] = questions
