@@ -446,13 +446,13 @@ Tab 6 lists the options the board can change for you, so you need not find the f
 | Opening tab | `[board] start_tab` | `needs` | the tab the board opens on: `needs`, `todos`, `sessions`, `resume`, `indexes` or `settings`; read when the board starts |
 | Refresh interval | `[board] interval` | `5` | seconds between refreshes, 1 to 3600; read on every refresh; the `--interval` flag wins |
 | To-do look-ahead | `[board] horizon_days` | `all` | hides dated to-dos due more than this many days out on Your to-dos, rows and counts alike: a whole number of days, 1 to 3650, or `all`; overdue, due-today and undated items never hide; the To-dos tab's sort line says how many are hidden; read on every refresh; `--once` and `--json` keep their own `--horizon` window |
-| Name suffixes | `[board] name_suffixes` | none | words cut from the end of session names; display only (see Settings) |
+| Name suffixes | `[board] name_suffixes` | none | words hidden at the end of session names on Your to-dos and in `--once` timelines (see Settings) |
 
 - **Enter** opens a box holding the current value. It checks the value as you type and shows why one is refused (for the review message: a line break, a tab or another control character, an empty value, more than 2,000 characters; for a number: not a whole number or out of range); a pasted line break is refused outright. Enter saves only a valid value, and Esc leaves the file alone. Saving the default while the key is unset writes nothing, so a later release's better default still reaches you, and the option shows no star.
-- **Enter on Name suffixes** opens a small editor with one word per line. Each word must be nonempty and hold no space or control character; blank lines are ignored. Under the words, the editor previews a few session names on the board as the words would trim them. Ctrl-S saves a valid list and Esc leaves the file alone. A list whose array holds comments is refused, so an edit never drops them; edit it by hand.
+- **Enter on Name suffixes** opens a small editor with one word per line. Each word must be nonempty and hold no space or control character; blank lines are ignored. Under the words, the editor previews how a few session names would look on Your to-dos and in `--once` timelines. Ctrl-S saves a valid list and Esc leaves the file alone. A list whose array holds comments is refused, so an edit never drops them; edit it by hand.
 - **r** resets the option: after you confirm, the key is removed from the file and the default applies.
 - **R** resets everything: it names every option it will remove, asks, then removes those keys in one verified write. Keys the tab does not manage, comments, blank lines and order stay. A key held in an inline table is left alone and named.
-- **p** previews the option: for the review message, exactly the text Ctrl-T types, as the file stands now, with the warning Ctrl-T would give for a value it cannot use; for name suffixes, some session names on the board with the saved words cut.
+- **p** previews the option: for the review message, exactly the text Ctrl-T types, as the file stands now, with the warning Ctrl-T would give for a value it cannot use; for name suffixes, how the saved words shorten session names on Your to-dos and in `--once` timelines.
 
 The tab writes only the one key. Every comment, blank line, other key and the order of the file stay as they were; a key that is missing goes at the end of its table, and a missing table at the end of the file. The tab refuses to write a file that does not parse, says why under the list, and writes nothing until you fix it by hand. Before it saves, it parses the edited text again and writes only when every other setting is unchanged and the key holds exactly the new value. The write is atomic (a temporary file in the same folder, synced, then renamed over the old one), keeps the file's permissions, follows a symlinked `settings.toml` to the real file, and is refused when another program saved the file in the meantime. The tab reads the file again at every refresh, so a hand edit shows up on the next poll, and Ctrl-T reads it at every press.
 
@@ -1330,7 +1330,7 @@ interval = 5           # seconds between refreshes, 1 to 3600; --interval overri
 horizon_days = 14      # hide dated to-dos due more than this many days out, 1 to 3650, or "all" (the default); --once and --json keep --horizon
 ```
 
-The timeline names each item's session in a short column. If your session names share a trailing word, list it and the column drops it (whole words, at the end of the name, one per name, none containing a space); an edit applies at the next draw, and a value that is not a list is ignored, as is any entry that is not a single word:
+Your to-dos and the `--once` timeline show each item's session in a short column. If your session names share a trailing word, list it and the column drops it (whole words, at the end of the name, one per name, none containing a space); an edit applies at the next draw, and a value that is not a list is ignored, as is any entry that is not a single word:
 
 ```toml
 [board]

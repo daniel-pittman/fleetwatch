@@ -496,7 +496,7 @@ class SettingsBoardOptions(SettingsBase):
             return before, trimmed, refused, still_open, app.status_text
         before, trimmed, refused, still_open, said = self.open_words(steps)
         self.assertTrue(before)
-        self.assertIn("On the board now", trimmed)
+        self.assertIn("Your to-dos and in --once timelines", trimmed)
         self.assertIn("Bad Word", refused[0])
         self.assertIn("No preview", refused[1])
         self.assertTrue(still_open)

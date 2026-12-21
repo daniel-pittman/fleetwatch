@@ -123,7 +123,7 @@ HELP_SETTINGS = [
     ("R", "reset all: remove every option the tab manages after naming them (asks first); other lines of "
           "settings.toml, comments and order stay as they are"),
     ("p", "preview: what the option does now; Ctrl-T types exactly the review message, and name suffixes "
-          "show some session names on the board"),
+          "show how names look on Your to-dos and in --once timelines"),
     ("*", "beside an option whose value differs from its default"),
 ]
 HELP_HOTKEY = [("Ctrl-Shift-F", "hides this window; q quits fleetwatch; a resume always opens a new window")]
@@ -1719,7 +1719,7 @@ class SettingEditScreen(ModalScreen):
 
 
 class SettingListScreen(ModalScreen):
-    """Edit a list option, one entry per line, with a preview of the session names on the board as the
+    """Edit a list option, one entry per line, with a preview of the session names on Your to-dos as the
     entries would trim them. Ctrl-S saves a valid list, Esc cancels. `save(text)` and its results are the
     same as SettingEditScreen's; `names` are the session names to preview."""
 
@@ -1757,7 +1757,7 @@ class SettingListScreen(ModalScreen):
         if reason:
             body.append("No preview until every word is valid.", style="dim")
         else:
-            body.append("On the board now:\n", style="dim")
+            body.append("Session names on Your to-dos and in --once timelines:\n", style="dim")
             lines = views.name_preview(self.names, self.opt.parse(text)[0])
             for before, after, trimmed in lines:
                 body.append("  %s" % before)
