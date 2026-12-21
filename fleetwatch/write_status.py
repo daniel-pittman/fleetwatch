@@ -440,7 +440,7 @@ def current(folder, name, sid, sessions_dir=None, taken=None, aside=None, caller
 
     When the name's file belongs to a stopped session and the caller already has a file of its
     own (a /rename onto that name), the caller's own document wins, with the stopped file's open
-    upcoming items, questions and watches carried into it (carry()), and (sessionId, path,
+    upcoming items, questions, reminders and watches carried into it (carry()), and (sessionId, path,
     carried) goes on `aside`; the caller must move the file with set_aside() before writing, or
     the write overwrites it. Without a file of its own, the caller takes over the stopped file
     (`taken`). A live owner's file is taken over the same way when the caller is that session's
@@ -451,6 +451,9 @@ def current(folder, name, sid, sessions_dir=None, taken=None, aside=None, caller
         doc = data.load_json(target)
         if isinstance(doc, dict) and doc.get("sessionId") not in (None, sid):
             old_sid = doc["sessionId"]
+            if doc.get("session", name) != name:
+                raise StatusError("status file belongs to a differently named session (%s). "
+                                  "Use /rename to choose a distinct name" % shown(doc.get("session")), 2)
             fork = False
             if sessions_dir is None or prune.live_now({"sessions": sessions_dir}, time.time(), old_sid, ""):
                 fork = sessions_dir is not None and caller is not None \
@@ -462,6 +465,11 @@ def current(folder, name, sid, sessions_dir=None, taken=None, aside=None, caller
                 carried = carry(doc, own, stamp=stamp)
                 aside.append((ForkedSid(old_sid) if fork else old_sid, target, carried))
                 return own
+            if "upcoming" in doc and (not isinstance(doc["upcoming"], list)
+                                      or any(not isinstance(x, dict) for x in doc["upcoming"])):
+                raise StatusError("stored upcoming must be a list of objects. Repair the status file before takeover", 2)
+            if "watches" in doc:
+                doc["watches"] = _carry_watches([], doc["watches"], sid, name)
             if taken is not None:
                 taken.append(ForkedSid(old_sid) if fork else old_sid)
         return doc
@@ -474,19 +482,24 @@ def current(folder, name, sid, sessions_dir=None, taken=None, aside=None, caller
     return {} if own is None else own
 
 
-def _watch_ident(w):
-    if not isinstance(w, dict):
-        return None
-    # GitHub repository names are case-insensitive (watches.validate treats them so), so a carried watch on
-    # Example-Org/Mine and one on example-org/mine are the same watch; a source is identified by its label,
-    # compared without case for the same reason validate does, or a carried Doc beside doc fails validation.
-    if w.get("kind") == "source":
-        return "source:%s" % w["label"].lower() if isinstance(w.get("label"), str) else None
-    return "%s:%s" % (w.get("kind"), w["repo"].lower()) if isinstance(w.get("repo"), str) else None
+def _carry_watches(mine, theirs, sid=None, name=None):
+    """Keep only additions that leave the combined list runnable, with the caller's watches first."""
+    added = []
+    if isinstance(theirs, list):
+        for watch in theirs:
+            if len(mine) + len(added) >= watches.MAX_WATCHES:
+                break
+            try:
+                validate({"watches": [watch]}, sid, name)
+                watches.validate(mine + added + [watch])
+            except (StatusError, watches.WatchError):
+                continue
+            added.append(watch)
+    return added
 
 
 def carry(stopped, doc, *, stamp=None):
-    """Append the stopped document's open upcoming items, questions and watches to doc, in place.
+    """Append the stopped document's open upcoming items, questions, reminders and watches to doc, in place.
 
     Items keep their ids. Without an id, the text must match, and upcoming items also match on kind
     and due date. Both owners' recent clearance records are merged: a cleared item is never carried in, and an
@@ -536,18 +549,18 @@ def carry(stopped, doc, *, stamp=None):
             carried.setdefault(field, []).append(entry)
         if field in carried:
             doc[field] = mine
-    theirs = stopped.get("watches")
-    if isinstance(theirs, list):
-        mine = doc.get("watches") if isinstance(doc.get("watches"), list) else []
-        seen = {_watch_ident(w) for w in mine if isinstance(w, dict)}
-        for w in theirs:
-            if not isinstance(w, dict) or _watch_ident(w) in seen or len(mine) >= watches.MAX_WATCHES:
-                continue
-            seen.add(_watch_ident(w))
-            mine.append(w)
-            carried.setdefault("watches", []).append(w)
-        if "watches" in carried:
-            doc["watches"] = mine
+    reminders = doc.get("remind") if isinstance(doc.get("remind"), list) else []
+    for item in _reminder_items(stopped.get("remind")):
+        if item["what"] not in reminders:
+            reminders.append(item["what"])
+            carried.setdefault("remind", []).append(item["what"])
+    if "remind" in carried:
+        doc["remind"] = reminders
+    mine = doc.get("watches") if isinstance(doc.get("watches"), list) else []
+    added = _carry_watches(mine, stopped.get("watches"), doc.get("sessionId"), stopped.get("session"))
+    if added:
+        doc["watches"] = mine + added
+        carried["watches"] = added
     return carried
 
 
@@ -564,12 +577,15 @@ def carried_note(old_sid, carried):
     """One line naming what carry() moved from a stopped session, or None when it moved nothing."""
     parts = []
     for field, one, many in (("upcoming", "upcoming item", "upcoming items"), ("questions", "question", "questions"),
-                             ("watches", "watch", "watches")):
+                             ("remind", "reminder", "reminders"), ("watches", "watch", "watches")):
         entries = carried.get(field)
         if not entries:
             continue
         if field == "watches":
-            names = ["%s %s" % (shown(w.get("kind")), shown(w.get("repo"), 140)) for w in entries]
+            names = ["%s %s" % (shown(w.get("kind")), shown(w.get("label") if w.get("kind") == "source"
+                                                           else w.get("repo"), 140)) for w in entries]
+        elif field == "remind":
+            names = [shown(x) for x in entries]
         else:
             names = [shown(x.get("id")) if isinstance(x, dict) and x.get("id") else "(no id)" for x in entries]
         parts.append("%s (%s)" % (data.plural(len(entries), one, many), ", ".join(names)))
@@ -1029,11 +1045,9 @@ def keep_conversions(old, doc, drops):
 
 
 def _holds(entries, entry):
-    """True when entries already hold this upcoming item, question or watch (by id, else by content)."""
+    """True when entries already hold this upcoming item, question or reminder (by id, else by content)."""
     if isinstance(entry, dict) and entry.get("id"):
         return any(isinstance(x, dict) and x.get("id") == entry["id"] for x in entries)
-    if isinstance(entry, dict) and "kind" in entry and "repo" in entry and "what" not in entry:
-        return any(isinstance(x, dict) and _watch_ident(x) == _watch_ident(entry) for x in entries)
     return entry in entries
 
 
@@ -1216,15 +1230,20 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
                     carried.setdefault(field, []).extend(entries)
             dropped = max(0, dropped_watches(old, doc) - len(carried.get("watches", [])))
             for field, entries in carried.items():
+                if field == "watches":
+                    added = _carry_watches(doc.get(field, []), entries, sid, name)
+                    doc[field] = doc.get(field, []) + added
+                    for _, _, items in aside:
+                        items[field] = added
+                    continue
                 doc[field] = list(doc.get(field, [])) + [x for x in entries if not _holds(doc.get(field, []), x)]
             drops, kept_notes = keep_conversions(old, doc, args.drop)
             carry_ids(old, doc, kept_notes)
             removed_q = removed_questions(old, doc)
             removed, warnings = guard_changes(old, doc, drops, args.change,
                                               len(payload.get("upcoming", [])), "remind" in payload)
-            doc["upcoming"] = [x for x in doc.get("upcoming", []) if not x.get("done")] if "upcoming" in doc else doc.get("upcoming", [])
-            if "upcoming" not in payload and not taken and not carried.get("upcoming") and not doc["upcoming"]:
-                doc.pop("upcoming", None)
+            if "upcoming" in doc:
+                doc["upcoming"] = [x for x in doc["upcoming"] if not x.get("done")]
             if "working_on" in payload and settings.untracked_wait(doc, err=err):
                 print("fleetwatch write-status: warning: waiting on you, no to-do; add one with "
                       'fleetwatch status todo add "..." --kind checkin --due <date>', file=err)

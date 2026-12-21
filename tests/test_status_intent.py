@@ -910,6 +910,40 @@ class StatusIntent(Tree):
         self.assertIn("carried from session sid-2: 1 upcoming item (cccc3333), 1 question (dddd4444), "
                       "1 watch (pr_stale example-org/widget)", out)
 
+    def test_takeover_requires_matching_name_and_valid_stored_upcoming(self):
+        self.reg("My-Session", "sid-9", pid=300)
+        self.status("my-session.json", session="My Session", sessionId="stopped")
+        before = self.raw()
+        self.assertEqual(self.command("working-on", "New")[0], 2)
+        self.assertEqual(self.write_status({})[0], 2)
+        self.assertEqual(self.raw(), before)
+        self.reg("My Session", "sid-9", pid=300)
+        for malformed in (5, "text", [5]):
+            self.status("my-session.json", session="My Session", sessionId="stopped", upcoming=malformed)
+            before = self.raw()
+            self.assertEqual(self.write_status({})[0], 2)
+            self.assertEqual(self.raw(), before)
+        self.status("my-session.json", session="My Session", sessionId="stopped")
+        self.assertEqual(self.write_status({})[0], 0)
+        self.assertNotIn("upcoming", self.doc())
+        self.reg("My-Session", "sid-9", pid=300)
+        self.assertEqual(self.command("working-on", "New")[0], 0)
+
+    def test_rename_merges_reminders_and_caps_watches_against_payload(self):
+        self.status("my-session.json", session="My Session", sessionId="sid-9", remind=["Keep"])
+        self.reg("Alpha", "sid-9", pid=300)
+        self.status("alpha.json", session="Alpha", sessionId="stopped", remind=["Keep", "Also"],
+                    watches=[{"kind": "bad"}, {"kind": "pr_stale", "repo": "example-org/widget"}])
+        watches = [{"kind": "pr_stale", "repo": "example-org/repo%d" % n} for n in range(50)]
+        code, out, err = self.write_status({"remind": ["Keep"], "watches": watches})
+        self.assertEqual(code, 0, err)
+        saved = json.loads(Path(self.paths["status"], "alpha.json").read_text())
+        self.assertEqual(saved["remind"], ["Keep", "Also"])
+        self.assertEqual(saved["watches"], watches)
+        self.assertNotIn("example-org/widget", out)
+        self.assertIn("source rules", write_status.carried_note("stopped", {
+            "watches": [{"kind": "source", "label": "rules"}]}))
+
     def test_rename_onto_stopped_name_carries_open_items_via_status(self):
         alpha, stopped = self.rename_beta_onto_stopped_alpha()
         code, out, err = self.command("working-on", "renamed")
@@ -992,7 +1026,7 @@ class StatusIntent(Tree):
                 self.assertEqual((len(moved), len(carried)), (1, 1), lines)
                 self.assertIn("1 upcoming item (cc[2J", carried[0])
                 self.assertIn("1 question (cc[2J", carried[0])
-                self.assertIn("1 watch (pr_stale example-org/[31mwidget)", carried[0])
+                self.assertNotIn("pr_stale", carried[0])
                 self.assertNotIn("x" * 41, out)
                 self.assertNotIn("y" * 41, out)
                 with open(alpha) as fh:
