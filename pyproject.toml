@@ -45,7 +45,7 @@ Changelog = "https://github.com/daniel-pittman/fleetwatch/releases"
 fleetwatch = "fleetwatch.__main__:main"
 
 [project.optional-dependencies]
-test = ["pillow==13.0.0"]
+test = ["pillow==13.0.0", "hypothesis==6.177.1"]
 search = [
     "sentence-transformers==6.3.0",
     "transformers==5.22.2",
