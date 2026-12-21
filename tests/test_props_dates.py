@@ -64,7 +64,9 @@ class ParseDateProperties(unittest.TestCase):
     def test_today_and_tomorrow_follow_now(self, now):
         today = local_day(now)
         self.assertEqual(answer("tomorrow", now), today + timedelta(days=1))
-        self.assertEqual(answer("today", now), today)
+        with self.assertRaises(ValueError):
+            holds.parse_date("today", now)
+        self.assertEqual(holds.parse_picker_date("today", now, allow_today=True), today)
 
 
 if __name__ == "__main__":

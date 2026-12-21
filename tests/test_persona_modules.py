@@ -785,7 +785,7 @@ class PersonaTests(unittest.TestCase):
         self.assertIn("FAIL one", output)
 
     def test_readme_has_module_examples(self):
-        readme = (Path(__file__).parent.parent / "README.md").read_text()
+        readme = (Path(__file__).resolve().parents[1] / "README.md").read_text()
         section = readme.split("## Persona modules\n", 1)[1].split("## Session memory and search", 1)[0]
         for filename in ("gh_prs.py", "gh_closed_prs.py", "gh_ci_runs.py", "gh_outside_issues.py"):
             self.assertIn(f"| `{filename}` |", section)

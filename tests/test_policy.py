@@ -120,8 +120,9 @@ class PolicyTests(unittest.TestCase):
                                          io.StringIO(), install), 0)
             self.assertTrue(policy.is_enforced("other", "open"))
             self.assertEqual(policy.load().enforced_indexes["open"], ["other"])
-            self.assertEqual(policy.main(["release", "--index", "other"], io.StringIO(),
-                                         io.StringIO(), install), 0)
+            with mock.patch.object(indexes, "load_registry", side_effect=ValueError("broken registry")):
+                self.assertEqual(policy.main(["release", "--index", "other"], io.StringIO(),
+                                             io.StringIO(), install), 0)
             self.assertFalse(policy.is_enforced("other", "open"))
 
     def test_enforce_off_macos_changes_nothing(self):

@@ -640,10 +640,15 @@ def content_id(field, entry):
     return legacy_id(field, content, set())
 
 
+def item_ids(doc):
+    """To-dos and questions share one set of IDs per status file."""
+    return {item["id"] for field in ("upcoming", "questions") if isinstance(doc.get(field), list)
+            for item in doc[field] if isinstance(item, dict) and isinstance(item.get("id"), str)}
+
+
 def ensure_ids(doc):
     """Give legacy entries IDs while preserving IDs and all reader-visible fields."""
-    used = {x.get("id") for field in ("upcoming", "questions") for x in doc.get(field, [])
-            if isinstance(x, dict) and isinstance(x.get("id"), str)}
+    used = item_ids(doc)
     for field in ("upcoming", "questions"):
         if field not in doc:
             continue
@@ -1106,10 +1111,24 @@ def build_document(fields, name, session_id, now=None):
 
 
 def _document_json(doc):
-    upcoming = doc.get("upcoming")
-    if isinstance(upcoming, list):
-        doc = {**doc, "upcoming": [{k: v for k, v in item.items() if k != "yours"}
-                                  if isinstance(item, dict) else item for item in upcoming]}
+    doc = dict(doc)
+    # Reserve even IDs that occur later so a repair cannot displace another item.
+    used = item_ids(doc)
+    seen = set()
+    for field in ("upcoming", "questions"):
+        if not isinstance(doc.get(field), list):
+            continue
+        doc[field] = [dict(item) if isinstance(item, dict) else item for item in doc[field]]
+        for entry in doc[field]:
+            if not isinstance(entry, dict):
+                continue
+            if field == "upcoming":
+                entry.pop("yours", None)
+            ident = entry.get("id")
+            if isinstance(ident, str):
+                if ident in seen:
+                    entry["id"] = new_id(used)
+                seen.add(ident)
     return json.dumps(doc, indent=1, ensure_ascii=False)
 
 
