@@ -39,6 +39,7 @@ class FlakyGh(unittest.TestCase):
         self.h = harness.Home(self)
         self.modules = self.h.config / "persona-modules"
         self.modules.mkdir()
+        shutil.copy(EXAMPLES / "gh_retry.py", self.modules)
         for name in ("gh_prs.py", "gh_closed_prs.py", "gh_ci_runs.py", "gh_outside_issues.py"):
             target = self.modules / name
             shutil.copy(EXAMPLES / name, target)
