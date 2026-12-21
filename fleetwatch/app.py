@@ -564,7 +564,7 @@ class FoldList(ScrollView, can_focus=True):
         width = self.scrollable_content_region.width or event.size.width
         if width != self._width:
             self._width = width
-            if self.nodes:
+            if self.loaded:
                 self._layout()
                 self._repaint()
 

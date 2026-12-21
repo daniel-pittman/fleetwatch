@@ -405,13 +405,15 @@ class AppTests(unittest.TestCase):
         w = World(bare=True)
         self.addCleanup(w.close)
         async def go():
-            app = fapp.FleetwatchApp(w.snapshot, interval=3600)
-            async with app.run_test(size=(100, 30)) as pilot:
+            app = fapp.FleetwatchApp(w.snapshot, interval=3600, paths=w.paths)
+            async with app.run_test(size=(80, 24)) as pilot:
                 await boot(app, pilot)
+                await settle(pilot, lambda: app.resume_data is not None, "empty Resume scan")
                 for key, msg in (("1", "Nothing waiting on you"), ("2", "No to-dos for you"),
-                                 ("3", "No sessions found")):
+                                 ("3", "No sessions found"), ("4", "No custom-named session is parked or stopped"),
+                                 ("5", "No indexes are registered")):
                     await pilot.press(key)
-                    self.assertIn(msg, app.current.visible_text())
+                    self.assertIn(msg, app.current.render_line(0).text)
         run(go())
 
     def test_cursor_and_expansion_survive_a_refresh_that_adds_and_removes(self):
