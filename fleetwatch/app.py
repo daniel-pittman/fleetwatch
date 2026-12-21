@@ -102,8 +102,9 @@ HELP_NOTES = [
     "dimmed and cannot be picked. * marks the item's due date. Press d to type a date. Try tomorrow, "
     "today (due dates only), YYYY-MM-DD, YYYYMMDD, 3d, 2w, fri or friday, dec 15 "
     "or 15 dec, 12/15 (US month/day), or 15 (this or next month; clamps in short months).",
-    "Group headers show nonzero counts of what needs you: prompts, questions, overdue, due today and other "
-    "to-dos. In a narrow terminal those shorten to ! prompt, ? question, ⏰ overdue, ◷ due today and ✎ to-do.",
+    "Group headers show nonzero counts of what needs you: prompts, silent sessions, questions, overdue, "
+    "due today and other to-dos. In a narrow terminal those shorten to ! prompt, ~ silent, "
+    "? question, ⏰ overdue, ◷ due today and ✎ to-do.",
     "Sessions shows the last persona check. The Personas section on Needs you flags live sessions whose "
     "last check failed or is older than three times their cadence. Enter jumps to the session and t opens Tell.",
 ]
