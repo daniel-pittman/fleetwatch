@@ -130,9 +130,11 @@ class AllSearch(unittest.TestCase):
             self.assertEqual(self.run_search(caller, verb, "--all")[0], 2)
         self.assertEqual(self.opened, [])
         with mock.patch.object(indexes, "read_refusal", return_value="refused"):
-            code, _, err = self.run_search(caller, "lantern", "--all")
+            code, out, err = self.run_search(caller, "lantern", "--all")
         self.assertEqual(code, 3)
+        self.assertEqual(out, "")
         self.assertIn("0 indexes searched, 5 skipped", err)
+        self.assertNotIn("--index NAME", err)
         with mock.patch.object(indexes, "search_config", side_effect=lambda loc: (
                 (_ for _ in ()).throw(OSError("missing data")) if loc.name == "mine"
                 else self.config(loc))):
@@ -142,7 +144,80 @@ class AllSearch(unittest.TestCase):
             caller, "lantern", "--all", "--json")[1])], ["shared", "mine"])
         self.assertIn("index 'mine' failed: missing data", err)
         self.assertIn("1 indexes searched", err)
+        self.assertIn("1 failed", err)
         self.assertIn("[shared]", out)
+
+    def test_bad_search_config_yaml_and_non_mapping_reported_without_crashing(self):
+        caller = indexes.Caller("session", ("Alex", SID))
+        bad_cases = [
+            ("yaml-error", lambda loc: (_ for _ in ()).throw(yaml.YAMLError("bad yaml"))),
+            ("non-mapping", lambda loc: ["not", "a", "mapping"]),
+            ("empty-yaml", lambda loc: None),
+            ("bad-similarity", lambda loc: {"corpus_root": str(self.root / loc.name),
+                                            "index_path": "index/x.sqlite",
+                                            "similarity": "not-a-dict"}),
+        ]
+        for label, bad_cfg in bad_cases:
+            with self.subTest(case=label):
+                with mock.patch.object(indexes, "search_config", side_effect=lambda loc, b=bad_cfg: (
+                        b(loc) if loc.name == "mine" else self.config(loc))):
+                    code, out, err = self.run_search(caller, "lantern", "--all")
+                self.assertEqual(code, 0, err)
+                self.assertIn("index 'mine' failed:", err)
+                self.assertIn("1 indexes searched", err)
+                self.assertIn("1 failed", err)
+                self.assertIn("[shared]", out)
+        with mock.patch.object(indexes, "search_config", side_effect=yaml.YAMLError("broken")):
+            code, out, err = self.run_search(caller, "lantern", "--all")
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertIn("0 indexes searched", err)
+        self.assertIn("2 failed", err)
+
+    def test_all_option_parsing_respects_double_dash_and_option_values(self):
+        self.assertEqual(search_cmd.take_target(["--", "--all"]), (None, False, ["--", "--all"]))
+        self.assertEqual(search_cmd.take_target(["--path", "--all", "lantern"]),
+                         (None, False, ["--path", "--all", "lantern"]))
+        self.assertEqual(search_cmd.take_target(["--tag", "--all", "lantern"]),
+                         (None, False, ["--tag", "--all", "lantern"]))
+        self.assertEqual(search_cmd.take_target(["--index", "--all", "lantern"]),
+                         ("--all", False, ["lantern"]))
+        self.assertEqual(search_cmd.take_target(["--all", "--", "--all"]),
+                         (None, True, ["--", "--all"]))
+        self.assertEqual(search_cmd.take_target(["--all", "--all", "lantern"]),
+                         (None, True, ["lantern"]))
+        caller = indexes.Caller("session", ("Alex", SID))
+        with mock.patch.object(search_cmd, "run_index") as single:
+            code, _, err = self.run_search(caller, "--path", "--all", "lantern")
+        self.assertEqual(code, 0, err)
+        single.assert_called_once()
+        self.assertEqual(single.call_args.args[1], ["--path", "--all", "lantern"])
+
+    def test_all_subcommands_with_args_and_blank_query_rejected(self):
+        caller = indexes.Caller("session", ("Alex", SID))
+        for argv in (("--all", "show", "1"), ("--all", "show", "EX-0001", "--around", "2"),
+                     ("--all", "--around", "1", "show", "1"), ("--all", "build", "extra")):
+            with self.subTest(argv=argv):
+                code, out, err = self.run_search(caller, *argv)
+                self.assertEqual(code, 2)
+                self.assertEqual(out, "")
+                self.assertIn("do not take --all", err)
+                self.assertEqual(self.opened, [])
+        for blank in ("", "   "):
+            with self.subTest(query=blank):
+                code, out, err = self.run_search(caller, blank, "--all")
+                self.assertEqual(code, 2)
+                self.assertEqual(out, "")
+                self.assertIn("non-empty query", err)
+                self.assertEqual(self.opened, [])
+
+    def test_presence_hint_omitted_when_none_need_presence(self):
+        caller = indexes.Caller("session", ("Alex", SID))
+        with mock.patch.object(indexes, "is_enforced", return_value=False):
+            code, _, err = self.run_search(caller, "lantern", "--all")
+        self.assertEqual(code, 0, err)
+        self.assertIn("0 need a presence check", err)
+        self.assertNotIn("--index NAME", err)
 
     def test_no_hits_still_exits_zero(self):
         with mock.patch.object(engine, "search", return_value=engine.SearchResult(
@@ -160,8 +235,12 @@ class AllSearch(unittest.TestCase):
                                              "--tag", "topic:sample", "--provider", "codex",
                                              "--level", "20260401", "--around", "1", "--json")
         self.assertEqual(code, 0, err)
-        self.assertEqual([r["index"] for r in json.loads(out)], ["shared", "mine"])
-        self.assertEqual(json.loads(out)[1]["around"], [])
+        items = json.loads(out)
+        self.assertEqual([r["index"] for r in items], ["shared", "mine"])
+        self.assertEqual(set(items[0].keys()), set(items[1].keys()))
+        self.assertIsNone(items[0]["exchange"])
+        self.assertEqual(items[0]["around"], [])
+        self.assertEqual(items[1]["around"], [])
         for _, opts in self.options:
             self.assertEqual((opts.kind, opts.tag, opts.provider, opts.level),
                              ("doc", ["topic:sample"], ["codex"], 20260401))
