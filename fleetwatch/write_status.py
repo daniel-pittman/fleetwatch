@@ -480,8 +480,6 @@ def current(folder, name, sid, sessions_dir=None, taken=None, aside=None, caller
             if "upcoming" in doc and (not isinstance(doc["upcoming"], list)
                                       or any(not isinstance(x, dict) for x in doc["upcoming"])):
                 raise StatusError("stored upcoming must be a list of objects. Repair the status file before takeover", 2)
-            if "watches" in doc:
-                doc["watches"] = _carry_watches([], doc["watches"])
             if taken is not None:
                 taken.append(ForkedSid(old_sid) if fork else old_sid)
         return doc
@@ -1251,6 +1249,12 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
             old = current(paths["status"], name, sid, paths["sessions"], taken, aside,
                           Caller(rec, ppids, paths.get("projects")), stamp=doc["updated"],
                           replacement_watches=submitted.get("watches", []))
+            if taken and isinstance(old, dict) and "watches" in old:
+                try:
+                    watches.validate(old["watches"])
+                except watches.WatchError as exc:
+                    print("fleetwatch write-status: warning: stored watches need repair (%s)" %
+                          data.clean(exc)[:100], file=err)
             managed = [item for item in old.get("questions", [])
                        if index_orphans.managed(item, old)] if isinstance(old, dict) \
                 and isinstance(old.get("questions"), list) else []

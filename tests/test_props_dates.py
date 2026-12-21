@@ -4,16 +4,31 @@
 its own ValueError; a compact YYYYMMDD reads as YYYY-MM-DD; case and surrounding space do not
 change the answer; `today` and `tomorrow` follow the injected "now". Plan row L2-16.
 """
+import atexit
 import os
 import sys
+import tempfile
 import unittest
 from datetime import date, datetime, timedelta
+
+_CONFIG = tempfile.TemporaryDirectory()
+atexit.register(_CONFIG.cleanup)
+os.environ["FLEETWATCH_CONFIG_DIR"] = _CONFIG.name
+os.environ["FLEETWATCH_NO_MIGRATE"] = "1"
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from tests.fixtures.messy import hypo  # noqa: E402
 from tests.fixtures.messy.hypo import example, given, st  # noqa: E402
 
 from fleetwatch import holds  # noqa: E402
+
+
+class ModuleIsolation(unittest.TestCase):
+    def test_uses_private_config_without_migration(self):
+        self.assertTrue(os.environ.get("FLEETWATCH_CONFIG_DIR"))
+        self.assertEqual(os.environ.get("FLEETWATCH_NO_MIGRATE"), "1")
+        self.assertNotEqual(os.path.realpath(os.environ["FLEETWATCH_CONFIG_DIR"]),
+                            os.path.realpath(os.path.join(os.path.expanduser("~"), ".config", "fleetwatch")))
 
 # 2026-01-01 to 2035-12-31, as epoch seconds.
 NOWS = st.integers(min_value=1767225600, max_value=2082758399)

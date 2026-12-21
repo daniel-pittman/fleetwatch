@@ -34,7 +34,7 @@ All optional: a missing one is a warning, and doctor still exits 0.
 | Program | Used for | Without it | Platforms |
 |---|---|---|---|
 | `swiftc` | building the macOS presence helper during presence setup | presence setup cannot build its helper | macOS |
-| `sudo` | copying the boundary policy and installing the macOS presence helper as root | presence policy changes and helper setup cannot be installed | macOS |
+| `sudo` | copying the boundary policy and installing the macOS presence helper as root | presence policy changes and helper setup cannot be installed | all |
 | `/bin/sh` | running the fixed root install script | boundary files cannot be installed | all |
 | `mkdir` | creating the root-owned install directory | boundary files cannot be installed | all |
 | `chown` | setting root ownership on boundary files | boundary files cannot be installed | all |

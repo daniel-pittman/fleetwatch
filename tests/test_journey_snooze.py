@@ -7,11 +7,18 @@ showed. Then the backout from the command line, `status todo edit ID --unsnooze`
 L2-14, L2-16, L2-18 and the "Snooze picker and typed dates" recovery path.
 """
 import asyncio
+import atexit
 import os
 import re
 import sys
+import tempfile
 import unittest
 from datetime import date, datetime, timedelta
+
+_CONFIG = tempfile.TemporaryDirectory()
+atexit.register(_CONFIG.cleanup)
+os.environ["FLEETWATCH_CONFIG_DIR"] = _CONFIG.name
+os.environ["FLEETWATCH_NO_MIGRATE"] = "1"
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from tests.fixtures.messy import board as B  # noqa: E402
@@ -21,6 +28,14 @@ from tests.fixtures.messy import status_corpus as C  # noqa: E402
 from textual.app import App  # noqa: E402
 
 from fleetwatch import app as fapp, data, holds  # noqa: E402
+
+
+class ModuleIsolation(unittest.TestCase):
+    def test_uses_private_config_without_migration(self):
+        self.assertTrue(os.environ.get("FLEETWATCH_CONFIG_DIR"))
+        self.assertEqual(os.environ.get("FLEETWATCH_NO_MIGRATE"), "1")
+        self.assertNotEqual(os.path.realpath(os.environ["FLEETWATCH_CONFIG_DIR"]),
+                            os.path.realpath(os.path.join(os.path.expanduser("~"), ".config", "fleetwatch")))
 
 NAME, FILE, ITEM = "Widget Docs", "widget-docs.json", "aaaa0001"
 WHAT = "Review the widget guide"

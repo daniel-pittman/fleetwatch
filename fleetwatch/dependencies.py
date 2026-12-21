@@ -430,7 +430,7 @@ TOOLS = (
     Tool("swiftc", "building the macOS presence helper during presence setup",
          "presence setup cannot build its helper", platforms=("darwin",)),
     Tool("sudo", "copying the boundary policy and installing the macOS presence helper as root",
-         "presence policy changes and helper setup cannot be installed", platforms=("darwin",)),
+         "presence policy changes and helper setup cannot be installed"),
     Tool("/bin/sh", "running the fixed root install script", "boundary files cannot be installed"),
     Tool("mkdir", "creating the root-owned install directory", "boundary files cannot be installed"),
     Tool("chown", "setting root ownership on boundary files", "boundary files cannot be installed"),

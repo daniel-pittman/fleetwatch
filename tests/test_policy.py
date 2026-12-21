@@ -138,10 +138,10 @@ class PolicyTests(unittest.TestCase):
         self.assertIn("requires macOS", err.getvalue())
         self.assertEqual(self.file.read_bytes(), before)
 
-    def test_sudo_is_macos_only(self):
+    def test_sudo_is_checked_where_policy_changes_run(self):
         tool = next(tool for tool in dependencies.TOOLS if tool.name == "sudo")
         self.assertTrue(tool.applies("darwin"))
-        self.assertFalse(tool.applies("linux"))
+        self.assertTrue(tool.applies("linux"))
 
     def test_untrusted_old_content_is_shown(self):
         self.write('enforced = ["old"]\n')

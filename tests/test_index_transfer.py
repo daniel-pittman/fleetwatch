@@ -84,6 +84,21 @@ class RegistryFixture(unittest.TestCase):
 
 
 class IndexTransfer(RegistryFixture):
+    def test_raw_session_identity_is_authorized_but_cleaned_for_display(self):
+        raw = "Widget \x1b[31mReview\u202e"
+        self.record(NEW, raw, 990002)
+        self.entry["group"] = "ferpa"
+        self.write_entry()
+        self.who = indexes.Caller("owner")
+        calls = standin(self, self.home, policy.Policy(True, frozenset({"ferpa"})))
+        code, out, err = self.run_transfer()
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(self.result()["owner_session"], raw)
+        for shown in (out, calls[0][3]):
+            self.assertIn(data.clean(raw), shown)
+            self.assertNotIn("\x1b", shown)
+            self.assertNotIn("\u202e", shown)
+
     def test_transfer_in_shared_registry_preserves_other_entry_bytes(self):
         other = "  archive: # keep this entry exactly\n    group: closed\n    owner_session_id: untouched\n"
         original = self.file.read_text()
@@ -401,6 +416,26 @@ class Takeover(RegistryFixture):
         path.write_text(json.dumps({"type": "session-owner", "via": "login", "sessionId": sid,
                                     "forkedFrom": {"sessionId": OLD}}) + "\n")
         return path
+
+    def test_takeover_keeps_invalid_watch_for_repair(self):
+        watch = {"kind": "source", "label": "Widget-feed", "url": "https://example.com/feed",
+                 "dest": str(self.home / "feed.txt"),
+                 "follow": {"link": "widget", "dest": str(self.home / "pages.txt"),
+                            "text": str(self.home / "body.txt"), "exclude": ""}}
+        self.path.write_text(json.dumps({"session": "Widget Review", "sessionId": OLD,
+                                         "watches": [watch]}))
+        taken = []
+        doc = write_status.current(str(self.folder), "Widget Review", NEW,
+                                   sessions_dir=str(self.sessions), taken=taken)
+        self.assertEqual(doc["watches"], [watch])
+        self.assertEqual(len(taken), 1)
+        warning = self.update({"working_on": "Review the feed"})
+        self.assertIn("stored watches need repair", warning)
+        self.assertIn("follow.exclude", warning)
+        self.assertEqual(json.loads(self.path.read_text())["watches"], [watch])
+        backout = self.update({"watches": []})
+        self.assertIn("watch", backout)
+        self.assertEqual(json.loads(self.path.read_text())["watches"], [])
 
     def update(self, payload=None, preview=False):
         out, err = io.StringIO(), io.StringIO()

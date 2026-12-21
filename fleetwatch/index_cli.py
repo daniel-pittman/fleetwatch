@@ -1372,7 +1372,7 @@ def transfer_index(name, to_session, add_transcripts=(), dry_run=False, sessions
                 raise Refused(why)
             if not dry_run and not presence_checked and why == indexes.NEEDS_PRESENCE:
                 try:
-                    presence.require("transfer", "%s to %s" % (name, new_name), caller)
+                    presence.require("transfer", "%s to %s" % (name, data.clean(new_name)), caller)
                 except presence.PresenceRefused as exc:
                     raise Refused(str(exc)) from exc
         if not dry_run:
@@ -1387,7 +1387,8 @@ def transfer_index(name, to_session, add_transcripts=(), dry_run=False, sessions
         from . import index_orphans
         index_orphans.transferred(name, to_session)
     return "%s index %s from %s (%s) to %s (%s), group %s" % (
-        "would transfer" if dry_run else "transferred", name, old_name, old_id, new_name, to_session,
+        "would transfer" if dry_run else "transferred", name, data.clean(old_name), old_id,
+        data.clean(new_name), to_session,
         entry.get("group"))
 
 

@@ -378,6 +378,17 @@ class Install(unittest.TestCase):
 # ---------------------------------------------------------------- doctor
 
 class Doctor(unittest.TestCase):
+    def test_linux_doctor_checks_sudo_for_presence_policy_changes(self):
+        self.h = Home(self)
+        with mock.patch.object(sys, "platform", "linux"), \
+                mock.patch.object(deps.shutil, "which", return_value=None):
+            output = io.StringIO()
+            code = install_cli.doctor_main(["--json"], output, services.Manager("linux"))
+            out = output.getvalue()
+        self.assertIn(code, (0, 1))
+        rows = {(row["item"], row["check"]): row for row in json.loads(out)["checks"]}
+        self.assertEqual(rows[("sudo", "on the PATH")]["status"], "warn")
+
     def setUp(self):
         self.h = Home(self)
         p = no_indexes()
