@@ -35,7 +35,9 @@ def parser():
     edit.add_argument("--due")
     edit.add_argument("--text")
     edit.add_argument("--kind", choices=sorted(data.KINDS))
-    edit.add_argument("--snooze", help="snooze until a local date and clear done_at: YYYY-MM-DD, 3d, 2w, fri, dec 15, 12/15 (US), or 15")
+    edit.add_argument("--snooze", help="snooze until a local date after today and clear done_at: "
+                      "tomorrow, YYYY-MM-DD, YYYYMMDD, 3d, 2w, fri, dec 15, 15 dec, 12/15 (US), or 15 "
+                      "(today is refused for a snooze; the due-date picker accepts it)")
     edit.add_argument("--unsnooze", action="store_true", help="remove this item's snoozed_until decision")
     edit.add_argument("--undone", action="store_true", help="remove this item's done_at decision")
     for action in ("done", "remove"):
