@@ -881,11 +881,10 @@ class SnoozeScreen(ModalScreen):
 
     def _options(self):
         today = (("0", "today", 0),) if self.allow_today else ()
-        self.options = tuple((key, label, self.today + timedelta(days=days))
-                             for key, label, days in today + (("1", "tomorrow", 1), ("2", "in 2 days", 2),
-                                                              ("3", "in 3 days", 3), ("w", "in 1 week", 7))) + (
+        presets = today + (("1", "tomorrow", 1), ("2", "in 2 days", 2),
+                           ("3", "in 3 days", 3), ("w", "in 1 week", 7))
+        return tuple((key, label, self.today + timedelta(days=days)) for key, label, days in presets) + (
             ("m", "next Monday", holds.next_monday(self.now)),)
-        return self.options
 
     def _choice_options(self):
         return [Option(Text("%s  %s · %s" % (key, label, d.strftime("%a %b %-d"))), id=key)
@@ -914,9 +913,11 @@ class SnoozeScreen(ModalScreen):
         self.query_one("#calendar").display = False
         self.query_one("#notice").display = False
         self.query_one("#choices", OptionList).focus()
+        self.set_interval(1, self._sync_day)
 
     def on_option_list_option_selected(self, event):
         event.stop()
+        self._sync_day()
         if event.option.id == "typed":
             self.open_typed()
         elif event.option.id == "calendar":
@@ -925,6 +926,7 @@ class SnoozeScreen(ModalScreen):
             self.pick(next(day for key, _label, day in self.options if key == event.option.id))
 
     def on_key(self, event):
+        self._sync_day()
         if self.mode == "list" and event.key in {key for key, _label, _day in self.options}:
             self.pick(next(day for key, _label, day in self.options if key == event.key))
             event.stop()
@@ -978,23 +980,31 @@ class SnoozeScreen(ModalScreen):
 
     def calendar_pick(self, day):
         if day is not None:
+            self._sync_day()
             self.pick(day)
 
-    def pick(self, day):
+    def _sync_day(self):
+        """Refresh idle previews and resolve shortcuts against the day of the actual selection."""
         now = self.clock()
         today = datetime.fromtimestamp(now, holds.LOCAL_TZ).date()
-        if today != self.today:
-            self.now, self.today = now, today
-            self._options()
-            choices = self.query_one("#choices", OptionList)
-            choices.clear_options()
-            choices.add_options(self._choice_options())
-            self.selected = max(self.selected, self.earliest())
-            self.month = self.selected.replace(day=1)
-            self.draw_calendar()
-            self.query_one("#notice", Static).update("The day changed. %s." % self.choose())
-            self.query_one("#notice").display = True
+        if today == self.today:
             return
+        self.now, self.today = now, today
+        self.options = self._options()
+        choices = self.query_one("#choices", OptionList)
+        highlighted = choices.highlighted
+        choices.clear_options()
+        choices.add_options(self._choice_options())
+        choices.highlighted = highlighted
+        self.selected = max(self.selected, self.earliest())
+        self.month = self.selected.replace(day=1)
+        self.query_one("#notice").display = False
+        if self.mode == "calendar":
+            self.draw_calendar()
+        elif self.mode == "typed":
+            self._preview(self.query_one("#when", Input).value)
+
+    def pick(self, day):
         if day < self.earliest():
             self.query_one("#notice", Static).update(self.choose() + ".")
             self.query_one("#notice").display = True
@@ -1002,6 +1012,7 @@ class SnoozeScreen(ModalScreen):
         self.dismiss(holds.day_start(day))
 
     def on_input_changed(self, event):
+        self._sync_day()
         self._preview(event.value)
 
     def _preview(self, value):
@@ -1009,17 +1020,17 @@ class SnoozeScreen(ModalScreen):
             day = holds.parse_picker_date(value, self.now, allow_today=self.allow_today)
             message = Text("→ " + day.strftime("%a %b %-d" + (" %Y" if day.year != self.today.year else "")))
         except ValueError as exc:
+            day = None
             message = Text(str(exc), style="bold")
         self.query_one("#problem", Static).update(message)
+        return day
 
     def on_input_submitted(self, event):
         event.stop()
-        try:
-            day = holds.parse_picker_date(event.value, self.now, allow_today=self.allow_today)
-        except ValueError as exc:
-            self.query_one("#problem", Static).update(Text(str(exc), style="bold"))
-            return
-        self.pick(day)
+        self._sync_day()
+        day = self._preview(event.value)
+        if day is not None:
+            self.pick(day)
 
     def action_cancel(self):
         if self.mode in ("calendar", "typed"):

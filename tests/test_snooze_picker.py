@@ -116,12 +116,7 @@ class PickerPilotTests(unittest.TestCase):
         current = [self.now(2026, 12, 7)]
 
         async def steps(host, pilot):
-            screen = host.screen
             current[0] = self.now(2026, 12, 8)
-            await pilot.press("1")
-            self.assertIsNone(host.chosen)
-            self.assertEqual(screen.today.isoformat(), "2026-12-08")
-            self.assertIn("day changed", str(screen.query_one("#notice").render()))
             await pilot.press("1")
             await settle(pilot, lambda: host.chosen is not None, "new preset dismissal")
             return host.chosen
@@ -139,8 +134,33 @@ class PickerPilotTests(unittest.TestCase):
             await pilot.press("enter")
             self.assertIsNone(host.chosen)
             self.assertEqual(screen.mode, "typed")
-            self.assertIn("day changed", str(screen.query_one("#notice").render()))
+            self.assertIn("after today", str(screen.query_one("#problem").render()))
         self.drive(self.now(), steps, clock=lambda: current[0], size=(80, 12))
+
+    def test_relative_preview_follows_midnight_without_another_keystroke(self):
+        current = [self.now()]
+
+        async def steps(host, pilot):
+            await pilot.press("d", "3", "d")
+            preview = host.screen.query_one("#problem")
+            self.assertIn("Thu Dec 10", str(preview.render()))
+            current[0] = self.now(day=8)
+            await settle(pilot, lambda: "Fri Dec 11" in str(preview.render()), "updated preview")
+            await pilot.press("enter")
+            return host.chosen
+        self.assertEqual(self.drive(self.now(), steps, clock=lambda: current[0]),
+                         holds.day_start(datetime(2026, 12, 11).date()))
+
+    def test_first_typed_submit_after_midnight_uses_the_new_day(self):
+        current = [self.now()]
+
+        async def steps(host, pilot):
+            await pilot.press("d", "3", "d")
+            current[0] = self.now(day=8)
+            await pilot.press("enter")
+            return host.chosen
+        self.assertEqual(self.drive(self.now(), steps, clock=lambda: current[0]),
+                         holds.day_start(datetime(2026, 12, 11).date()))
 
     def test_each_preset_shortcut_picks_local_day_start(self):
         for key, expected in (("1", "2026-12-08"), ("2", "2026-12-09"),
