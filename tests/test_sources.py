@@ -1590,6 +1590,87 @@ class SourceTests(unittest.TestCase):
             self.assertIn("settings.toml [watch.downloads]", err.getvalue())
         self.assertEqual((self.root / "reference" / "current.pdf").read_bytes(), saved.read_bytes())
 
+    def test_manual_child_store_enforces_retarget_hold_and_browser_ack_marks_due(self):
+        from fleetwatch import write_status
+        child_dest = self.root / "reference" / "current.pdf"
+        w = dict(self.w, method="browser", follow={"link": r"current-v\d+\.pdf", "dest": str(child_dest)})
+        paths = {k: str(self.root / k) for k in ("sessions", "status", "jobs", "projects")}
+        for path in paths.values():
+            Path(path).mkdir(exist_ok=True)
+        (Path(paths["status"]) / "example-session.json").write_text(json.dumps({
+            "session": "Example Session", "sessionId": SID, "updated": "2026-12-01T00:00:00Z", "watches": [w]}))
+        config = self.root / "config"
+        config.mkdir(exist_ok=True)
+        (config / "settings.toml").write_text(
+            '[watch.downloads]\n'
+            'rules = "http://example.com/rules"\n'
+            'rules-follow = "http://example.com/current-v1.pdf"\n'
+        )
+        page_v1 = self.root / "page-v1.html"
+        page_v1.write_bytes(b'<main><a href="/current-v1.pdf">V1</a></main>')
+        page_v2 = self.root / "page-v2.html"
+        page_v2.write_bytes(b'<main><a href="/current-v2.pdf">V2</a></main>')
+        pdf_v1 = self.root / "v1.pdf"
+        pdf_v1.write_bytes(b"%PDF-1.4\nV1\n")
+        pdf_v2 = self.root / "v2.pdf"
+        pdf_v2.write_bytes(b"%PDF-1.4\nV2\n")
+
+        def convert(path):
+            return Path(path).read_bytes().decode("latin-1")
+
+        with mock.patch.object(data, "default_paths", return_value=paths), \
+             mock.patch.object(write_status, "find_session", return_value=("Example Session", SID)), \
+             mock.patch("fleetwatch.memory.doc_corpus.to_markdown", side_effect=convert):
+            self.assertEqual(watches.main(["store", "rules", str(page_v1)], out=io.StringIO()), 0)
+            self.assertEqual(watches.main(["store", "rules-follow", str(pdf_v1)], out=io.StringIO()), 0)
+            self.assertEqual(child_dest.read_bytes(), b"%PDF-1.4\nV1\n")
+
+            # Parent now links v2.pdf; approve the new URL, then try manual store before ack.
+            (config / "settings.toml").write_text(
+                '[watch.downloads]\n'
+                'rules = "http://example.com/rules"\n'
+                'rules-follow = "http://example.com/current-v2.pdf"\n'
+            )
+            self.assertEqual(watches.main(["store", "rules", str(page_v2)], out=io.StringIO()), 0)
+            child_ws = watches.load_state(SID)["watches"]["source:rules"]["child"]
+            self.assertEqual(child_ws["flag"], "retargeted")
+            err = io.StringIO()
+            self.assertEqual(watches.main(["store", "rules-follow", str(pdf_v2)], out=io.StringIO(), err=err), 2)
+            self.assertIn("now links current-v2.pdf, was current-v1.pdf", err.getvalue())
+            self.assertIn("fleetwatch watch ack rules", err.getvalue())
+            self.assertEqual(child_dest.read_bytes(), b"%PDF-1.4\nV1\n")
+
+            # Acking the browser follow marks the child due right away (not retarget_pending).
+            self.assertEqual(watches.main(["ack", "rules"], out=io.StringIO()), 0)
+            child_ws = watches.load_state(SID)["watches"]["source:rules"]["child"]
+            self.assertEqual(child_ws["state"], "due")
+            self.assertEqual(child_ws["flag"], "due")
+            self.assertTrue(child_ws["due"])
+            self.assertFalse(child_ws.get("retarget_pending"))
+            self.assertEqual(child_ws["accepted_target_url"], "http://example.com/current-v2.pdf")
+            report = io.StringIO()
+            watches.print_report(SID, report, paths=paths)
+            self.assertIn("due to fetch: rules-follow", report.getvalue())
+
+            # After ack, manual store succeeds and updates target_url.
+            out = io.StringIO()
+            self.assertEqual(watches.main(["store", "rules-follow", str(pdf_v2)], out=out), 0)
+            self.assertIn("rules-follow: changed", out.getvalue())
+            self.assertEqual(child_dest.read_bytes(), b"%PDF-1.4\nV2\n")
+            child_ws = watches.load_state(SID)["watches"]["source:rules"]["child"]
+            self.assertEqual(child_ws["target_url"], "http://example.com/current-v2.pdf")
+            self.assertFalse(child_ws["due"])
+
+            # Child-only ack (`watch ack rules-follow`) also marks a browser follow due.
+            page_v3 = self.root / "page-v3.html"
+            page_v3.write_bytes(b'<main><a href="/current-v3.pdf">V3</a></main>')
+            self.assertEqual(watches.main(["store", "rules", str(page_v3)], out=io.StringIO()), 0)
+            self.assertEqual(watches.main(["ack", "rules-follow"], out=io.StringIO()), 0)
+            child_ws = watches.load_state(SID)["watches"]["source:rules"]["child"]
+            self.assertEqual(child_ws["flag"], "due")
+            self.assertTrue(child_ws["due"])
+            self.assertFalse(child_ws.get("retarget_pending"))
+
     def test_due_windows_and_signin(self):
         self.assertTrue(sources.due(self.w, self.ws, 100000))
         self.ws["state"] = "needs-signin"

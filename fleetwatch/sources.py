@@ -972,6 +972,10 @@ def _flag_retargeted(w, child_state, link):
               % (new_name, old_name, w["label"]))
     child_state.update(state="retargeted", flag="retargeted", reason=reason,
                        pending_target_url=link, due=False)
+    if w.get("method") == "browser":
+        child_state["method"] = "browser"
+    else:
+        child_state.pop("method", None)
     child_state.pop("accepted_target_url", None)
     child_state.pop("retarget_pending", None)
     return "retargeted"

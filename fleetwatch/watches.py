@@ -1261,7 +1261,7 @@ def print_report(sid, out, now=None, paths=None):
     return 0
 
 
-def _accept_retarget(child):
+def _accept_retarget(child, browser=False):
     if not isinstance(child, dict):
         return 0
     if child.get("flag") != "retargeted" and not child.get("pending_target_url"):
@@ -1269,6 +1269,11 @@ def _accept_retarget(child):
     pending = child.pop("pending_target_url", None)
     if pending:
         child["accepted_target_url"] = pending
+        if browser:
+            child.pop("retarget_pending", None)
+            child.update(state="due", flag="due", due=True)
+            child.pop("reason", None)
+            return 1
         child["retarget_pending"] = True
     if child.get("flag") == "retargeted":
         child["flag"] = None
@@ -1278,12 +1283,20 @@ def _accept_retarget(child):
     return 1
 
 
-def ack(sid, repo=None, kind=None):
+def ack(sid, repo=None, kind=None, paths=None):
     """Clear the session's flags, optionally for one repo and kind. They stay seen, so they do not return."""
     cleared = 0
+    declared = {}
+    for sf in _status_files(paths or data.default_paths(), io.StringIO()):
+        if sf["sessionId"] == sid:
+            try:
+                declared = {watch_key(w): w for w in validate(sf.get("watches") or [])}
+            except WatchError:
+                pass
+            break
     with locked(sid):
         doc = load_state(sid)
-        for ws in doc["watches"].values():
+        for key, ws in doc["watches"].items():
             child_only = (ws.get("kind") == "source" and repo and isinstance(ws.get("label"), str)
                           and repo.lower() == (ws["label"][:92] + "-follow").lower())
             if repo and not child_only and (ws.get("label") if ws.get("kind") == "source"
@@ -1291,6 +1304,7 @@ def ack(sid, repo=None, kind=None):
                 continue
             if kind and ws.get("kind") != kind:
                 continue
+            w = declared.get(key)
             if child_only:
                 child = ws.get("child")
                 if isinstance(child, dict):
@@ -1298,7 +1312,8 @@ def ack(sid, repo=None, kind=None):
                     child["events"] = []
                     if child.get("flag") in ("new", "changed"):
                         child["flag"] = None
-                    cleared += _accept_retarget(child)
+                    browser = w.get("method") == "browser" if w is not None else child.get("method") == "browser"
+                    cleared += _accept_retarget(child, browser=browser)
                 continue
             cleared += len(ws.get("flags") or [])
             ws["flags"] = []
@@ -1313,7 +1328,8 @@ def ack(sid, repo=None, kind=None):
                     ws["child"]["events"] = []
                     if ws["child"].get("flag") in ("new", "changed"):
                         ws["child"]["flag"] = None
-                    cleared += _accept_retarget(ws["child"])
+                    browser = w.get("method") == "browser" if w is not None else ws["child"].get("method") == "browser"
+                    cleared += _accept_retarget(ws["child"], browser=browser)
         if cleared:
             save_state(doc)
     return cleared
@@ -1426,13 +1442,34 @@ def main(argv, out=None, err=None, ppids=None, start_pid=None):
                     ws.update(state="due", flag="due", due=True, due_since=iso(time.time()))
                     state = "due"
                 else:
-                    state = sources.process(w, ws, sid, time.time(), raw=raw, session_name=name)
-                    if child and state in ("new", "changed", "unchanged"):
-                        sources.record_target(parent_state, ws, link)
-                    if state in ("new", "changed", "unchanged") and w.get("follow"):
-                        sources.follow(w, ws, sid, time.time(), session_name=name, page=raw,
-                                       child_payload=child_payload, child_reason=child_reason,
-                                       skip_fetch=True)
+                    if child:
+                        if sources.is_retargeted(parent_state, link):
+                            sources._flag_retargeted(parent, ws, link)
+                            parent_state["child"] = ws
+                            doc["watches"][key] = parent_state
+                            doc.update(session=name, owner_state=doc.get("owner_state") or "stopped")
+                            save_state(doc)
+                            raise ValueError(ws["reason"])
+                        has_target = isinstance(ws.get("target_url"), str) and bool(ws.get("target_url"))
+                        has_copy = bool(ws.get("hash")) or Path(w["dest"]).is_file()
+                        hold_on_change = not has_target and not sources._target_accepted(ws, link) and has_copy
+                        state = sources.process(w, ws, sid, time.time(), raw=raw, session_name=name,
+                                                hold_on_change=hold_on_change)
+                        if state == "retargeted":
+                            sources._flag_retargeted(parent, ws, link)
+                            parent_state["child"] = ws
+                            doc["watches"][key] = parent_state
+                            doc.update(session=name, owner_state=doc.get("owner_state") or "stopped")
+                            save_state(doc)
+                            raise ValueError(ws["reason"])
+                        if state in ("new", "changed", "unchanged"):
+                            sources.record_target(parent_state, ws, link)
+                    else:
+                        state = sources.process(w, ws, sid, time.time(), raw=raw, session_name=name)
+                        if state in ("new", "changed", "unchanged") and w.get("follow"):
+                            sources.follow(w, ws, sid, time.time(), session_name=name, page=raw,
+                                           child_payload=child_payload, child_reason=child_reason,
+                                           skip_fetch=True)
                 if child:
                     parent_state["child"] = ws
                     doc["watches"][key] = parent_state
@@ -1488,6 +1525,6 @@ def main(argv, out=None, err=None, ppids=None, start_pid=None):
         return e.code
     if args.verb == "report":
         return print_report(sid, out, paths=paths)
-    n = ack(sid, repo, args.kind)
+    n = ack(sid, repo, args.kind, paths=paths)
     print("cleared %s" % data.plural(n, "flag"), file=out)
     return 0
