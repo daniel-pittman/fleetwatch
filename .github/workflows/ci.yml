@@ -5,9 +5,11 @@
 
 name: CI
 
+# A push runs CI only on the long-lived branches; every other branch is tested by its pull request,
+# so pushing a work branch costs nothing and a branch with an open PR is not tested twice.
 on:
   push:
-    branches: ["**"]
+    branches: [develop, main]
   pull_request:
 
 permissions:
