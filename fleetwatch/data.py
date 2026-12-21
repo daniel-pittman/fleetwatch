@@ -655,10 +655,21 @@ def questions_of(value):
     return out
 
 
-def public_questions(value):
+def public_questions(value, owner_sid=None):
     """Keep the question shapes used in JSON output while hiding the write guard's stamp."""
     if not isinstance(value, list):
         return value
+    def advisory(item):
+        return isinstance(item, dict) and (item.get("via") == "index-advisory" or
+                                           (isinstance(item.get("q"), str) and
+                                            "is still owned by your old session ID" in item["q"]))
+
+    if any(advisory(item) for item in value):
+        from . import indexes
+        caller = indexes.classify_caller()
+        if caller.kind != "owner" and not (caller.kind == "session" and caller.session
+                                            and caller.session[1] == owner_sid):
+            value = [item for item in value if not advisory(item)]
     return [{k: v for k, v in item.items() if k != "via"} if isinstance(item, dict) else item for item in value]
 
 
@@ -707,7 +718,9 @@ def make_row(r, now):
     for src in [r] + ([terminal_record] if terminal_record else []) + r["children"]:
         helper = None if src is r or src is terminal_record else src
         tag = None if helper is None else clean(src["name"])
-        for text, since, qid in questions_of((src["status"] or {}).get("questions")):
+        source_status = src["status"] or {}
+        for text, since, qid in questions_of(public_questions(source_status.get("questions"),
+                                              source_status.get("sessionId"))):
             qs.append((text, since, tag))
             q_helpers.append(helper)
             key = (ident(src), qid)

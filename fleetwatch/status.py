@@ -292,6 +292,14 @@ def _transfer(args, doc, name, sid, paths, stamp):
     else:
         dicts = [i for i, x in enumerate(held) if isinstance(x, dict)]
         picked = [dicts[_match([held[i] for i in dicts], args.match, text_key)]]
+    if field == "questions":
+        managed = [i for i in picked if index_orphans.managed(held[i], holder)]
+        if managed and getattr(args, "handover", False):
+            picked = [i for i in picked if i not in managed]
+            if not picked:
+                return "", []
+        elif managed:
+            raise write_status.StatusError("index ownership advisories stay with their session; transfer the index instead", 2)
     stamped = {"session": holder_name, "sessionId": holder_sid, "at": stamp}
     verb, direction = ("moved", "to") if args.action == "move" else ("pulled", "from")
     lines, arriving = [], []
@@ -510,7 +518,7 @@ def _show(doc, out, as_json):
         shown_doc.pop("cleared", None)
         shown_doc.pop(index_orphans.HISTORY, None)
         if "questions" in shown_doc:
-            shown_doc["questions"] = data.public_questions(shown_doc["questions"])
+            shown_doc["questions"] = data.public_questions(shown_doc["questions"], doc.get("sessionId"))
         notes = []
         if isinstance(shown_doc.get("upcoming"), list):
             shown_doc["upcoming"] = copy.deepcopy(shown_doc["upcoming"])
@@ -575,6 +583,14 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
                 _show_scope(doc, out)
                 return 0
             write_status.ensure_ids(doc)
+            if args.command == "question" and args.action in ("answer", "edit", "to-todo"):
+                items = doc.get("questions", [])
+                item = items[_match(items, args.match, "q")]
+                if index_orphans.managed(item, doc):
+                    raise write_status.StatusError("index ownership advisory cannot be changed; transfer the index instead", 2)
+            if args.command == "clear" and args.questions and any(
+                    index_orphans.managed(item, doc) for item in doc.get("questions", [])):
+                raise write_status.StatusError("index ownership advisory cannot be cleared; transfer the index instead", 2)
             writes = [(doc, None)]
             if args.command in ("todo", "question") and args.action in ("move", "pull"):
                 message, writes = _transfer(args, doc, name, sid, paths, stamp)

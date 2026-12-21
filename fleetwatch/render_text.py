@@ -17,7 +17,8 @@ def to_json(sections, stale, now, window_s, warnings, horizon_days=DEFAULT_HORIZ
                "last_activity": datetime.fromtimestamp(r["last"], timezone.utc).isoformat() if r["last"] else None,
                "persona": sf.get("persona"), "working_on": sf.get("working_on"),
                "parent": parent["name"] if parent else None,
-               "questions": public_questions(sf.get("questions")) or [], "remind": sf.get("remind") or []}
+               "questions": public_questions(sf.get("questions"), sf.get("sessionId")) or [],
+               "remind": sf.get("remind") or []}
         if r.get("terminal_pid") is not None:
             out["terminal_pid"] = r["terminal_pid"]
         if groups is not None:

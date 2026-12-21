@@ -40,7 +40,7 @@ def slug(name):
 def find_session(sessions_dir, ppids, start_pid):
     """(name, sessionId) of the first process at or above start_pid that has a registry file."""
     rec = find_record(sessions_dir, ppids, start_pid)
-    return data.clean(rec["name"]).strip(), rec["sessionId"]
+    return rec["name"], rec["sessionId"]
 
 
 def find_record(sessions_dir, ppids, start_pid):
@@ -82,7 +82,7 @@ def status_name(rec):
         cwd = rec.get("cwd")
         folder = data.clean(os.path.basename(os.path.normpath(cwd))).strip() if isinstance(cwd, str) and cwd else ""
         return "%s %s" % (folder or "session", rec["sessionId"][:8]), True
-    return data.clean(rec["name"]).strip(), False
+    return rec["name"], False
 
 
 def _text(value, field):
@@ -1232,6 +1232,16 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
             old = current(paths["status"], name, sid, paths["sessions"], taken, aside,
                           Caller(rec, ppids, paths.get("projects")), stamp=doc["updated"],
                           replacement_watches=submitted.get("watches", []))
+            managed = [item for item in old.get("questions", [])
+                       if index_orphans.managed(item, old)] if isinstance(old, dict) \
+                and isinstance(old.get("questions"), list) else []
+            for item in managed:
+                ident = item.get("id")
+                if ident in args.drop or any(isinstance(entry, dict) and entry.get("id") == ident
+                                             for entry in submitted.get("upcoming", [])) or any(
+                        isinstance(entry, dict) and entry.get("id") == ident and entry.get("q") != item.get("q")
+                        for entry in submitted.get("questions", [])):
+                    raise StatusError("index ownership advisory cannot be changed; transfer the index instead", 2)
             if taken:
                 doc = {**old, **doc}
             if isinstance(old, dict) and "cleared" in old:

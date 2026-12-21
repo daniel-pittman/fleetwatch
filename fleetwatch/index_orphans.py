@@ -58,9 +58,18 @@ def command(name, new, old):
 
 
 def _instruction(name, group, old, new):
-    from . import indexes
+    from . import indexes, index_cli
     protected = settings.is_protected(group, indexes.refresh().SETTINGS.protected_groups)
     who = "The owner must run this at a terminal" if protected else "Run"
+    entry_dir = index_cli.Path(indexes.refresh().REGISTRY_DIR)
+    try:
+        hits = [path for path in entry_dir.glob("*.yaml")
+                if name in ((index_cli.yaml.safe_load(path.read_text()) or {}).get("indexes") or {})]
+        if len(hits) != 1:
+            return "The owner must inspect the registry entries and edit the owner and transcript IDs by hand"
+        index_cli._transfer_entry(hits[0].read_text(), name, hits[0].name)
+    except (OSError, ValueError, index_cli.yaml.YAMLError, indexes.IndexesError):
+        return "The owner must edit this index's registry entry by hand; its file cannot be transferred by command"
     return "%s: %s" % (who, command(name, new, old))
 
 
@@ -85,6 +94,11 @@ def _managed(item, history):
     return None
 
 
+def managed(item, doc):
+    return isinstance(item, dict) and (item.get("via") == "index-advisory"
+                                       or bool(_managed(item, previous(doc))))
+
+
 def sync(doc, prior, taken, aside, stamp):
     """Rebuild pending questions under the status lock. Only current() supplies new history."""
     new = doc["sessionId"]
@@ -107,18 +121,25 @@ def sync(doc, prior, taken, aside, stamp):
             if _managed(item, history) and item not in (doc.get("questions") or []):
                 doc.setdefault("questions", []).append(item)
         return ["could not check index ownership. Run fleetwatch index status to check"]
-    ages = {item["id"]: item.get("since", stamp) for item in existing if _managed(item, history)}
+    managed_existing = {item["id"]: item for item in existing if _managed(item, history)}
+    ages = {ident: item.get("since", stamp) for ident, item in managed_existing.items()}
     questions = [item for item in doc.get("questions") or [] if not _managed(item, history)]
     warnings = []
     for name, old in owners.items():
         entry = reg["indexes"][name]
         text = _advice(name, entry.get("group", "?"), old, new)
         ident = _question_id(name, old)
-        questions.append({"id": ident, "q": text, "since": ages.get(ident, stamp)})
-        if old in changed:
+        questions.append({"id": ident, "q": text, "since": ages.get(ident, stamp), "via": "index-advisory"})
+        prior_text = managed_existing.get(ident, {}).get("q")
+        if prior_text and prior_text != text:
+            warnings.append("updated index ownership advisory: %s" % prior_text)
+        if old in changed or (prior_text and prior_text != text):
             warnings.append(text)
     if questions or "questions" in doc:
         doc["questions"] = questions
+    for item in existing:
+        if _managed(item, history) and item.get("id") not in {q["id"] for q in questions}:
+            warnings.append("removed index ownership advisory %s" % item["id"])
     return warnings
 
 
