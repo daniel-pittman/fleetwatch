@@ -85,17 +85,30 @@ class RegistryFixture(unittest.TestCase):
 
 class IndexTransfer(RegistryFixture):
     def test_raw_session_identity_is_authorized_but_cleaned_for_display(self):
-        raw = "Widget \x1b[31mReview\u202e"
-        self.record(NEW, raw, 990002)
-        self.entry["group"] = "ferpa"
+        raw_caller = "Widget \x1b[31mDocs\u202e"
+        raw_target = "Widget \x1b[31mReview\u202e"
+        self.record(OLD, raw_caller, 990001)
+        self.record(NEW, raw_target, 990002)
+        self.entry["group"] = "work"
+        self.entry["owner_session"] = raw_caller
         self.write_entry()
-        self.who = indexes.Caller("owner")
-        calls = standin(self, self.home, policy.Policy(True, frozenset({"ferpa"})))
+        self.who = indexes.Caller("session", (raw_caller, OLD), bound=True)
+        rules = policy.Policy(True, frozenset({"work"}),
+                              {"work": {"readers": ["work"],
+                                        "extra_readers": {"widget": [NEW]}}})
+        calls = standin(self, self.home, rules)
         code, out, err = self.run_transfer()
         self.assertEqual((code, err), (0, ""))
-        self.assertEqual(self.result()["owner_session"], raw)
+        self.assertEqual(self.result()["owner_session"], raw_target)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][3],
+                         "transfer widget to %s for session '%s'" %
+                         (data.clean(raw_target), data.clean(raw_caller)))
+        challenge = json.loads(bytes.fromhex(calls[0][5]))
+        self.assertEqual(challenge[4:6], [raw_caller, OLD])
+        self.assertIn(data.clean(raw_target), out)
+        self.assertIn(data.clean(raw_caller), out)
         for shown in (out, calls[0][3]):
-            self.assertIn(data.clean(raw), shown)
             self.assertNotIn("\x1b", shown)
             self.assertNotIn("\u202e", shown)
 
@@ -429,12 +442,22 @@ class Takeover(RegistryFixture):
                                    sessions_dir=str(self.sessions), taken=taken)
         self.assertEqual(doc["watches"], [watch])
         self.assertEqual(len(taken), 1)
+        refused_out, refused_err = io.StringIO(), io.StringIO()
+        with mock.patch.object(write_status, "guard_changes",
+                               side_effect=write_status.StatusError("refused for test", 2)):
+            code = write_status.run([], io.StringIO(json.dumps({"working_on": "Review the feed"})),
+                                    refused_out, refused_err, ppids={}, start_pid=990002)
+        self.assertEqual(code, 2)
+        self.assertIn("refused for test", refused_err.getvalue())
+        self.assertNotIn("stored watches need repair", refused_err.getvalue())
+        self.assertEqual(json.loads(self.path.read_text())["watches"], [watch])
         warning = self.update({"working_on": "Review the feed"})
         self.assertIn("stored watches need repair", warning)
         self.assertIn("follow.exclude", warning)
         self.assertEqual(json.loads(self.path.read_text())["watches"], [watch])
         backout = self.update({"watches": []})
-        self.assertIn("watch", backout)
+        self.assertIn("wrote %s" % self.path, backout)
+        self.assertNotIn("stored watches need repair", backout)
         self.assertEqual(json.loads(self.path.read_text())["watches"], [])
 
     def update(self, payload=None, preview=False):

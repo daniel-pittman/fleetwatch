@@ -1249,12 +1249,6 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
             old = current(paths["status"], name, sid, paths["sessions"], taken, aside,
                           Caller(rec, ppids, paths.get("projects")), stamp=doc["updated"],
                           replacement_watches=submitted.get("watches", []))
-            if taken and isinstance(old, dict) and "watches" in old:
-                try:
-                    watches.validate(old["watches"])
-                except watches.WatchError as exc:
-                    print("fleetwatch write-status: warning: stored watches need repair (%s)" %
-                          data.clean(exc)[:100], file=err)
             managed = [item for item in old.get("questions", [])
                        if index_orphans.managed(item, old)] if isinstance(old, dict) \
                 and isinstance(old.get("questions"), list) else []
@@ -1311,6 +1305,12 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
                 return 0
             parked = set_aside(paths["status"], aside)
             target, _ = write_document(paths["status"], doc)
+            if taken and "watches" in doc:
+                try:
+                    watches.validate(doc["watches"])
+                except watches.WatchError as exc:
+                    print("fleetwatch write-status: warning: stored watches need repair (%s)" %
+                          data.clean(exc)[:100], file=err)
             unmoved = carry_watch_state(taken + [old_sid for old_sid, _p, _c in parked], sid)
         print("wrote %s" % target, file=out)
         for old_sid, path, items in parked:
