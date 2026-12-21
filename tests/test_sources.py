@@ -326,6 +326,24 @@ class SourceTests(unittest.TestCase):
             write_status.validate({"watches": [w]}, SID, "Example Session")
         with self.assertRaisesRegex(ValueError, "no index includes .*page.html; set index: false or add an include"):
             sources.validate(w, SID, "Example Session")
+        # A follow child whose own target no include selects is rejected at declaration too.
+        parent_ok = dict(self.w, dest=str(self.root / "reference" / "page.html"),
+                         text=str(self.root / "reference" / "page.md"), index=True)
+        child_txt = dict(parent_ok, follow={"link": r"\.pdf$",
+                                            "dest": str(self.root / "reference" / "guide.pdf"),
+                                            "text": str(self.root / "reference" / "guide.txt")})
+        with self.assertRaisesRegex(write_status.StatusError, "no index includes .*guide.txt; set index: false or add an include"):
+            write_status.validate({"watches": [child_txt]}, SID, "Example Session")
+        with self.assertRaisesRegex(ValueError, "no index includes .*guide.txt; set index: false or add an include"):
+            sources.validate(child_txt, SID, "Example Session")
+        child_pdf = dict(parent_ok, follow={"link": r"\.pdf$",
+                                            "dest": str(self.root / "reference" / "guide.pdf")})
+        with self.assertRaisesRegex(write_status.StatusError, "no index includes .*guide.pdf; set index: false or add an include"):
+            write_status.validate({"watches": [child_pdf]}, SID, "Example Session")
+        child_md = dict(parent_ok, follow={"link": r"\.pdf$",
+                                           "dest": str(self.root / "reference" / "guide.pdf"),
+                                           "text": str(self.root / "reference" / "guide.md")})
+        sources.validate(child_md, SID, "Example Session")
         paths = {k: str(self.root / k) for k in ("sessions", "status", "jobs", "projects")}
         for folder in paths.values():
             Path(folder).mkdir(exist_ok=True)
@@ -338,6 +356,52 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(watches.load_state(SID)["watches"]["source:rules"]["state"], "invalid")
         self.assertIn("no index includes", watches.load_state(SID)["watches"]["source:rules"]["reason"])
         self.assertFalse(Path(w["dest"]).exists())
+
+    def test_symlink_check_prunes_skip_dirs_dotfiles_and_unmatched_globs(self):
+        root = self.root / "reference"
+        target = root / "archive" / "2026"
+        target.mkdir(parents=True)
+        (root / "node_modules" / "pkg" / "deep").mkdir(parents=True)
+        (root / ".git" / "objects" / "aa").mkdir(parents=True)
+        (root / "unrelated" / "sub").mkdir(parents=True)
+        # Symlinks inside skipped or dot folders never make a file indexed.
+        (root / "node_modules" / "alias").symlink_to(target, target_is_directory=True)
+        (root / ".git" / "alias").symlink_to(target, target_is_directory=True)
+        reg = {"indexes": {"reference": {"group": "general", "owner_session_id": SID,
+               "docs": [{"path": str(root), "include": ["**/*.md"], "exclude": ["archive"]}]}}, "groups": {}}
+        real_walk = os.walk
+        entered = []
+
+        def tracked_walk(top, *args, **kwargs):
+            for folder, dirs, files in real_walk(top, *args, **kwargs):
+                entered.append(Path(folder))
+                yield folder, dirs, files
+
+        with mock.patch.object(indexes, "load_registry", return_value=reg), \
+             mock.patch.object(sources.os, "walk", side_effect=tracked_walk):
+            # Non-matching extension skips os.walk completely.
+            sources.validate(dict(self.w, dest=str(root / "page.html"), index=False), SID)
+            self.assertEqual(entered, [])
+            # Excluded .md walks only non-skipped, non-excluded folders and ignores skipped symlinks.
+            sources.validate(dict(self.w, dest=str(target / "page.md"), index=False), SID)
+            self.assertFalse(any("node_modules" in p.parts or ".git" in p.parts or "archive" in p.parts
+                                 for p in entered))
+            # A real symlink outside skipped folders still catches an index: false violation.
+            (root / "current").symlink_to(target, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, "indexed by reference"):
+                sources.validate(dict(self.w, dest=str(target / "page.md"), index=False), SID)
+
+        # Depth-limited includes do not descend into unrelated trees.
+        entered.clear()
+        reg_shallow = {"indexes": {"reference": {"group": "general", "owner_session_id": SID,
+                       "docs": [{"path": str(root), "include": ["latest/*.md"]}]}}, "groups": {}}
+        with mock.patch.object(indexes, "load_registry", return_value=reg_shallow), \
+             mock.patch.object(sources.os, "walk", side_effect=tracked_walk):
+            sources.validate(dict(self.w, dest=str(target / "page.md"), index=False), SID)
+            self.assertEqual(entered, [root.resolve()])
+            (root / "latest").symlink_to(target, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, "indexed by reference"):
+                sources.validate(dict(self.w, dest=str(target / "page.md"), index=False), SID)
 
     def test_index_discovery_excludes_source_history_tree(self):
         from fleetwatch.memory import doc_corpus, refresh
@@ -548,16 +612,30 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(self.dest.read_bytes(), b"<main>Old</main>")
         self.assertEqual(Path(w["text"]).read_text(), "Old")
 
-    def test_deleted_output_restored_and_existing_mode_kept(self):
+    def test_deleted_output_restored_as_unchanged_and_existing_mode_kept(self):
         w = dict(self.w, text=str(self.root / "reference" / "page.txt"))
         ws = watches.new_watch_state(w)
         self.assertEqual(sources.process(w, ws, SID, 1000, raw=b"<main>Same</main>"), "new")
+        ws["flag"] = None
+        changed_at = ws["changed_at"]
         self.dest.chmod(0o640)
         Path(w["text"]).unlink()
-        self.assertEqual(sources.process(w, ws, SID, 2000, raw=b"<main>Same</main>"), "changed")
+        self.assertEqual(sources.process(w, ws, SID, 2000, raw=b"<main>Same</main>"), "unchanged")
         self.assertEqual(self.dest.read_bytes(), b"<main>Same</main>")
         self.assertEqual(Path(w["text"]).read_text(), "Same")
         self.assertEqual(stat.S_IMODE(self.dest.stat().st_mode), 0o640)
+        self.assertIsNone(ws["flag"])
+        self.assertEqual(ws["changed_at"], changed_at)
+        self.assertEqual(len(ws["events"]), 1)
+        history = Path(sources.settings.state_dir()) / "sources" / SID / "rules"
+        self.assertEqual(list(history.glob("*.diff")), [])
+        # Restoring a deleted dest also reports unchanged and triggers re-indexing when indexed.
+        self.dest.unlink()
+        indexed = mock.Mock()
+        self.assertEqual(sources.process(dict(w, index=True), ws, SID, 3000, raw=b"<main>Same</main>",
+                                         indexer=indexed), "unchanged")
+        self.assertEqual(self.dest.read_bytes(), b"<main>Same</main>")
+        indexed.assert_called_once_with(w["text"])
 
     def test_xlsx_rows_scan_beyond_converter_cap(self):
         from openpyxl import Workbook
@@ -615,12 +693,19 @@ class SourceTests(unittest.TestCase):
     def test_errors_keep_good_copy(self):
         self.routes["/rules"] = (200, b"<body>Good</body>")
         sources.process(self.w, self.ws, SID, 1000, fetcher=self.fetcher)
-        for status, body, expected in [(404, b"", "gone"), (403, b"", "blocked"),
+        for status, body, expected in [(200, b"no marker", "invalid"),
+                                       (404, b"", "gone"), (403, b"", "blocked"),
+                                       (200, b"no marker", "invalid"),
                                        (200, b"<body>captcha</body>", "blocked"),
-                                       (200, b"no marker", "invalid")]:
+                                       (200, b"no marker", "invalid"),
+                                       (500, b"", "failed")]:
             self.routes["/rules"] = (status, body)
             self.assertEqual(sources.process(self.w, self.ws, SID, 2000, fetcher=self.fetcher), expected)
             self.assertEqual(self.dest.read_bytes(), b"<body>Good</body>")
+            if expected == "invalid":
+                self.assertIn("region", self.ws.get("reason", ""))
+            else:
+                self.assertNotIn("reason", self.ws)
 
     def test_default_normalization_and_ignore(self):
         w = dict(self.w, expect="text", ignore=[r"Updated \d+"])
@@ -844,11 +929,15 @@ class SourceTests(unittest.TestCase):
         host_word = dict(self.w, follow={"link": r"\.pdf$", "exclude": r"example",
                                          "dest": str(self.root / "reference" / "doc.pdf")})
         self.assertEqual(sources.follow_candidate(host_word, page), "http://example.com/banner-guide.pdf")
-        for bad_exclude in ("[unclosed", ["ok", "(unclosed"], 42, True, ["ok", 42]):
+        for bad_exclude in ("", [""], ["ok", ""], "[unclosed", ["ok", "(unclosed"], 42, True, ["ok", 42]):
             bad = dict(self.w, follow={"link": r"\.pdf$", "exclude": bad_exclude,
                                        "dest": str(self.root / "reference" / "doc.pdf")})
             with self.assertRaisesRegex(watches.WatchError, "follow\\.exclude"):
                 watches.validate([bad])
+        empty_list = dict(self.w, follow={"link": r"\.pdf$", "exclude": [],
+                                          "dest": str(self.root / "reference" / "doc.pdf")})
+        watches.validate([empty_list])
+        self.assertEqual(sources.follow_candidate(empty_list, page), "http://example.com/banner-guide.pdf")
         bad_link = dict(self.w, follow={"link": "[unclosed", "dest": str(self.root / "reference" / "doc.pdf")})
         with self.assertRaisesRegex(watches.WatchError, "follow\\.link"):
             watches.validate([bad_link])
