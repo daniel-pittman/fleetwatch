@@ -1037,8 +1037,9 @@ asks for a presence check. It reports counts of searched, unreadable, and presen
 on standard error; search an index needing presence one at a time with `--index NAME`.
 `--all` cannot be combined with `--index` or `--no-rerank`, and does not apply to `show`, `eval`,
 or `stats`. A broken readable index is reported and counted in the summary while the others are
-still searched. Exit 0 means at least one index was searched, including when it had no matches;
-exit 1 means every readable index failed; exit 3 means all were skipped.
+still searched. Exit 0 means every readable index was searched without error, including when there
+were no matches; exit 1 means at least one readable index failed, even if others returned results;
+exit 3 means all were skipped.
 
 `--path` keeps only results whose file path contains the text. `--no-rerank` skips the reranking stage. `--expand` also searches the synonyms in `synonyms.yaml` at lower weight, and `--no-expand` turns off an `expand_by_default` setting. `--exact` stops fleetwatch correcting a word that appears nowhere in the corpus. `search eval --typos` misspells every probe to measure typo tolerance. `index add` names the index `<session>-session` unless `--name` says otherwise, and `--label` names a `--docs` folder (default `docs` for one folder, the folder's name for several).
 
@@ -1077,18 +1078,22 @@ picks up the new entry on its next run. A build writes the new database beside t
 (`NAME.sqlite.tmp.<pid>`) and renames it into place only when it is complete. While a refresh is
 live (its writer process is still running and holds the refresh lock), the previous database stays
 searchable. When a refresh stops before the build finishes (a timeout, a sleep, SIGTERM or
-SIGKILL), `index status` says "build pending", `fleetwatch search` refuses with `Index at <db> is
-stale: unfinished refresh (corpus changed before the build finished). Rebuild it: fleetwatch index
-refresh NAME`, and partial commands (`index forget`, `index file`) refuse with `unfinished refresh;
-run fleetwatch index refresh NAME first`. Running `fleetwatch index refresh NAME` clears the stale
-state and rebuilds the index; every build first deletes the temporary files of builds that are gone.
-A build that outlives a refresh killed with SIGKILL may still finish: when its database records the
+SIGKILL), `index status` says "build pending", and what search does depends on what that run changed:
+
+- A run that only added material, under the same privacy rules as the published database, leaves
+  the previous database searchable: it holds nothing the run removed.
+- A run that removed or scrubbed something (a document, a session, a corpus file no exchange backs,
+  an exchange the scan dropped, withheld or rescrubbed text), or that ran under changed privacy
+  rules, makes `fleetwatch search` (and `search ... show`) refuse with `Index at <db> is stale:
+  unfinished refresh (corpus changed before the build finished). Rebuild it: fleetwatch index
+  refresh NAME`, so nothing it removed is served.
+
+In either case partial commands (`index forget`, `index file`) refuse with `unfinished refresh; run
+fleetwatch index refresh NAME first`, and running `fleetwatch index refresh NAME` clears the state
+and rebuilds the index; every build first deletes the temporary files of builds that are gone. A
+build that outlives a refresh killed with SIGKILL may still finish: when its database records the
 pending marker's build identity, search accepts it and the next refresh counts that build as done
-instead of building again. The exception for incomplete builds is a run that removed or scrubbed
-something (a document, a session, a corpus file no exchange backs, an exchange the scan dropped,
-withheld or rescrubbed text) or runs under changed privacy rules: if its build does not finish, the
-old database is deleted so what was removed is never searchable again, and search reports the index
-missing until the next refresh finishes.
+instead of building again.
 
 **One refresh of an index at a time, and a long scheduled run.** Each index has a refresh lock,
 `state/refresh.lock.d`, that records the process holding it. A refresh that finds it held skips the
