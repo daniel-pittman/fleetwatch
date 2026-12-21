@@ -23,7 +23,8 @@ Allowlist file (YAML):
     keep:   [literal strings, matched case-insensitively, left alone by every rule; a secret
              rule's match is left alone only when one literal covers all of it]
     keep_patterns: [regexes; a span they cover is left alone by every rule except the secret rules]
-Denylist file: one sha256 of a lowercased name token per line (names never stored on disk).
+Denylist file: one sha256 of a name token per line (names never stored on disk). Tokens are
+NFKD-normalized, stripped of combining marks, then casefolded before hashing.
 
 Rule pack (built in: core, always on, and education; or a YAML file of the same keys, all
 optional):
@@ -44,7 +45,7 @@ from pathlib import Path
 
 import yaml
 
-SCAN_RULES_VERSION = 22
+SCAN_RULES_VERSION = 23
 
 EMAIL_RE = re.compile(r"(?<![\w.+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
 # A local part whose domain was cut off ("jdoe@" in a table cell) still carries a surname.
@@ -462,8 +463,13 @@ def split_pieces(t, size=25_000):
     return out
 
 
+def name_key(tok):
+    return "".join(c for c in unicodedata.normalize("NFKD", tok)
+                   if not unicodedata.combining(c)).casefold()
+
+
 def token_hash(tok):
-    return hashlib.sha256(tok.lower().encode("utf-8")).hexdigest()
+    return hashlib.sha256(name_key(tok).encode("utf-8")).hexdigest()
 
 
 def email_allowed(addr, allow_emails):
@@ -627,7 +633,7 @@ class Scanner:
             for e in doc.ents:
                 if e.label_ != "PERSON":
                     continue
-                seen[i].update(re.findall(r"\w+", e.text))
+                seen[i].update(name_key(w) for w in re.findall(r"\w+", e.text))
                 x = re.sub(r"'s$|\u2019s$", "", e.text.strip().strip("'\u2019").strip())
                 if len(x) >= 3 and person_shaped(x):
                     found[i].add(x)
@@ -652,7 +658,8 @@ class Scanner:
         plain = lambda w: w.lower() not in self.names and all(
             p.lower() not in self.names and p.lower() not in self.inst
             for p in w.split("-"))
-        known = lambda w: any(p in seen or token_hash(p) in self.deny for p in w.split("-"))
+        known = lambda w: any(name_key(p) in seen or token_hash(p) in self.deny
+                              for p in w.split("-"))
         institutional_given = all(p.lower() in self.inst and p.lower() not in self.names
                                   for p in given.split("-"))
         if institutional_given and (known(sur) or known(given)):

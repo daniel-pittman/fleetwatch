@@ -1025,7 +1025,7 @@ def connect(cfg):
                          "  python search.py build" % db)
     if _pending_build_is_stale(con, cfg):
         con.close()
-        raise IndexStale("Index at %s has an unfinished refresh (corpus changed before the "
+        raise IndexStale("Index at %s is stale: unfinished refresh (corpus changed before the "
                          "build finished). Rebuild it:\n  fleetwatch index refresh %s"
                          % (db, cfg["_corpus_root"].name))
     return con
