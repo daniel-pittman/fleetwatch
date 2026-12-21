@@ -1230,7 +1230,9 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
             doc["upcoming"] = [x for x in doc.get("upcoming", []) if not x.get("done")] if "upcoming" in doc else doc.get("upcoming", [])
             if "upcoming" not in payload and not taken and not carried.get("upcoming") and not doc["upcoming"]:
                 doc.pop("upcoming", None)
-            waiting_warning = "working_on" in payload and settings.untracked_wait(doc)
+            if "working_on" in payload and settings.untracked_wait(doc, err=err):
+                print("fleetwatch write-status: warning: waiting on you, no to-do; add one with "
+                      'fleetwatch status todo add "..." --kind checkin --due <date>', file=err)
             dropped_scope = "scope" not in doc and isinstance(old, dict) and bool(old.get("scope"))
             if not doc.get("scope"):
                 doc.pop("scope", None)
@@ -1248,9 +1250,6 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
             target, _ = write_document(paths["status"], doc)
             unmoved = carry_watch_state(taken + [old_sid for old_sid, _p, _c in parked], sid)
         print("wrote %s" % target, file=out)
-        if waiting_warning:
-            print("fleetwatch write-status: warning: waiting on you, no to-do; add one with "
-                  'fleetwatch status todo add "..." --kind checkin --due <date>', file=err)
         for old_sid, path, items in parked:
             print(aside_line(old_sid, path), file=out)
             note = carried_note(old_sid, items)

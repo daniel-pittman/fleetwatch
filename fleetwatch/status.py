@@ -637,7 +637,7 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
                 # No write, and no stopped session's file moved aside for a write that never happens.
                 print(message, file=out)
                 return 0
-            waiting_warning = args.command == "working-on" and settings.untracked_wait(doc)
+            waiting_warning = args.command == "working-on" and settings.untracked_wait(doc, err=err)
             parked = _write(paths, writes, doc, aside, stamp, None) or []
             if not any(place is None for _, place in writes):
                 taken = []

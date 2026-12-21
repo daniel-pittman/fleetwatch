@@ -262,6 +262,23 @@ class StatusIntent(Tree):
             (config / "settings.toml").write_text("[status]\nwaiting_phrases = []\n")
             self.assertNotIn("warning:", self.write_status({"working_on": "waiting on you"})[2])
 
+    def test_wait_warning_reads_board_holds_before_and_after_legacy_id_assignment(self):
+        item = {"what": "Check draft", "due": "2099-01-01"}
+        self.status("my-session.json", sessionId="sid-9", upcoming=[item])
+        key = data.item_key("sid-9", data.parse_upcoming_item(item))
+        payload = {"working_on": "waiting on you", "upcoming": [item]}
+        with mock.patch("fleetwatch.config.load_state", return_value=({"holds": {key: {"done": True}}}, None)):
+            self.assertIn("waiting on you, no to-do", self.write_status(payload, "--dry-run")[2])
+            self.assertIn("waiting on you, no to-do", self.write_status(payload)[2])
+            self.assertIn("waiting on you, no to-do", self.command("working-on", "waiting on you")[2])
+        self.assertEqual(self.command("working-on", "waiting on you")[2], "")
+
+    def test_invalid_waiting_phrases_warns_and_uses_defaults(self):
+        err = io.StringIO()
+        self.assertTrue(settings.untracked_wait({"working_on": "your call"},
+                        {"status": {"waiting_phrases": "waiting"}}, err=err))
+        self.assertIn("status.waiting_phrases", err.getvalue())
+
     def test_done_items_do_not_suppress_untracked_wait_warning(self):
         done = {"id": "aaaa1111", "what": "Review draft", "due": "2026-12-10", "kind": "todo",
                 "done_at": "2026-12-07T12:00:00-07:00"}
