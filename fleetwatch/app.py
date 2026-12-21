@@ -890,6 +890,7 @@ class SnoozeScreen(ModalScreen):
         self.month = self.selected.replace(day=1)
         self.mode = "list"
         self.options = self._options()
+        self.preview_day = None
 
     def earliest(self):
         """The first day the picker accepts: tomorrow for a snooze, today for a due date."""
@@ -945,6 +946,9 @@ class SnoozeScreen(ModalScreen):
             self.pick(next(day for key, _label, day in self.options if key == event.option.id))
 
     def on_key(self, event):
+        if self.mode == "typed" and event.key == "enter":
+            # Input.Submitted compares the visible preview with the date at submission.
+            return
         self._sync_day()
         if self.mode == "list" and event.key in {key for key, _label, _day in self.options}:
             self.pick(next(day for key, _label, day in self.options if key == event.key))
@@ -1041,14 +1045,20 @@ class SnoozeScreen(ModalScreen):
         except ValueError as exc:
             day = None
             message = Text(str(exc), style="bold")
+        self.preview_day = day
+        self.query_one("#notice").display = False
         self.query_one("#problem", Static).update(message)
         return day
 
     def on_input_submitted(self, event):
         event.stop()
+        shown = self.preview_day
         self._sync_day()
         day = self._preview(event.value)
-        if day is not None:
+        if day is not None and day != shown:
+            self.query_one("#notice", Static).update("Date changed. Check the preview and press Enter again.")
+            self.query_one("#notice").display = True
+        elif day is not None:
             self.pick(day)
 
     def action_cancel(self):
