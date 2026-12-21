@@ -37,3 +37,18 @@ if HAVE:
                               database=None, print_blob=True, suppress_health_check=_quiet,
                               stateful_step_count=60)
     settings.load_profile(PROFILE if PROFILE in ("default", "dogfood") else "default")
+
+if HAVE:
+    from hypothesis import example, given, strategies as st  # noqa: F401
+else:
+    # Stand-ins so a generated module still imports and its skipped tests still define.
+    def given(*_args, **_kwargs):
+        return lambda test: test
+
+    example = given
+
+    class _Strategies:
+        def __getattr__(self, _name):
+            return lambda *_args, **_kwargs: None
+
+    st = _Strategies()
