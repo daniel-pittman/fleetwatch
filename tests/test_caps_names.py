@@ -44,6 +44,8 @@ class AllCapitalSurnamesAreRedacted(unittest.TestCase):
         ("DUPONT, Jean asked", ["DUPONT", "Jean"]),
         ("Roster: DUPONT, Jean; GARCIA, Maria", ["DUPONT", "Jean", "GARCIA", "Maria"]),
         ("GARCIA, Maria Elena signed the form.", ["GARCIA", "Maria", "Elena"]),
+        ("KIM, Soo-jin asked about the schedule.", ["KIM", "Soo", "jin"]),
+        ("Roster: KIM, Soo-jin; PARK, Min-seo", ["KIM", "Soo", "jin", "PARK", "Min", "seo"]),
     )
 
     def test_each_shape_leaves_no_part_of_the_name(self):
@@ -54,7 +56,52 @@ class AllCapitalSurnamesAreRedacted(unittest.TestCase):
                 with self.subTest(text=text):
                     out, cats, _ = sc.scan_text(text)
                     self.assertEqual(sorted(words(out) & set(parts)), [], out)
+                    self.assertNotIn("-jin", out)
+                    self.assertNotIn("-seo", out)
                     self.assertTrue(cats.get("person-name"), cats)
+
+    def test_rule_change_moves_scan_version_so_existing_corpus_rescrubs(self):
+        spacy_or_skip(self)
+        import json
+        from fleetwatch.memory import doc_corpus
+
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            body = "version: 1\n"
+            sc = scanner(t, body)
+            fp = b"|rules:" + privacy_scan.RuleSet().fingerprint.encode()
+            v20 = hashlib.sha1(b"20|" + body.encode() + b"|" + fp).hexdigest()[:12]
+            self.assertGreater(privacy_scan.SCAN_RULES_VERSION, 20)
+            self.assertNotEqual(sc.version, v20)
+            src = root / "docs"
+            src.mkdir()
+            note = src / "meeting_note.md"
+            note.write_text("Meeting notes: KIM, Soo-jin asked about the schedule.\n")
+            corpus_dir = root / "corpus" / "docs"
+            out_file = corpus_dir / "notes" / "meeting_note.md"
+            out_file.parent.mkdir(parents=True)
+            # Simulate an index corpus written under scan rules v20 that still leaked "-jin".
+            out_file.write_text("Meeting notes: [name], [name]-jin asked about the schedule.\n")
+            manifest = root / "state" / "docs.json"
+            manifest.parent.mkdir(parents=True)
+            st = note.stat()
+            manifest.write_text(json.dumps({
+                "_scan_version": v20,
+                "_conv": doc_corpus.options_key(dict(doc_corpus.DEFAULT_OPTS)),
+                "files": {doc_corpus.manifest_key(note): {
+                    "mtime": st.st_mtime, "size": st.st_size,
+                    "sha1": doc_corpus.sha1_file(note),
+                    "out": "notes/meeting_note.md", "scan": {}, "text_sha": "old",
+                }},
+            }))
+            res = doc_corpus.convert_docs(
+                [{"path": str(src), "label": "notes", "include": ["*.md"]}],
+                corpus_dir, manifest, sc, root=root)
+            self.assertEqual(len(res["changed"]), 1)
+            rewritten = out_file.read_text()
+            self.assertNotIn("-jin", rewritten)
+            self.assertNotIn("Soo", rewritten)
+            self.assertEqual(json.loads(manifest.read_text())["_scan_version"], sc.version)
 
 
 class AcronymsAreLeftAlone(unittest.TestCase):
@@ -102,7 +149,7 @@ class AcronymsAreLeftAlone(unittest.TestCase):
 class TheNameFilter(unittest.TestCase):
     def test_an_all_capital_surname_beside_a_mixed_case_name_is_a_name(self):
         for n in ["Jean DUPONT", "Maria GARCIA-LOPEZ", "Jean-Paul DUPONT", "Mary J. SMITH",
-                  "Sean O'BRIEN", "Ana de la CRUZ"]:
+                  "Sean O'BRIEN", "Ana de la CRUZ", "Soo-jin KIM", "Soo-jin Kim"]:
             self.assertTrue(privacy_scan.person_shaped(n), n)
 
     def test_acronyms_and_all_capital_spans_are_not_names(self):
@@ -151,6 +198,7 @@ class LinearTime(unittest.TestCase):
         texts = [("Dr. Ab" + "-ABC" * 5000 + "x ") * 4,
                  ("Dr. Ab " + "A" * 20000 + "a ") * 2,
                  ("ABCDEF, Ab" + "Ab" * 5000 + "1 ") * 4,
+                 ("ABCDEF, Ab" + "-al" * 5000 + "1 ") * 4,
                  ("A" * 20000 + ", " + "Ab " * 5000) * 2]
         t0 = time.time()
         for text in texts:
