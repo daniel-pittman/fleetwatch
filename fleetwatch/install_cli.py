@@ -115,12 +115,9 @@ def policy_checks():
                            hashlib.sha256(rules.public_key).hexdigest()[:16]
                            if rules.public_key else "not configured"))
     if rules.helper:
-        try:
-            owned = policy._owned_by_root(os.stat(rules.helper))
-        except OSError:
-            owned = False
-        rows.append(deps.Check("boundary policy", "helper root-owned", deps.OK if owned else deps.WARN,
-                               "%s: %s" % (rules.helper, "yes" if owned else "no")))
+        usable = presence._root_helper(rules.helper)
+        rows.append(deps.Check("boundary policy", "helper root-owned", deps.OK if usable else deps.WARN,
+                               "%s: %s" % (rules.helper, "yes" if usable else "no")))
     else:
         rows.append(deps.Check("boundary policy", "helper root-owned", deps.OK, "not configured"))
     if rules.enforced or any(rules.enforced_indexes.values()):

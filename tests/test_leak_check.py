@@ -181,6 +181,7 @@ class CouplingInSourceFiles(unittest.TestCase):
 
     def test_rule_b_catches_each_form_of_an_undeclared_program(self):
         forms = ('subprocess.run(["mytracker", "list"], capture_output=True)',
+                 'runner.popen(["mytracker", "list"])',
                  'found = shutil.which("mytracker")',
                  'cmd = ["mytracker", "--json"]',
                  'argv = shlex.split(os.environ.get("FLEETWATCH_TRACKER_CMD", "mytracker sync"))',

@@ -52,12 +52,14 @@ entry changed during a transfer is refused before it is replaced.
 ## Boundary-enforced groups
 
 The root-owned policy file can require a presence check for fleetwatch commands that read or
-change an index in a named group. Run `fleetwatch presence enforce GROUP` as your normal user;
+change an index in a named group on macOS. Run `fleetwatch presence enforce GROUP` as your normal user;
 fleetwatch prints the proposed change and asks sudo only to copy the policy file. Use
 `--dry-run` to inspect the diff without installing it. `fleetwatch presence grant GROUP
 --reader OTHER_GROUP` and `--extra-reader INDEX=SESSION` add trusted read grants.
 `fleetwatch presence release GROUP` removes enforcement and that group's pinned index names.
-`fleetwatch presence enforce --index NAME` pins one index without enforcing its whole group.
+`fleetwatch presence enforce --index NAME` pins one index without enforcing its whole group;
+`fleetwatch presence release --index NAME` removes the pin. Enforcement is refused off macOS,
+where local presence is unavailable.
 Changing a pinned index's registry group does not remove enforcement. The approved bytes are
 streamed over stdin to a fixed root command, installed through an adjacent root-owned temporary
 file, and compared after installation. A mismatch restores the previous bytes.
