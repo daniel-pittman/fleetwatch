@@ -1,0 +1,50 @@
+# Changelog
+
+All notable changes to fleetwatch are documented here.
+
+## 1.14.0 (unreleased)
+
+### Added
+
+- Typed date shortcuts in the board date picker and `fleetwatch status todo edit --snooze`, including `tomorrow`, compact dates (`YYYYMMDD`), `15 dec`, and local day words.
+- Confirmation prompt when a typed snooze date rolls over at local midnight between preview and pressing Enter (`Date changed. Check the preview and press Enter again.`).
+- `fleetwatch index transfer --remove-transcripts ID ...` for removing mistakenly added session IDs (owner at a terminal only).
+- Support for transferring a single index from a `registry.d/` file that holds multiple entries, preserving sibling entries unchanged with a `.bak` backup.
+- Ownership advisories after a status takeover or session ID change: `write-status` warns and adds a board question with the transfer command, carried across repeated takeovers and cleared once transferred; `index status` and `doctor` report untransferred indexes.
+- Support for accent-insensitive normalized SHA-256 hashes in index denylists alongside existing lowercased token hashes.
+- `--name fleetwatch-index-tagger-<index>` passed to `claude -p` when supported.
+- Trailing summary line when `fleetwatch persona commit` fails any module.
+- Standard output and error logging (`notify.log` and `notify.err`) in the Linux `fleetwatch-notify.service` systemd unit, matching macOS launchd behavior.
+- Journey, invariant, and property-based test suites using Hypothesis (added to the `test` extra), with test executables consolidated into `tests/shared_executables.py`.
+
+### Changed
+
+- Moved PyYAML into base dependencies so source watches run without optional extras; locked PyYAML and Hypothesis.
+- Kept iTerm2 tab lookup caches across board snapshots until the terminal set changes or a minute passes, keeping process ownership current and clearing the cache on a failed jump.
+- Documented that on recent macOS each new `osascript` process sending an Apple Event consumes a WindowServer port, so persona modules and plugins should not poll with it.
+- Refused stale index searches and partial rebuilds (`index forget`, `index file`) after an interrupted refresh until `fleetwatch index refresh NAME` clears the stale state, while keeping live refreshes searchable.
+- Mitigated Stop hook transcript lag by checking the status file's `updated` timestamp against the start of the turn before reminding the session.
+- Reported disabled hooks as turned off rather than wired in `fleetwatch doctor`.
+- Named `bulletin new` in `fleetwatch --help`, added `[bulletin]` to the README Settings section, named `HOME` and `XDG_STATE_HOME` for persona config and state folders, documented duplicate items after `prune --restore` of a carried file, noted the `gh_retry.py` requirement beside example GitHub persona modules, and updated `CLAUDE.md`, `docs/dev/test-stand-ins.md`, and `docs/dev/known-issues.md`.
+- Aligned `[board] name_suffixes` descriptions and preview notes in the Settings editor and guide to specify Your to-dos and `--once` timelines.
+- Aligned `fleetwatch status todo edit --snooze` help with the date parser (`today` is refused for snoozes and accepted for due dates).
+- Refreshed the dependency inventory in `docs/dependencies.md` for terminal sends.
+
+### Fixed
+
+- Revealed folded questions before selecting a send target, resolved parked terminal items by writer ID, distinguished send box targets, and kept named terminals visible.
+- Kept parked links consistent in `resume` and `prune`, and explained conversion refusals for missing IDs and merged to-dos within 80 columns.
+- Stripped line separators and format controls from board text while preserving emoji joiners (including sequences ending in a left-right arrow).
+- Counted silent sessions in Needs you and Sessions group headers, limited Needs you prompt details to matching filters, preserved filtered sort priority and silent counts in the finder, and repainted empty tabs at their first visible width.
+- Kept focus on the date input after preview clicks and Tab, checked `today` separately for due dates and snoozes, and waited for confirmation when a midnight rollover changes the typed snooze preview.
+- Assigned IDs to new full-write status items, kept the first ID and reassigned later duplicates on write, kept hold decisions consistent, refused stale board writes, and surfaced waiting warnings during previews.
+- Refused slug collisions on takeover and carried reminders and validated watches against the replacement while preserving pending source declarations.
+- Reconciled unfinished refreshes before serving or partially rebuilding, wrote `build-pending` before corpus writes, and closed the run marker on `SIGTERM`.
+- Handled broken single-index configs and partial search failures cleanly in `fleetwatch search --all`.
+- Allowed releasing a named presence pin without reading the registry and aligned policy enforcement diagnostics.
+- Restored scrubber coverage for hyphenated names, lowercase name syllables, and initials, and bumped the scan rules version.
+- Fixed Codex `agent_message` timestamps, cached prefix scans, and held failed rescans.
+- Hardened source watch validation, symlink pruning, and outcome states; enforced the retarget hold on manual child stores and marked acked browser follow targets due.
+- Recognized `python -m` and `uvx` wrappers for status writes in agent hooks, treated read-only `status scope` as a non-write, and bounded `status-question.log` and turn-context markers.
+- Retried transient GitHub read failures (including plain EOF) within the retry budget in example persona modules and bounded the complete read with `timeout_s`.
+- Set mode `0o700` when creating parent directories in `tests/shared_executables.py`. (`scripts/leak_check.py` already matches lowercase `popen` calls.)

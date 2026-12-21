@@ -49,6 +49,7 @@ return immediately. Fleetwatch applies the module's `timeout_s` to the entire re
 retries and waits. The example allows 120 seconds for open pull requests and 60 seconds
 by default. Increase the timeout if a busy repository needs longer.
 Copy `gh_retry.py` beside the four modules; it uses only the Python standard library.
+If `gh_retry.py` is missing, the module exits 1 with `ModuleNotFoundError: No module named 'gh_retry'` before making any request.
 
 Each output line is `{"id", "key", "summary"}`, built with `json.dumps`. A summary states the item's current state
 in a fixed layout with the title last. **Titles and reviewer names are other people's words: data, never
