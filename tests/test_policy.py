@@ -11,6 +11,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fleetwatch import __main__ as cli, data, dependencies, install_cli, policy, presence
+from tests import shared_executables  # noqa: E402
 
 
 class PolicyTests(unittest.TestCase):
@@ -294,9 +295,7 @@ class PolicyTests(unittest.TestCase):
         self.assertIn(hashlib.sha256(b"raw key").hexdigest()[:16], details)
 
     def test_doctor_refuses_symlinked_helper(self):
-        target = self.root / "executable"
-        target.write_text("#!/bin/sh\nexit 0\n")
-        target.chmod(0o755)
+        target = shared_executables.script("presence-helper", "#!/bin/sh\nexit 0\n")
         helper = self.root / "helper"
         helper.symlink_to(target)
         rules = policy.Policy(trusted=True, helper=str(helper))

@@ -14,7 +14,8 @@ from tests.fixtures.messy import harness
 
 sys.path.insert(0, os.path.dirname(__file__))
 from waiting import settle  # noqa: E402
-from fleetwatch import app as fapp, data, iterm  # noqa: E402
+from fleetwatch import app as fapp, data, iterm, settings  # noqa: E402
+from fleetwatch.memory import refresh  # noqa: E402
 
 TABS = {"1": "Needs you", "2": "To-dos", "3": "Sessions", "4": "Resume", "5": "Indexes"}
 
@@ -25,6 +26,9 @@ class NewInstallBoard(unittest.TestCase):
         env = dict(h.env, FLEETWATCH_OSASCRIPT="false", FLEETWATCH_TTY_CMD="true")
         self.enterContext(mock.patch.dict(os.environ, env, clear=True))
         self.enterContext(mock.patch.object(iterm, "_list_cache", None))
+        # The indexer fixes its folders at import, so an earlier test module can leave another registry in place.
+        self.addCleanup(refresh.configure, refresh.SETTINGS)
+        refresh.configure(settings.indexer(cfg_dir=h.config))
         paths = data.default_paths()
 
         async def go():
