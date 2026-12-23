@@ -46,7 +46,7 @@ class Handover(Tree):
         self.registry = cfg / "indexes"
         (self.registry / "registry.d").mkdir(parents=True)
         (self.registry / "registry.yaml").write_text(yaml.safe_dump({
-            "groups": {"work": {"readers": ["*"]}, "ferpa": {"readers": []}}}))
+            "groups": {"work": {"readers": ["*"]}, "ferpa": {"readers": []}, "closed": {"readers": []}}}))
         self.live = {ME_PID, BILLING_PID}
         self.enterContext(mock.patch.object(data, "pid_alive", side_effect=lambda pid: pid in self.live))
         self.who = indexes.Caller("session", ("Widget Docs", ME))
@@ -104,6 +104,23 @@ class Handover(Tree):
 
 
 class HandTo(Handover):
+    def test_takeover_warns_once_for_a_kept_invalid_watch(self):
+        doc = self.load(self.mine)
+        doc.update(sessionId="stopped", watches=[{"kind": "invalid"}])
+        Path(self.mine).write_text(json.dumps(doc))
+        args = ("--to", "Billing API", "--no-index")
+        code, _, err = self.handover(*args, "--dry-run")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(self.load(self.mine), doc)
+        code, out, err = self.handover(*args)
+        self.assertEqual(code, 0, err)
+        self.assertIn("2 to-dos and 1 question", out)
+        self.assertIn("fleetwatch handover: warning: stored watches need repair", err)
+        self.assertEqual((out + err).count("stored watches need repair"), 1)
+        self.assertEqual(self.load(self.mine)["watches"], doc["watches"])
+        self.assertEqual(self.load(self.mine)["sessionId"], ME)
+        self.assertEqual(self.handover(*args)[2], "")
+
     def test_two_enforced_indexes_need_one_handover_prompt(self):
         self.add_index("gadget", ME, "Widget Docs")
         calls = standin(self, Path(self.tmp.name) / "home",
@@ -291,6 +308,124 @@ class TakeFrom(Handover):
         self.add_index("widget", BILLING, "Billing API")
         self.who = indexes.Caller("session", ("Widget Docs", ME))
         self.end_billing()
+
+    def remove_billing_records(self):
+        Path(self.theirs).unlink()
+        (Path(self.paths["sessions"]) / f"{BILLING_PID}.json").unlink()
+
+    def test_pull_warns_if_the_takeover_was_written_before_the_holder_write_failed(self):
+        self.put(self.mine, "Widget Docs", "stopped", watches=[{"kind": "invalid"}])
+        with mock.patch.object(status.write_status, "write_document_at", side_effect=OSError("write failed")):
+            code, _, err = self.handover("--from", BILLING, "--no-index")
+        self.assertEqual(code, 1)
+        self.assertIn("write failed", err)
+        self.assertEqual(self.load(self.mine)["sessionId"], ME)
+        self.assertEqual(err.count("stored watches need repair"), 1)
+
+    def add_restricted_indexes(self):
+        self.add_index("archive", BILLING, "Billing API", group="closed")
+        self.add_index("grades", BILLING, "Billing API", group="ferpa")
+
+    def assert_unknown_source(self, query):
+        self.assertEqual(self.handover("--from", query),
+                         (2, "", f"fleetwatch handover: unknown session {query}; give a session name or session ID\n"))
+
+    def assert_successor_transfers(self):
+        code, out, err = self.handover("--from", BILLING)
+        self.assertEqual(code, 3, err)
+        self.assertIn("transferred index widget", out)
+        self.assertIn("index archive:", err)
+        self.assertIn("cannot read", err)
+        self.assertIn("index grades:", err)
+        self.assertIn("The owner must run this at a terminal: fleetwatch index transfer grades "
+                      f"--to-session {ME} --add-transcripts {BILLING}", err)
+        self.assertEqual(self.index()["owner_session_id"], ME)
+        for name in ("archive", "grades"):
+            self.assertEqual(self.index(name)["owner_session_id"], BILLING)
+
+    def test_unrelated_session_cannot_discover_indexes_or_trigger_presence(self):
+        self.remove_billing_records()
+        self.add_restricted_indexes()
+        self.status("other.json", session="Widget Docs", sessionId="other", taken_over_from=[BILLING])
+        calls = standin(self, Path(self.tmp.name) / "home", policy.Policy(True, frozenset({"work"})))
+        self.assert_unknown_source("unknown")
+        self.assert_unknown_source(BILLING)
+        self.assertEqual(calls, [])
+        self.assertEqual(self.index()["owner_session_id"], BILLING)
+
+    def test_recorded_successor_still_obeys_transfer_rules(self):
+        self.remove_billing_records()
+        self.add_restricted_indexes()
+        self.put(self.mine, "Widget Docs", ME, taken_over_from=[BILLING, "another"])
+        self.assert_successor_transfers()
+
+    def test_only_the_recorded_session_can_use_its_history(self):
+        self.remove_billing_records()
+        self.put(self.mine, "Widget Docs", ME, taken_over_from=[BILLING])
+        for caller in (indexes.Caller("delegated", ("Widget Docs", ME), "agent"),
+                       indexes.Caller("session", ("Widget Docs", "other"))):
+            with self.subTest(caller=caller):
+                self.who = caller
+                self.assert_unknown_source(BILLING)
+
+    def test_login_hint_needs_a_recorded_takeover(self):
+        self.remove_billing_records()
+        self.add_restricted_indexes()
+        projects = Path(self.paths["projects"]) / "widget"
+        projects.mkdir()
+        (projects / f"{ME}.jsonl").write_text(json.dumps({
+            "type": "session-owner", "via": "login", "sessionId": ME, "forkedFrom": {"sessionId": BILLING}}))
+        Path(self.mine).unlink()
+        self.assert_unknown_source(BILLING)
+        # The first write must actually take over the old session's same-name file.
+        self.put(self.mine, "Widget Docs", BILLING)
+        out, err = io.StringIO(), io.StringIO()
+        code = status.run(["working-on", "Review the draft"], out, err, paths=self.paths, ppids={}, start_pid=ME_PID)
+        self.assertEqual(code, 0, err.getvalue())
+        self.assertIn("/login continuation", out.getvalue())
+        self.assertEqual(self.load(self.mine)["taken_over_from"], [BILLING])
+        self.assert_successor_transfers()
+
+    def test_mistyped_source_stays_unknown_when_registry_is_unreadable(self):
+        self.remove_billing_records()
+        self.put(self.mine, "Widget Docs", ME, taken_over_from=[BILLING])
+        with mock.patch.object(index_cli, "owned_indexes", side_effect=OSError("registry unreadable")) as lookup:
+            self.assert_unknown_source(BILLING[:-1] + "9")
+            lookup.assert_not_called()
+
+    def test_only_an_exact_owner_id_can_replace_a_missing_source(self):
+        self.remove_billing_records()
+        self.put(self.mine, "Widget Docs", ME, taken_over_from=[BILLING])
+        before = Path(self.mine).read_bytes()
+        for args in [("--from", BILLING[:-1]), ("--from", BILLING + "0"), ("--from", "Billing API"),
+                     ("--from", BILLING, "--no-index"), ("--to", BILLING)]:
+            with self.subTest(args=args):
+                code, _, err = self.handover(*args)
+                self.assertEqual(code, 2)
+                self.assertIn("unknown session", err)
+        code, out, err = self.handover("--from", BILLING, "--dry-run")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("would pull 1 index from " + BILLING, out)
+        self.assertEqual(self.index()["owner_session_id"], BILLING)
+        code, out, err = self.handover("--from", BILLING)
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("pulled 1 index from " + BILLING, out)
+        self.assertEqual(self.index()["owner_session_id"], ME)
+        self.assertEqual(Path(self.mine).read_bytes(), before)
+        self.assertFalse(Path(self.theirs).exists())
+        self.assert_unknown_source(BILLING)
+
+    def test_missing_source_does_not_bypass_protection(self):
+        self.remove_billing_records()
+        self.put(self.mine, "Widget Docs", ME, taken_over_from=[BILLING])
+        self.add_index("widget", BILLING, "Billing API", group="ferpa")
+        code, out, err = self.handover("--from", BILLING)
+        self.assertEqual(code, 3)
+        self.assertIn("1 index refused", out)
+        self.assertIn("protected group", err)
+        self.assertIn("The owner must run this at a terminal: fleetwatch index transfer widget "
+                      f"--to-session {ME} --add-transcripts {BILLING}", err)
+        self.assertEqual(self.index()["owner_session_id"], BILLING)
 
     def test_from_ended_session_pulls_items_and_claims_index(self):
         code, out, err = self.handover("--from", "Billing API")

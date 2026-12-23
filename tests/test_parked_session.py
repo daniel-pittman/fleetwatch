@@ -82,6 +82,19 @@ class ParkedFixture:
 
 
 class ParkedSessionTests(unittest.TestCase):
+    def test_sdk_job_with_interactive_terminal_stays_on_board_and_in_finder(self):
+        fixture = ParkedFixture()
+        self.addCleanup(fixture.close)
+        fixture.reg(BACKGROUND, fixture.background_pid, "bg", "busy", jobId=JOB, entrypoint="sdk-cli")
+        for has_status in (True, False):
+            with self.subTest(status=has_status):
+                if not has_status:
+                    os.remove(os.path.join(fixture.paths["status"], "bg.json"))
+                snap = fixture.snapshot()
+                self.assertEqual([x["r"]["terminal_pid"] for x in snap.view["rows"]], [fixture.interactive_pid])
+                self.assertEqual([e["sid"] for e in fapp.find_entries(snap)], [BACKGROUND])
+                self.assertEqual(snap.target(NAME, sid=BACKGROUND)[0], TTY)
+
     def test_unnamed_job_does_not_hide_its_named_terminal(self):
         fixture = ParkedFixture(background=False)
         self.addCleanup(fixture.close)

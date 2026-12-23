@@ -98,6 +98,72 @@ class FinderApp(unittest.TestCase):
                 self.assertEqual(self.calls[:0], [])
         asyncio.run(go())
 
+    def test_headless_parent_keeps_interactive_child_questions_on_the_board(self):
+        world = World(bare=True)
+        self.addCleanup(world.close)
+        with open(os.path.join(world.paths["sessions"], "batch.json"), "w") as fh:
+            json.dump({"name": "Batch", "sessionId": "batch", "pid": test_app.standin.PARENT_PID,
+                       "kind": "interactive", "entrypoint": "sdk-cli", "cwd": "/example-org/widget",
+                       "updatedAt": test_app.standin.ms()}, fh)
+        world.reg("Widget", "child", pid=test_app.standin.CHILD_PID)
+        world.status("child.json", session="Widget", sessionId="child", updated=test_app.standin.iso(0),
+                     questions=["Ship today?"])
+        rows = world.snapshot().view["for_you"]
+        self.assertEqual([(x["name"], x["qs"]) for x in rows], [("Batch", [("Ship today?", None, "Widget")])])
+
+    def test_resumed_session_uses_live_entrypoint_in_either_read_order(self):
+        world = World(bare=True)
+        self.addCleanup(world.close)
+        base = {"name": "Widget", "sessionId": "widget", "kind": "interactive",
+                "cwd": "/example-org/widget", "updatedAt": test_app.standin.ms()}
+        sdk = dict(base, entrypoint="sdk-cli", pid=test_app.standin.DEAD_PID)
+        live = dict(base, pid=test_app.standin.PARENT_PID)
+        for has_status in (False, True):
+            if has_status:
+                world.status("widget.json", session="Widget", sessionId="widget", updated=test_app.standin.iso(0))
+            for first, second, listed in [
+                    (sdk, dict(live, entrypoint="cli"), True),
+                    (sdk, live, True),
+                    (dict(sdk, pid=os.getppid()), live, True),
+                    (dict(sdk, entrypoint="cli"), dict(live, entrypoint="sdk-cli"), False)]:
+                for rows in ((first, second), (second, first)):
+                    with self.subTest(status=has_status, rows=rows):
+                        for i, row in enumerate(rows):
+                            with open(os.path.join(world.paths["sessions"], f"{i}.json"), "w") as fh:
+                                json.dump(row, fh)
+                        snap = world.snapshot()
+                        self.assertEqual([e["sid"] for e in fapp.find_entries(snap)], ["widget"] if listed else [])
+                        self.assertEqual(snap.target("Widget", sid="widget")[0], TTY)
+
+    def test_headless_runs_stay_out_of_jump_even_with_a_status_file(self):
+        tagger = "fleetwatch-index-tagger-widget"
+        for sid, name, fields in [
+                ("tag", tagger, {"entrypoint": "sdk-cli"}),
+                ("batch", "Widget batch", {"entrypoint": "sdk-python"}),
+                ("old", "Widget old", {}),
+                ("odd", "Widget odd", {"entrypoint": ["sdk-cli"]}),
+                ("cli", "Widget CLI", {"entrypoint": "cli"})]:
+            with open(os.path.join(self.w.paths["sessions"], sid + ".json"), "w") as fh:
+                json.dump({"name": name, "sessionId": sid, "pid": os.getppid(), "kind": "interactive",
+                           "cwd": "/example-org/widget", "updatedAt": test_app.standin.ms(), **fields}, fh)
+        self.w.status("batch.json", session="Widget batch", sessionId="batch", updated=test_app.standin.iso(0))
+        view = self.w.snapshot().view
+        self.assertIn(tagger, [x["name"] for x in view["rows"]])
+        self.assertIn("Widget batch", [x["name"] for x in view["rows"]])
+
+        async def go():
+            app = fapp.JumpApp(self.w.snapshot)
+            async with app.run_test(size=(100, 30)) as pilot:
+                await self.opened(app, pilot)
+                names = [e["name"] for e in app.screen.shown]
+                self.assertNotIn(tagger, names)
+                self.assertNotIn("Widget batch", names)
+                await pilot.press(*"widget")
+                await pilot.pause()
+                self.assertCountEqual([(e["name"], e["status"]) for e in app.screen.shown],
+                                      [(name, "not in iTerm") for name in ("Widget old", "Widget odd", "Widget CLI")])
+        asyncio.run(go())
+
     def test_enter_jumps_then_exits(self):
         async def go():
             app = fapp.JumpApp(self.w.snapshot)

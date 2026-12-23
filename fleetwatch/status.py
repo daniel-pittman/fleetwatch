@@ -179,6 +179,10 @@ def _alive(paths, sid, name):
     return prune.live_now({"sessions": paths["sessions"]}, time.time(), sid, "" if sid else name)
 
 
+class UnknownSession(write_status.StatusError):
+    """No session record or status file matches the query."""
+
+
 def _resolve(query, paths):
     """The session a name or session ID refers to: {name, sid, path, doc} (path and doc are None
     when it has never reported status). Registry records and status files are both consulted.
@@ -206,8 +210,8 @@ def _resolve(query, paths):
                    if _alive(paths, sid if sid in registered else "", e["names"][0] if e["names"] else "")]
         hits = running if len(running) == 1 else hits
     if not hits:
-        raise write_status.StatusError("unknown session %s; give a session name or session ID"
-                                       % write_status.shown(query, 80), 2)
+        raise UnknownSession("unknown session %s; give a session name or session ID"
+                             % write_status.shown(query, 80), 2)
     if len(hits) > 1:
         raise write_status.StatusError(
             "ambiguous session %s; give the session ID (candidates: %s)" % (
@@ -344,7 +348,7 @@ def _transfer(args, doc, name, sid, paths, stamp):
     return "\n".join(lines), [(d, None if d is doc else place) for d in ordered]
 
 
-def _write(paths, writes, doc, aside, stamp, parked):
+def _write(paths, writes, doc, aside, stamp, parked, *, on_write=None):
     """Write the documents _transfer planned, in order; the caller's own file goes through
     write_document (after the stopped files current() found are set aside), the other session's
     back to the exact path it was read from. Returns the files set aside, or `parked` if none were."""
@@ -355,6 +359,8 @@ def _write(paths, writes, doc, aside, stamp, parked):
             if parked is None:
                 parked = write_status.set_aside(paths["status"], aside)
             write_status.write_document(paths["status"], out_doc)
+            if on_write:
+                on_write(out_doc)
         else:
             write_status.write_document_at(place[0], out_doc, place[1])
     return parked
@@ -377,11 +383,12 @@ def _my_doc(paths, name, unnamed, sid, stamp, caller=None):
     return doc, taken, aside
 
 
-def transfer_items(paths, name, unnamed, sid, other, action, now=None, dry_run=False, caller=None):
+def transfer_items(paths, name, unnamed, sid, other, action, now=None, dry_run=False, caller=None, *, on_takeover=None):
     """Move (action "move") or pull (action "pull") every to-do and question between the caller and
     the session `other` (a name or session ID): the same code as `status todo|question move|pull
     --all`, except that an empty list is not an error. Returns ({"todo": n, "question": n}, lines),
-    one line per item. With dry_run nothing is written."""
+    one line per item. Call on_takeover once the caller's takeover is on disk, even if a later
+    write fails. With dry_run nothing is written."""
     stamp = (now or datetime.now().astimezone()).isoformat(timespec="seconds")
     counts, lines, index_notes = {}, [], []
 
@@ -405,7 +412,8 @@ def transfer_items(paths, name, unnamed, sid, other, action, now=None, dry_run=F
                 if not dry_run:
                     if parked is None and any(place is None for _, place in writes):
                         index_notes.extend(index_orphans.sync(doc, doc, taken, aside, stamp))
-                    parked = _write(paths, writes, doc, aside, stamp, parked)
+                    parked = _write(paths, writes, doc, aside, stamp, parked,
+                                    on_write=on_takeover if taken and parked is None else None)
             except (write_status.StatusError, OSError, ValueError) as exc:
                 if dry_run or not any(counts.values()):
                     raise
@@ -687,6 +695,7 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
                 print(note, file=out)
         if taken:
             print(write_status.took_over_line(taken[0]), file=out)
+            write_status.warn_stored_watches(doc, "status", err)
         for line in index_notes + unmoved:
             print("fleetwatch status: warning: " + line, file=err)
         return 0

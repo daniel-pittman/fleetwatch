@@ -11,6 +11,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fleetwatch import __main__ as cli, data, dependencies, install_cli, policy, presence
+from tests import shared_executables  # noqa: E402
 
 
 class PolicyTests(unittest.TestCase):
@@ -294,10 +295,19 @@ class PolicyTests(unittest.TestCase):
         self.assertIn(hashlib.sha256(b"raw key").hexdigest()[:16], details)
 
     def test_doctor_refuses_symlinked_helper(self):
+        target = shared_executables.script("presence-helper", "#!/bin/sh\nexit 0\n")
         helper = self.root / "helper"
-        helper.symlink_to(self.file)
+        helper.symlink_to(target)
         rules = policy.Policy(trusted=True, helper=str(helper))
-        with mock.patch.object(policy, "load", return_value=rules):
+
+        def root_owned(info):
+            return SimpleNamespace(st_mode=info.st_mode, st_uid=0)
+
+        with mock.patch.object(policy, "load", return_value=rules), \
+                mock.patch.object(presence, "os", wraps=os) as filesystem:
+            filesystem.lstat.side_effect = lambda path: root_owned(os.lstat(path))
+            filesystem.stat.side_effect = lambda path: root_owned(os.stat(path))
+            self.assertTrue(presence._root_helper(str(target)))
             rows = install_cli.policy_checks()
         row = next(row for row in rows if row.item == "boundary policy" and row.check == "helper root-owned")
         self.assertEqual(row.detail, "%s: no" % helper)

@@ -24,7 +24,6 @@ STAMPED = ("session", "sessionId", "updated", "unnamed", "cleared", "taken_over_
 DISPLAY_ONLY = ("hold_notes",)
 MAX_INPUT = 256 * 1024
 CLEARED_RETENTION_S = 14 * 24 * 3600
-HELPER_ENTRYPOINT = "sdk-"   # Claude Code records this for -p and SDK runs (resume.HELPER_ENTRYPOINT)
 
 
 class StatusError(Exception):
@@ -70,7 +69,7 @@ def helper_reason(rec):
     Helpers are worktree lanes and run ids (data.HELPER_NAME), headless `-p` and SDK runs.
     The session that started a helper reports for it."""
     name = data.clean(rec["name"]).strip()
-    if data.HELPER_NAME.search(name) or str(rec.get("entrypoint") or "").startswith(HELPER_ENTRYPOINT):
+    if data.HELPER_NAME.search(name) or data.is_headless(rec.get("entrypoint")):
         return "helper sessions don't write status; the session that started you does"
     return None
 
@@ -331,6 +330,16 @@ class Caller:
 
     def __init__(self, rec, ppids, projects):
         self.rec, self.ppids, self.projects = rec, ppids, projects
+
+
+def warn_stored_watches(doc, command, err):
+    """Report a watch kept for repair only after the takeover has been written."""
+    if "watches" in doc:
+        try:
+            watches.validate(doc["watches"])
+        except watches.WatchError as exc:
+            print("fleetwatch %s: warning: stored watches need repair (%s)" %
+                  (command, data.clean(exc)[:100]), file=err)
 
 
 def took_over_line(old_sid):
@@ -1305,12 +1314,6 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
                 return 0
             parked = set_aside(paths["status"], aside)
             target, _ = write_document(paths["status"], doc)
-            if taken and "watches" in doc:
-                try:
-                    watches.validate(doc["watches"])
-                except watches.WatchError as exc:
-                    print("fleetwatch write-status: warning: stored watches need repair (%s)" %
-                          data.clean(exc)[:100], file=err)
             unmoved = carry_watch_state(taken + [old_sid for old_sid, _p, _c in parked], sid)
         print("wrote %s" % target, file=out)
         for old_sid, path, items in parked:
@@ -1320,6 +1323,7 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
                 print(note, file=out)
         if taken:
             print(took_over_line(taken[0]), file=out)
+            warn_stored_watches(doc, "write-status", err)
         for line in unmoved:
             print("fleetwatch write-status: warning: " + line, file=err)
         for item in removed:

@@ -21,6 +21,7 @@ DEFAULT_INTERVAL_S = float(DEFAULT_BOARD_INTERVAL_S)
 DEFAULT_HORIZON_DAYS = 21
 KINDS = {"checkin", "deadline", "deploy", "meeting", "milestone", "todo"}
 HELPER_NAME = re.compile(r"^(wt-|run-|t\d+-)|^[0-9a-f]{32}(-[0-9a-z]{2})?$")
+HELPER_ENTRYPOINT = "sdk-"  # Claude Code uses this prefix for -p and SDK runs.
 BUSY_RECENT_S = 15 * 60
 NEEDS_STATES = {"blocked", "waiting"}
 WORKING_STATES = {"busy", "shell"}
@@ -105,7 +106,7 @@ def read_registry(folder):
             continue
         if isinstance(d, dict):
             rows.append({k: d.get(k) for k in (
-                "name", "pid", "kind", "cwd", "status", "statusUpdatedAt",
+                "name", "pid", "kind", "entrypoint", "cwd", "status", "statusUpdatedAt",
                 "updatedAt", "startedAt", "procStart", "sessionId", "nameSince", "parkedJobId", "jobId")})
     return rows
 
@@ -408,8 +409,18 @@ def build_records(paths, now, warnings, ppids=None, failed=None):
 
     for g in registry:
         r = rec_for(g.get("name"), g.get("sessionId"))
+        # A resume can share an ID with a stale SDK record. Keep the live PID and its
+        # entrypoint together. Among live records, any non-SDK entrypoint wins.
+        if "entrypoint" in r:
+            live = pid_alive(g.get("pid"))
+            prefer_current = is_headless(g.get("entrypoint")) and not is_headless(r["entrypoint"])
+            if pid_alive(r["pid"]) and (not live or prefer_current):
+                continue
+            if live and g.get("name"):
+                r["name"] = g["name"]
         r["name"] = r["name"] or g.get("name")
         r["kind"] = g.get("kind") or r["kind"]
+        r["entrypoint"] = g.get("entrypoint")
         if isinstance(g.get("cwd"), str):
             r["cwd"] = g["cwd"]
         if isinstance(g.get("pid"), int):
@@ -615,6 +626,10 @@ def date_label(ts, now):
 
 def plural(n, one, many=None):
     return "%d %s" % (n, one if n == 1 else (many or one + "s"))
+
+
+def is_headless(entrypoint):
+    return isinstance(entrypoint, str) and entrypoint.startswith(HELPER_ENTRYPOINT)
 
 
 def looks_generated(r):
