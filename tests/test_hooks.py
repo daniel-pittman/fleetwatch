@@ -12,6 +12,7 @@ import unittest
 from unittest import mock
 
 from fleetwatch import data, hooks
+from tests import shared_executables
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -75,8 +76,17 @@ class HookCase(unittest.TestCase):
 
 
 class StatusQuestion(HookCase):
+    def setUp(self):
+        super().setUp()
+        self.log = self.state / "status-question.log"
+
     def stop(self, **fields):
         return self.invoke("status-question", dict(self.stop_event, **fields))
+
+    def forget_last_stop(self):
+        """Put the session back before its first Stop, when no earlier board is known."""
+        for path in (self.state / "asks").glob("*"):
+            path.unlink()
 
     def test_fallback_handles_multiple_text_blocks_and_logs_only_metadata(self):
         self.record(entry("user", "Review the draft."),
@@ -148,7 +158,8 @@ class StatusQuestion(HookCase):
                             entry("user", "Metadata text.", isMeta=True),
                             entry("assistant", [text("Should I publish it?")]))
                 self.assertIsNone(self.stop())
-        self.assertFalse(self.state.exists())
+                self.forget_last_stop()
+        self.assertFalse(self.log.exists())
 
     def test_read_only_commands_and_command_mentions_do_not_count(self):
         for command in ("fleetwatch status show", "fleetwatch status --status-dir /work/status show --json",
@@ -181,11 +192,12 @@ class StatusQuestion(HookCase):
         self.record(entry("user", "Review the draft.", timestamp="2026-12-10T12:00:05.412Z"))
         self.status(updated="2026-12-10T12:00:05Z")
         self.assertIsNone(self.stop(last_assistant_message="Should I publish it?"))
-        self.assertFalse(self.state.exists())
+        self.forget_last_stop()
 
         self.status(updated="2026-12-10T12:00:08Z")
         self.assertIsNone(self.stop(last_assistant_message="Should I publish it?"))
-        self.assertFalse(self.state.exists())
+        self.assertFalse(self.log.exists())
+        self.forget_last_stop()
 
         # A status written before the turn began does not suppress the reminder.
         self.status(updated="2026-12-10T12:00:04Z")
@@ -286,6 +298,158 @@ class StatusQuestion(HookCase):
                 self.assertIsNone(self.stop())
         self.assertFalse(self.state.exists())
 
+    def test_a_routine_status_write_does_not_count_after_the_first_stop(self):
+        def turn(command, final="Should I publish the draft to example.com today?"):
+            self.record(entry("user", "Review the draft."), entry("assistant", [tool(command)]),
+                        entry("assistant", [text(final)]))
+            return (self.stop() or {}).get("decision")
+
+        old = {"id": "q1", "q": "Which venue?"}
+        self.status(questions=[old])
+        self.assertIsNone(turn("ls", "The review is complete."))
+        for command in ("fleetwatch write-status", "fleetwatch persona commit", "sh /work/loop.sh",
+                        "fleetwatch status working-on 'Drafting'", "fleetwatch status question answer q1"):
+            with self.subTest(command=command):
+                # A new venue each time, so no turn repeats an earlier ask.
+                self.assertEqual(turn(command, f"Should I send the notes about {command[-14:]} to the new venue "
+                                               "list now?"), "block")
+        for change in ({"questions": [old, {"id": "q2", "q": "Publish the draft?"}]},
+                       {"questions": [dict(old, q="Which venue, and publish the draft?")]},
+                       {"questions": [old], "upcoming": [{"id": "t1", "what": "Sign in", "due": "2026-12-11"}]},
+                       {"questions": [old], "upcoming": [{"id": "t1", "what": "Sign in", "due": "2026-12-12"}]}):
+            with self.subTest(change=change):
+                self.status(**change)
+                self.assertIsNone(turn("sh /work/loop.sh"))
+        # A snooze or an answered question adds nothing.
+        self.status(upcoming=[{"id": "t1", "what": "Sign in", "due": "2026-12-12", "snoozed_until": "2026-12-20"}])
+        self.assertEqual(turn("sh /work/loop.sh", "Could you choose between the blue and the green cover?"), "block")
+
+    def test_an_unreadable_status_does_not_make_old_items_look_new(self):
+        self.record(entry("user", "Review the draft."))
+        self.status(questions=[{"id": "q1", "q": "Which venue?"}])
+        self.assertIsNone(self.stop(last_assistant_message="Done."))
+        for broken in ({"side_effect": OSError}, {"return_value": None}):
+            with mock.patch.object(hooks, "_session_status", **broken):
+                self.assertIsNone(self.stop(last_assistant_message="Done."))
+        self.assertEqual(self.stop(last_assistant_message="Should I publish it?")["decision"], "block")
+
+    def test_a_timed_session_is_reminded_once_per_ask(self):
+        self.record(entry("user", "Check for news."))
+        ask = "Quiet at %s: nothing new. Should I stay paused until you approve the December plan?"
+        for hours, shown, decision in ((0, "12:00 PM", "block"), (0.5, "12:29 PM", None), (6, "**18:01**", None),
+                                       (6.1, "18:06:30:", None), (6.2, "6:12pm", None), (6.3, "18:18Z", None),
+                                       (11.9, "11:50 pm", None), (13, "1:00 AM", None), (25, "1:00 PM", "block")):
+            with self.subTest(hours=hours), mock.patch.object(hooks.time, "time", return_value=NOW + hours * 3600):
+                self.assertEqual((self.stop(last_assistant_message=ask % shown) or {}).get("decision"), decision)
+
+    def test_one_changed_word_is_a_new_ask(self):
+        self.record(entry("user", "Check for news."))
+        for pattern, words in (
+                ("Should I %s the old customer records in the archive database for another year?", ("keep", "delete")),
+                ("Everything passed, so should I deploy this build to %s for all customers now?", ("staging", "production")),
+                ("Should I merge widget change %s into the release branch now?", ("41", "42")),
+                ("Should I move option %s of the plan to the next release?", ("A", "B")),
+                ("Should I book the design review for %s tomorrow in the large room?", ("10:30 AM", "11:30 AM")),
+                ("Can I switch the example service over to 127.0.0.1:%s now?", ("1200", "1201"))):
+            for word in words:
+                with self.subTest(pattern=pattern, word=word), \
+                        mock.patch.object(hooks.time, "time", return_value=NOW):
+                    self.assertEqual(self.stop(last_assistant_message=pattern % word)["decision"], "block")
+
+    def test_an_unrelated_item_or_an_answer_does_not_hide_a_later_ask(self):
+        self.record(entry("user", "Check for news."))
+        ask = "Should I stay paused until you approve the December plan?"
+        self.assertIsNone(self.stop(last_assistant_message="Done."))
+        self.status(questions=[{"id": "q1", "q": "Which venue?"}])
+        self.assertIsNone(self.stop(last_assistant_message=ask))                       # something was recorded
+        self.assertEqual(self.stop(last_assistant_message=ask)["decision"], "block")   # but the ask may not have been
+        self.assertIsNone(self.stop(last_assistant_message=ask))
+        self.status(questions=[])
+        self.assertEqual(self.stop(last_assistant_message=ask)["decision"], "block")   # answered, then asked again
+
+    def timed_turn(self, final, status, wrote=True, cadence_min=30, **fields):
+        self.status(**status, **({"cadence_min": cadence_min} if cadence_min is not None else {}))
+        calls = [entry("assistant", [tool("fleetwatch write-status")])] if wrote else []
+        self.record(entry("user", "Check for news."), *calls)
+        return (self.stop(last_assistant_message=final, **fields) or {}).get("decision")
+
+    def test_a_timed_session_with_its_ask_on_the_board_is_not_reminded_every_time(self):
+        ask = "%d reviews are open, next check at %d:10. Should I stay paused until you approve the plan?"
+        plan = {"questions": [{"id": "q1", "q": "December plan?"}]}
+        self.assertIsNone(self.timed_turn("Done.", {}))
+        self.assertEqual(self.timed_turn(ask % (1, 1), {}), "block")
+        self.assertIsNone(self.timed_turn("Added it.", plan, stop_hook_active=True))
+        for firing in range(2, 8):
+            with self.subTest(firing=firing):
+                self.assertIsNone(self.timed_turn(ask % (firing, firing), plan))
+        self.assertIsNone(self.timed_turn("Go ahead?", plan))
+        # Without a status write, or once the board changes, the ask is checked again.
+        self.assertEqual(self.timed_turn(ask % (9, 9), plan, wrote=False), "block")
+        self.assertEqual(self.timed_turn(ask % (10, 10), {}), "block")
+
+    def test_a_session_without_a_timer_is_reminded_of_every_new_ask(self):
+        venue, deploy = {"id": "q1", "q": "Which venue?"}, {"id": "q2", "q": "Deploy?"}
+        for cadence in (None, 0, True, "30"):
+            with self.subTest(cadence=cadence):
+                self.forget_last_stop()
+                turn = lambda final, items, **fields: self.timed_turn(  # noqa: E731
+                    final, {"questions": items}, cadence_min=cadence, **fields)
+                self.assertIsNone(turn("Done.", [venue]))
+                self.assertEqual(turn("Should I deploy this build to production now?", [venue]), "block")
+                self.assertIsNone(turn("Added it.", [venue, deploy], stop_hook_active=True))
+                self.assertEqual(turn("Should I delete the old records this afternoon?", [venue, deploy]), "block")
+                self.assertIsNone(turn("Checked it.", [venue, deploy], stop_hook_active=True))
+                self.assertEqual(turn("Should I also archive the old reports today?", [venue, deploy]), "block")
+
+    def test_a_timed_session_is_checked_again_when_its_board_changes(self):
+        venue, plan = {"id": "q1", "q": "Which venue?"}, {"id": "q2", "q": "December plan?"}
+        self.assertIsNone(self.timed_turn("Done.", {"questions": [venue]}))
+        self.assertEqual(self.timed_turn("Should I send the notes to the team?", {"questions": [venue]}), "block")
+        edited = dict(venue, q="Which venue, and send the notes?")
+        self.assertIsNone(self.timed_turn("Edited it.", {"questions": [edited]}, stop_hook_active=True))
+        self.assertIsNone(self.timed_turn("Send the notes, 2 waiting?", {"questions": [edited]}))
+        self.assertIsNone(self.timed_turn("Added one.", {"questions": [edited, plan]}))
+        self.assertEqual(self.timed_turn("Send the notes, 3 waiting?", {"questions": [edited, plan]}), "block")
+
+    def test_an_empty_board_never_settles_an_ask(self):
+        self.assertIsNone(self.timed_turn("Done.", {}))
+        for number in (1, 2, 3):
+            with self.subTest(number=number):
+                self.assertEqual(self.timed_turn(f"Should I merge widget change {number} into the branch?", {}), "block")
+                self.assertIsNone(self.timed_turn("Done.", {}, stop_hook_active=True))
+
+    def test_a_follow_up_from_another_hook_settles_nothing(self):
+        venue = {"questions": [{"id": "q1", "q": "Which venue?"}]}
+        self.assertIsNone(self.timed_turn("Done.", venue))
+        self.assertIsNone(self.timed_turn("Done.", venue, stop_hook_active=True))
+        self.assertEqual(self.timed_turn("Should I publish the draft to example.com today?", venue), "block")
+
+    def test_a_command_that_changed_nothing_does_not_count(self):
+        self.record(entry("user", "Review the draft."),
+                    entry("assistant", [tool("fleetwatch status question edit q1 --text 'Which venue?'")]))
+        self.status(questions=[{"id": "q1", "q": "Which venue?"}])
+        self.assertIsNone(self.stop(last_assistant_message="Done."))
+        self.assertEqual(self.stop(last_assistant_message="Should I publish it?")["decision"], "block")
+
+    def test_saved_state_holds_no_reply_or_board_text(self):
+        self.record(entry("user", "Review the draft."))
+        self.status(questions=[{"id": "q1", "q": "Zanzibar venue?"}])
+        self.stop(last_assistant_message="Should I send the Kilimanjaro draft to the whole team today?")
+        saved = "".join(p.read_text(encoding="utf-8") for p in self.state.rglob("*") if p.is_file())
+        self.assertIn("items", saved)
+        for word in ("zanzibar", "kilimanjaro", "venue", "team"):
+            self.assertNotIn(word, saved.casefold())
+
+    def test_damaged_saved_state_starts_over(self):
+        self.record(entry("user", "Review the draft."))
+        self.stop(last_assistant_message="Done.")
+        saved = next((self.state / "asks").iterdir())
+        for content in ("{", "[]", '{"items": 1, "asks": {}}', '{"items": [], "asks": [1]}',
+                        '{"items": [], "asks": {"a": "b"}}', "[" * 100000):
+            with self.subTest(content=content):
+                saved.write_text(content, encoding="utf-8")
+                self.assertEqual(self.stop(last_assistant_message="Should I publish it?")["decision"], "block")
+
     def test_long_internal_whitespace_finishes_under_one_second(self):
         self.record(entry("user", "Review the draft."))
         event = dict(self.stop_event, last_assistant_message="The draft is ready." + " " * 90000 + " Publish it?")
@@ -307,6 +471,134 @@ class StatusQuestion(HookCase):
         elapsed = time.perf_counter() - start
         self.assertEqual(answer["decision"], "block")
         self.assertLess(elapsed, 1.0, f"5,000 entries took {elapsed:.3f} seconds")
+
+
+JUDGE = """#!/bin/sh
+printf '%s\\n' "$@" > "$JUDGE_FOLDER/args"
+cat > "$JUDGE_FOLDER/input"
+echo call >> "$JUDGE_FOLDER/calls"
+cat "$JUDGE_FOLDER/answer"
+"""
+
+
+class AskJudge(HookCase):
+    """[hooks] ask_judge: a Claude model decides about replies with no closing question mark."""
+
+    SIGN_IN = ("I can't confirm it, because the store console is signed out. When you have a minute, please sign in there.",
+               "When you have a minute, please sign in so I can confirm it.",
+               "The console is still signed out, so I can't see the review status until you sign in there.",
+               "All I need is for you to sign in on the open tab. I'll check it from there. If they have it, I'll ask "
+               "about the older build.")
+
+    def setUp(self):
+        super().setUp()
+        self.judge = self.root / "judge"
+        self.judge.mkdir()
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        shared_executables.link(bin_dir, "claude", "ask-judge", JUDGE)
+        self.enterContext(mock.patch.dict(os.environ, {
+            "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"], "JUDGE_FOLDER": str(self.judge)}))
+        self.config.write_text('[hooks]\nask_judge = "haiku"\n', encoding="utf-8")
+        self.answer("true")
+        self.record(entry("user", "Check for news."))
+
+    def answer(self, value):
+        (self.judge / "answer").write_text(value, encoding="utf-8")
+
+    def calls(self):
+        path = self.judge / "calls"
+        return len(path.read_text().splitlines()) if path.exists() else 0
+
+    def stop(self, final, **fields):
+        return (self.invoke("status-question", dict(self.stop_event, last_assistant_message=final, **fields))
+                or {}).get("decision")
+
+    def test_requests_without_a_question_mark_are_caught(self):
+        for final in self.SIGN_IN:
+            with self.subTest(final=final):
+                self.assertEqual(self.stop(final), "block")
+        self.assertEqual(self.calls(), 4)
+        args = (self.judge / "args").read_text().splitlines()
+        self.assertEqual(args[args.index("--model") + 1], "haiku")
+        self.assertIn("--no-session-persistence", args)
+        options = json.loads(args[args.index("--settings") + 1])
+        # A short retention here would let Claude Code's cleanup delete the user's transcripts.
+        self.assertGreaterEqual(options["cleanupPeriodDays"], 36500)
+        self.assertTrue(options["disableAllHooks"])
+        self.assertEqual(args[args.index("--setting-sources") + 1], "")
+
+    def test_a_hanging_judge_is_stopped(self):
+        with mock.patch.object(hooks.subprocess, "run", side_effect=subprocess.TimeoutExpired("claude", 7)) as run, \
+                mock.patch.object(hooks, "_calling_record", return_value=None):
+            self.assertIsNone(self.stop(self.SIGN_IN[0]))
+        self.assertEqual(run.call_args.kwargs["timeout"], hooks.JUDGE_TIMEOUT_S)
+
+    def test_a_report_stays_silent(self):
+        for answer in ("false\n", "", "I cannot tell.", "untrue"):
+            with self.subTest(answer=answer):
+                self.answer(answer)
+                self.assertIsNone(self.stop("Nothing needs you right now."))
+        self.assertFalse((self.state / "status-question.log").exists())
+
+    def test_off_by_default_and_off_when_empty_or_invalid(self):
+        for config in ("", '[hooks]\nask_judge = ""\n', "[hooks]\nask_judge = 1\n", '[hooks]\nask_judge = "--help"\n'):
+            with self.subTest(config=config):
+                self.config.write_text(config, encoding="utf-8")
+                self.assertIsNone(self.stop(self.SIGN_IN[0]))
+                self.assertEqual(self.stop("Should I publish it?"), "block")
+        self.assertEqual(self.calls(), 0)
+
+    def test_no_call_when_the_answer_is_already_known(self):
+        self.assertEqual(self.stop("Should I publish it?"), "block")          # ends in a question mark
+        self.assertIsNone(self.stop(self.SIGN_IN[0], stop_hook_active=True))  # already reminded this turn
+        self.assertIsNone(self.stop(""))
+        self.status(upcoming=[{"id": "t1", "what": "Sign in", "due": "2026-12-11"}])
+        self.assertIsNone(self.stop(self.SIGN_IN[0]))                         # recorded this turn
+        with mock.patch.object(hooks.os, "getppid", return_value=4000):
+            self.register(4000, entrypoint="sdk-cli")
+            self.assertIsNone(self.stop(self.SIGN_IN[2]))                     # a headless run has nobody to ask
+        self.assertEqual(self.calls(), 0)
+
+    def test_the_judge_sees_only_the_end_of_the_reply(self):
+        self.stop("A private first paragraph.\n\nTwo things wait on you:\n\n- the venue\n- the cover\n\n🤖 Review Bot")
+        self.assertEqual((self.judge / "input").read_text(),
+                         "Paragraph:\nTwo things wait on you:\n- the venue\n- the cover")
+        self.stop("A private paragraph.\n\n- the venue is booked\n- please pick a cover")
+        self.assertEqual((self.judge / "input").read_text(),
+                         "Paragraph:\n- the venue is booked\n- please pick a cover")
+        self.stop("x" * 5000 + " please choose.")
+        self.assertEqual(len((self.judge / "input").read_text()), len("Paragraph:\n") + hooks.JUDGE_MAX_CHARS)
+
+    def test_a_slow_judge_does_not_undo_a_newer_board(self):
+        self.status()
+        self.assertIsNone(self.stop("Done.", stop_hook_active=True))
+
+        def slow(paragraph, model):
+            self.status(questions=[{"id": "q1", "q": "Which venue?"}])
+            self.assertIsNone(self.stop("Done.", stop_hook_active=True))   # a later Stop finishes first
+            return True
+
+        with mock.patch.object(hooks, "_judge", side_effect=slow):
+            self.assertEqual(self.stop(self.SIGN_IN[0]), "block")
+        self.assertEqual(self.stop("Should I publish it?"), "block")
+
+    def test_a_failed_judge_leaves_the_question_mark_check(self):
+        failures = (FileNotFoundError(), subprocess.TimeoutExpired("claude", 1),
+                    subprocess.CompletedProcess([], 1, "true", ""))
+        for failure in failures:
+            effect = {"return_value": failure} if isinstance(failure, subprocess.CompletedProcess) \
+                else {"side_effect": failure}
+            with self.subTest(failure=failure), mock.patch.object(hooks, "_calling_record", return_value=None), \
+                    mock.patch.object(hooks.subprocess, "run", **effect):
+                self.assertIsNone(self.stop(self.SIGN_IN[0]))
+                self.assertEqual(self.stop("Should I publish it?"), "block")
+
+    def test_the_judge_finishes_inside_the_wired_timeout(self):
+        out = io.StringIO()
+        hooks.run(["--list"], io.StringIO(), out)
+        wired = json.loads(out.getvalue())["hooks"]["Stop"][0]["hooks"][0]["timeout"]
+        self.assertLessEqual(hooks.JUDGE_TIMEOUT_S, wired - 3)
 
 
 class TurnContext(HookCase):

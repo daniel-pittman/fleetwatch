@@ -908,6 +908,22 @@ class AgentHooks(unittest.TestCase):
         self.assertIn("turned off", rows["turn-context"].detail)
         self.assertEqual(rows["status-question"].status, deps.WARN)
 
+    def test_ask_judge_row_only_when_set_and_warns_when_it_cannot_run(self):
+        self.write(self.home / ".claude" / "settings.json", HOOK_SNIPPET)
+        for prefs, found, status, words in (
+            ({}, "/bin/claude", None, ""),
+            ({"ask_judge": "haiku"}, "/bin/claude", deps.OK, "haiku"),
+            ({"ask_judge": "haiku"}, None, deps.WARN, "not on PATH"),
+            ({"ask_judge": 1}, "/bin/claude", deps.WARN, "must be a Claude model name"),
+            ({"ask_judge": "haiku", "status_question": False}, "/bin/claude", None, ""),
+        ):
+            with self.subTest(prefs=prefs, found=found), \
+                    mock.patch("fleetwatch.settings.hook_settings", return_value=prefs), \
+                    mock.patch.object(deps.shutil, "which", return_value=found):
+                row = self.rows().get("ask judge")
+                self.assertEqual(row and row.status, status)
+                self.assertIn(words, row.detail if row else "")
+
     def test_a_wired_hook_turned_off_in_settings_says_turned_off_not_wired(self):
         for label, doc in (
             ("manual", HOOK_SNIPPET),

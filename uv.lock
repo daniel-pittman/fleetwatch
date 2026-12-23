@@ -484,7 +484,7 @@ wheels = [
 
 [[package]]
 name = "fleetwatch"
-version = "1.14.1"
+version = "1.14.2"
 source = { editable = "." }
 dependencies = [
     { name = "pyyaml" },

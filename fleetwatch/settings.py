@@ -30,6 +30,9 @@ it, because a guess could scrub less than you asked for or rename every stored e
     status_question = true             # Stop: remind the agent to record its question, default true
     turn_context = true                # UserPromptSubmit: remind the agent about its status, default true
     footer_pattern = '^Footer:'        # optional regex for the start of a trailing reply footer
+    ask_judge = "haiku"                # optional Claude model that status_question asks whether a reply with
+                                       # no closing "?" still waits on the person; one short `claude -p` call
+                                       # per such reply, on your Claude account; default "" (off)
 
     [iterm]
     jump_window = false               # skip the second hotkey profile (Control-Shift-D, `fleetwatch
@@ -438,6 +441,14 @@ def hook_enabled(table, name):
     if not isinstance(enabled, bool):
         raise SettingsError("hooks.%s must be a boolean" % name)
     return enabled
+
+
+def ask_judge(table):
+    """The Claude model that decides whether a reply waits on the person, or None when it is off."""
+    model = table.get("ask_judge", "")
+    if not isinstance(model, str) or model.strip().startswith("-"):
+        raise SettingsError("hooks.ask_judge must be a Claude model name")
+    return model.strip() or None
 
 
 def state_dir():
