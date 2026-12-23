@@ -292,6 +292,41 @@ class TakeFrom(Handover):
         self.who = indexes.Caller("session", ("Widget Docs", ME))
         self.end_billing()
 
+    def remove_billing_records(self):
+        Path(self.theirs).unlink()
+        (Path(self.paths["sessions"]) / f"{BILLING_PID}.json").unlink()
+
+    def test_only_an_exact_owner_id_can_replace_a_missing_source(self):
+        self.remove_billing_records()
+        before = Path(self.mine).read_bytes()
+        for args in [("--from", BILLING[:-1]), ("--from", BILLING + "0"), ("--from", "Billing API"),
+                     ("--from", BILLING, "--no-index"), ("--to", BILLING)]:
+            with self.subTest(args=args):
+                code, _, err = self.handover(*args)
+                self.assertEqual(code, 2)
+                self.assertIn("unknown session", err)
+        code, out, err = self.handover("--from", BILLING, "--dry-run")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("would pull 1 index from " + BILLING, out)
+        self.assertEqual(self.index()["owner_session_id"], BILLING)
+        code, out, err = self.handover("--from", BILLING)
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("pulled 1 index from " + BILLING, out)
+        self.assertEqual(self.index()["owner_session_id"], ME)
+        self.assertEqual(Path(self.mine).read_bytes(), before)
+        self.assertFalse(Path(self.theirs).exists())
+
+    def test_missing_source_does_not_bypass_protection(self):
+        self.remove_billing_records()
+        self.add_index("widget", BILLING, "Billing API", group="ferpa")
+        code, out, err = self.handover("--from", BILLING)
+        self.assertEqual(code, 3)
+        self.assertIn("1 index refused", out)
+        self.assertIn("protected group", err)
+        self.assertIn("The owner must run this at a terminal: fleetwatch index transfer widget "
+                      f"--to-session {ME} --add-transcripts {BILLING}", err)
+        self.assertEqual(self.index()["owner_session_id"], BILLING)
+
     def test_from_ended_session_pulls_items_and_claims_index(self):
         code, out, err = self.handover("--from", "Billing API")
         self.assertEqual((code, err), (0, ""))

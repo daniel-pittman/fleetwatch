@@ -179,6 +179,10 @@ def _alive(paths, sid, name):
     return prune.live_now({"sessions": paths["sessions"]}, time.time(), sid, "" if sid else name)
 
 
+class UnknownSession(write_status.StatusError):
+    """No session record or status file matches the query."""
+
+
 def _resolve(query, paths):
     """The session a name or session ID refers to: {name, sid, path, doc} (path and doc are None
     when it has never reported status). Registry records and status files are both consulted.
@@ -206,8 +210,8 @@ def _resolve(query, paths):
                    if _alive(paths, sid if sid in registered else "", e["names"][0] if e["names"] else "")]
         hits = running if len(running) == 1 else hits
     if not hits:
-        raise write_status.StatusError("unknown session %s; give a session name or session ID"
-                                       % write_status.shown(query, 80), 2)
+        raise UnknownSession("unknown session %s; give a session name or session ID"
+                             % write_status.shown(query, 80), 2)
     if len(hits) > 1:
         raise write_status.StatusError(
             "ambiguous session %s; give the session ID (candidates: %s)" % (

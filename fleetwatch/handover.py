@@ -8,7 +8,7 @@ import argparse
 import os
 import sys
 
-from . import data, status, write_status
+from . import data, index_orphans, status, write_status
 
 
 def parser():
@@ -73,16 +73,22 @@ def _move_indexes(args, caller, other, handing, sessions_dir, out, err):
         # Print the cause once (here); the summary note only says the step was refused.
         print("indexes refused: %s" % reason, file=err)
         return 0, 0, "the index step was refused"
+    if not owned and other.get("unknown"):
+        raise other["unknown"]
     names = list(dict.fromkeys(args.index)) or owned
     extra = {"sessions_dir": sessions_dir} if sessions_dir else {}
     blocked = {}
+    protected = {}
     enforced = []
     boundary_caller = indexes.classify_caller()
     for name in names:
         if name not in owned:
             continue
         reg = indexes.load_registry()
-        if indexes.is_enforced(name, (reg["indexes"].get(name) or {}).get("group")):
+        group = (reg["indexes"].get(name) or {}).get("group")
+        if not handing and indexes.is_protected(group, indexes.refresh().SETTINGS.protected_groups):
+            protected[name] = group
+        if indexes.is_enforced(name, group):
             why = indexes.enforced_refusal(reg, boundary_caller, name, "handover")
             if why == indexes.NEEDS_PRESENCE:
                 enforced.append(name)
@@ -93,6 +99,12 @@ def _move_indexes(args, caller, other, handing, sessions_dir, out, err):
             presence.require("handover", ", ".join(enforced), boundary_caller)
         except presence.PresenceRefused as exc:
             blocked.update({name: str(exc) for name in enforced})
+
+    def refusal(name, why):
+        print("index %s: %s" % (name, data.clean(str(why))), file=err)
+        if name in protected:
+            print(index_orphans._instruction(name, protected[name], holder_sid, target), file=err)
+
     moved = refused = 0
     for name in names:
         if name not in owned:
@@ -100,7 +112,7 @@ def _move_indexes(args, caller, other, handing, sessions_dir, out, err):
             refused += 1
             continue
         if name in blocked:
-            print("index %s: %s" % (name, blocked[name]), file=err)
+            refusal(name, blocked[name])
             refused += 1
             continue
         try:
@@ -109,7 +121,7 @@ def _move_indexes(args, caller, other, handing, sessions_dir, out, err):
                 kwargs["presence_checked"] = True
             line = index_cli.transfer_index(name, target, [holder_sid], args.dry_run, **kwargs)
         except (index_cli.Refused, index_cli.IndexesError) as exc:
-            print("index %s: %s" % (name, data.clean(str(exc))), file=err)
+            refusal(name, exc)
             refused += 1
             continue
         except Exception as exc:
@@ -153,15 +165,25 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
         sid = rec["sessionId"]
         handing = args.to is not None
         query = args.to if handing else args.source
-        other = status._resolve(query, paths)
-        if other["sid"] == sid or write_status.slug(other["name"]) == write_status.slug(name):
+        try:
+            other = status._resolve(query, paths)
+        except status.UnknownSession as exc:
+            if handing or args.no_index or not query:
+                raise
+            # Only an exact owner ID found by owned_indexes can stand in for a missing session.
+            other = {"name": query, "sid": query, "unknown": exc}
+        if other["sid"] == sid or ("unknown" not in other
+                                   and write_status.slug(other["name"]) == write_status.slug(name)):
             raise write_status.StatusError("%s is this session; name another session"
                                            % write_status.shown(other["name"]), 2)
         other_label = write_status.shown(other["name"], 80)
         try:
-            counts, lines = status.transfer_items(paths, name, unnamed, sid, query,
-                                                  "move" if handing else "pull", now, args.dry_run,
-                                                  write_status.Caller(rec, ppids, paths.get("projects")))
+            if "unknown" in other:
+                counts, lines = {"todo": 0, "question": 0}, []
+            else:
+                counts, lines = status.transfer_items(paths, name, unnamed, sid, query,
+                                                      "move" if handing else "pull", now, args.dry_run,
+                                                      write_status.Caller(rec, ppids, paths.get("projects")))
         except status.PartialTransfer as exc:
             # The to-dos are written; say so before the error, and never claim the rest moved.
             _print_items(exc.lines, False, out)
