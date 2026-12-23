@@ -1047,6 +1047,10 @@ class Index:
         """Remove one session from this index: its stored records and cursor, its tag
         records, its automated-run note, and every corpus file whose header names it; then
         rebuild. Returns counts only."""
+        marker = self.build_marker()
+        prior_pending = marker.exists() and not self.published_since(marker)
+        if prior_pending:
+            raise UnfinishedRefresh("unfinished refresh; run fleetwatch index refresh %s first" % self.name)
         sess = self.state / "sessions"
         sess_dirs = [sess]
         agents_root = self.state / "agents"
@@ -1079,10 +1083,6 @@ class Index:
         # by the Session: line its header carries, not by its name.
         header = re.compile(r"(?m)^Session: %s$" % re.escape(sid))
         n_files = 0
-        marker = self.build_marker()
-        prior_pending = marker.exists() and not self.published_since(marker)
-        if prior_pending:
-            raise UnfinishedRefresh("unfinished refresh; run fleetwatch index refresh %s first" % self.name)
         pending_identity = [None]
 
         def mark_pending(changes_existing=False):

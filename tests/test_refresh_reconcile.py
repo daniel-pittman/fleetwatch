@@ -331,8 +331,12 @@ class Forget(unittest.TestCase):
         (self.b / (SIDS[1] + ".jsonl")).unlink()
         before = self.corpus(ix)
         ix.write_build_marker({"build_id": "unpublished", "fingerprint": ix.rules_fingerprint()})
+        (ix.state / "tags.jsonl").write_text(json.dumps({"id": "Scc33dd-EX-0001", "summary": "seed tray"}) + "\n")
+        (ix.state / "skipped-sessions.json").write_text(json.dumps({SIDS[1]: {"reason": "automated-prefix"}}))
+        stored = {p: p.read_bytes() for p in ix.state.rglob("*") if p.is_file()}
         with self.assertRaisesRegex(RuntimeError, "index refresh"):
             self.forget(SIDS[1])
+        self.assertEqual({p: p.read_bytes() for p in ix.state.rglob("*") if p.is_file()}, stored)
         self.assertEqual(self.corpus(ix), before)
         ix, info = self.refresh()
         self.assertTrue(info["built"])
