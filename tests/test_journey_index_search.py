@@ -69,6 +69,8 @@ class KilledRefresh(unittest.TestCase):
 BAD_CONFIGS = {
     "does not parse": "similarity: {backend: tfidf\n  roots: [unclosed\n",
     "is a list": "- corpus_root: x\n- index_path: y\n",
+    "chunking": "corpus_root: x\nindex_path: y\nchunking: small\n",
+    "labels": "corpus_root: x\nindex_path: y\nlabels: [one, two]\n",
 }
 
 
@@ -96,9 +98,9 @@ class AllWithBrokenSibling(unittest.TestCase):
         return h, names
 
     def test_healthy_results_do_not_depend_on_the_broken_sibling(self):
+        h, names = self.build()
         for why, body in BAD_CONFIGS.items():
             with self.subTest(config=why):
-                h, names = self.build()
                 caller = OWNERS[0]
                 healthy = h.search(*caller, "gearbox axle", "--all")
                 self.assertEqual(healthy.returncode, 0, healthy.stdout + healthy.stderr)
@@ -111,6 +113,8 @@ class AllWithBrokenSibling(unittest.TestCase):
                 self.assertNotIn("Traceback", mixed.stderr)
                 self.assertEqual(mixed.returncode, 1, mixed.stdout + mixed.stderr)
                 self.assertIn(broken, mixed.stderr, "the broken index is not named")
+                if why in ("chunking", "labels"):
+                    self.assertIn(f"search_config.yaml {why} must be a mapping", mixed.stderr)
                 self.assertEqual([x for x in base if x[0] != broken], K.hits(mixed.stdout),
                                  "the healthy results changed beside the broken index")
 
@@ -123,11 +127,15 @@ class AllWithBrokenSibling(unittest.TestCase):
     def test_single_index_search_names_the_broken_config(self):
         h, names = self.build()
         broken = names[OWNERS[2]]
-        h.config_file(broken).write_text(BAD_CONFIGS["does not parse"])
-        r = h.search(*OWNERS[2], "--index", broken, "gearbox")
-        self.assertNotEqual(r.returncode, 0)
-        self.assertNotIn("Traceback", r.stderr)
-        self.assertIn("search_config.yaml", r.stderr)
+        for why, body in BAD_CONFIGS.items():
+            with self.subTest(config=why):
+                h.config_file(broken).write_text(body)
+                r = h.search(*OWNERS[2], "--index", broken, "gearbox")
+                self.assertNotEqual(r.returncode, 0)
+                self.assertEqual(len(r.stderr.splitlines()), 1, r.stderr)
+                self.assertIn("search_config.yaml", r.stderr)
+                if why in ("chunking", "labels"):
+                    self.assertIn(f"{why} must be a mapping", r.stderr)
 
 
 @unittest.skipUnless(K.HAVE_MODEL, K.SKIP_EXTRAS)

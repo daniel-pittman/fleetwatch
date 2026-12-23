@@ -493,7 +493,10 @@ def search_config(loc, settings=None):
     the folder's search_overrides.yaml (a top-level key there replaces the generated key)."""
     own = loc.cfg_dir / "search_config.yaml"
     if own.exists():
-        return yaml.safe_load(own.read_text())
+        cfg = yaml.safe_load(own.read_text())
+        if not isinstance(cfg, dict):
+            raise IndexesError("search_config.yaml must be a mapping")
+        return cfg
     if not loc.is_session:
         raise IndexesError("index %r has no search_config.yaml and is not a session index, so "
                            "no search config can be generated for it" % loc.name)

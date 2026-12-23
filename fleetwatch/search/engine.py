@@ -75,6 +75,11 @@ def resolve_config(cfg):
     index_path may be absolute or relative to that root. Everything per index, including
     generic_folders, lives in this dict, so two indexes in one process never share it.
     """
+    if not isinstance(cfg, dict):
+        raise ConfigError("search_config.yaml must be a mapping")
+    for key in ("chunking", "similarity", "labels", "dedupe"):
+        if cfg.get(key) is not None and not isinstance(cfg[key], dict):
+            raise ConfigError("search_config.yaml %s must be a mapping" % key)
     root = cfg.get("corpus_root") or cfg.get("dnd_root")
     if not root:
         raise ConfigError("search_config.yaml names no corpus_root.")
@@ -84,8 +89,8 @@ def resolve_config(cfg):
     # level_folder_pattern means no folder names a level, and no roots means an empty corpus.
     cfg.setdefault("level_folder_pattern", "(?!)")
     cfg.setdefault("roots", [])
-    cfg["chunking"] = dict(CHUNKING_DEFAULTS, **(cfg.get("chunking") or {}))
-    cfg["similarity"] = dict(SIMILARITY_DEFAULTS, **(cfg.get("similarity") or {}))
+    cfg["chunking"] = {**CHUNKING_DEFAULTS, **(cfg.get("chunking") or {})}
+    cfg["similarity"] = {**SIMILARITY_DEFAULTS, **(cfg.get("similarity") or {})}
     cfg["_corpus_root"] = Path(os.path.expanduser(str(root)))
     ip = Path(os.path.expanduser(str(cfg["index_path"])))
     cfg["_index_path"] = ip if ip.is_absolute() else cfg["_corpus_root"] / ip
