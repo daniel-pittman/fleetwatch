@@ -21,7 +21,8 @@ def parser():
     side.add_argument("--to", dest="to", metavar="SESSION",
                       help="hand this session's work to SESSION (a session name or session ID)")
     side.add_argument("--from", dest="source", metavar="SESSION",
-                      help="take over the work of SESSION, which has ended, from this session")
+                      help="take over an ended session's work. If its records are gone, use its "
+                           "exact owner session ID to transfer indexes only")
     p.add_argument("--index", action="append", default=[], metavar="NAME",
                    help="transfer only this index, which the holder must own (repeatable); default: every index the holder owns")
     p.add_argument("--no-index", action="store_true", help="move the to-dos and questions only")
