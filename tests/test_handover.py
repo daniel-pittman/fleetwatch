@@ -360,6 +360,13 @@ class TakeFrom(Handover):
         self.assertEqual(self.load(self.mine)["taken_over_from"], [BILLING])
         self.assert_successor_transfers()
 
+    def test_mistyped_source_stays_unknown_when_registry_is_unreadable(self):
+        self.remove_billing_records()
+        self.put(self.mine, "Widget Docs", ME, taken_over_from=[BILLING])
+        with mock.patch.object(index_cli, "owned_indexes", side_effect=OSError("registry unreadable")) as lookup:
+            self.assert_unknown_source(BILLING[:-1] + "9")
+            lookup.assert_not_called()
+
     def test_only_an_exact_owner_id_can_replace_a_missing_source(self):
         self.remove_billing_records()
         self.put(self.mine, "Widget Docs", ME, taken_over_from=[BILLING])
