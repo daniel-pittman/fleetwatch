@@ -21,6 +21,7 @@ DEFAULT_INTERVAL_S = float(DEFAULT_BOARD_INTERVAL_S)
 DEFAULT_HORIZON_DAYS = 21
 KINDS = {"checkin", "deadline", "deploy", "meeting", "milestone", "todo"}
 HELPER_NAME = re.compile(r"^(wt-|run-|t\d+-)|^[0-9a-f]{32}(-[0-9a-z]{2})?$")
+HELPER_ENTRYPOINT = "sdk-"  # Claude Code uses this prefix for -p and SDK runs.
 BUSY_RECENT_S = 15 * 60
 NEEDS_STATES = {"blocked", "waiting"}
 WORKING_STATES = {"busy", "shell"}
@@ -105,7 +106,7 @@ def read_registry(folder):
             continue
         if isinstance(d, dict):
             rows.append({k: d.get(k) for k in (
-                "name", "pid", "kind", "cwd", "status", "statusUpdatedAt",
+                "name", "pid", "kind", "entrypoint", "cwd", "status", "statusUpdatedAt",
                 "updatedAt", "startedAt", "procStart", "sessionId", "nameSince", "parkedJobId", "jobId")})
     return rows
 
@@ -410,6 +411,7 @@ def build_records(paths, now, warnings, ppids=None, failed=None):
         r = rec_for(g.get("name"), g.get("sessionId"))
         r["name"] = r["name"] or g.get("name")
         r["kind"] = g.get("kind") or r["kind"]
+        r["entrypoint"] = g.get("entrypoint")
         if isinstance(g.get("cwd"), str):
             r["cwd"] = g["cwd"]
         if isinstance(g.get("pid"), int):
@@ -617,9 +619,13 @@ def plural(n, one, many=None):
     return "%d %s" % (n, one if n == 1 else (many or one + "s"))
 
 
+def is_headless(entrypoint):
+    return isinstance(entrypoint, str) and entrypoint.startswith(HELPER_ENTRYPOINT)
+
+
 def looks_generated(r):
-    """An unnamed helper: a generated name and no status file of its own."""
-    return not r["status"] and bool(HELPER_NAME.search(str(r["name"])))
+    """A generated name or headless run without a status file of its own."""
+    return not r["status"] and (is_headless(r.get("entrypoint")) or bool(HELPER_NAME.search(str(r["name"]))))
 
 
 # ---------------------------------------------------------------- the view

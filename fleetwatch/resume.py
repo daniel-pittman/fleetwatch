@@ -47,9 +47,6 @@ HOLDER_SETTLE_S = 0.2     # far longer than a new holder takes between its flock
 MAX_EPOCH = 4e10          # year 3000; parked.json is hand-editable and date_label must not overflow
 LOOP_NOTE = "%s ran on a scheduled loop. A cron does not survive a session ending, so start its loop " \
             "again once it is back."
-# Claude Code's -p and SDK runs record this entrypoint. Nearly every transcript is one, and none is a
-# session someone would want back by name, so these are never read past their first records.
-HELPER_ENTRYPOINT = "sdk-"
 
 
 # ---------------------------------------------------------------- reading one transcript
@@ -120,7 +117,7 @@ def read_transcript(path, size, mtime, prev):
         # Transcripts only grow, so only what was added can hold a newer title.
         return dict(prev, size=size, mtime=mtime, title=last_title(path, prev["size"], size) or prev.get("title"))
     cwd, entry, side = read_head(path)
-    if side or (isinstance(entry, str) and entry.startswith(HELPER_ENTRYPOINT)):
+    if side or data.is_headless(entry):
         return {"size": size, "mtime": mtime, "helper": True}
     return {"size": size, "mtime": mtime, "cwd": cwd, "title": last_title(path, 0, size)}
 

@@ -382,6 +382,8 @@ def find_entries(snap):
     out = []
     counts = views.session_counts(snap.view, snap.now)
     for x in snap.view["rows"]:
+        if data.is_headless(x["r"].get("entrypoint")):
+            continue
         name = x["name"]
         tty, reason, _ = snap.target(name, sid=x["r"].get("sessionId"))
         if tty is None:

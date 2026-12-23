@@ -24,7 +24,6 @@ STAMPED = ("session", "sessionId", "updated", "unnamed", "cleared", "taken_over_
 DISPLAY_ONLY = ("hold_notes",)
 MAX_INPUT = 256 * 1024
 CLEARED_RETENTION_S = 14 * 24 * 3600
-HELPER_ENTRYPOINT = "sdk-"   # Claude Code records this for -p and SDK runs (resume.HELPER_ENTRYPOINT)
 
 
 class StatusError(Exception):
@@ -70,7 +69,7 @@ def helper_reason(rec):
     Helpers are worktree lanes and run ids (data.HELPER_NAME), headless `-p` and SDK runs.
     The session that started a helper reports for it."""
     name = data.clean(rec["name"]).strip()
-    if data.HELPER_NAME.search(name) or str(rec.get("entrypoint") or "").startswith(HELPER_ENTRYPOINT):
+    if data.HELPER_NAME.search(name) or data.is_headless(rec.get("entrypoint")):
         return "helper sessions don't write status; the session that started you does"
     return None
 
