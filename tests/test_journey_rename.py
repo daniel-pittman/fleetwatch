@@ -80,9 +80,11 @@ class RenameOntoStopped(unittest.TestCase):
         restored = any(d.get("sessionId") == S1 and QUESTION in C.question_texts(d) for d in files)
         kept = any(QUESTION in C.question_texts(d) for d in files)
         self.assertTrue(kept, "the takeover lost the stopped session's question")
-        said = self.text(restore).strip()
-        self.assertTrue(restored or (said and "restored" not in said),
-                        "prune --restore neither restored the file nor said why not:\n" + said)
+        if restored:
+            self.assertEqual(restore.returncode, 0, self.text(restore))
+        else:
+            self.assertEqual(restore.returncode, 1, self.text(restore))
+            self.assertIn("no pruned status file for " + C.NAME_SPACE, self.text(restore))
 
 
 if __name__ == "__main__":

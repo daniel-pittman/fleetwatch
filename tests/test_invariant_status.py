@@ -99,10 +99,10 @@ class StatusInvariants(unittest.TestCase):
         said = result.stdout + result.stderr
         doc = self.h.read_status(FILE)
         remaining = {x.get("what") for x in doc.get("upcoming") or ()} | set(C.question_texts(doc))
+        self.assertEqual(remaining, {"Keep me"})
         for text, ident in (("Drop me", "bbbb0002"), ("Gone question?", "cccc0003")):
-            if text not in remaining:
-                self.assertTrue(re.search(r"removed.*(%s|%s)" % (re.escape(text), ident), said),
-                                "%r disappeared without a removal line:\n%s" % (text, said))
+            self.assertTrue(re.search(r"removed.*(%s|%s)" % (re.escape(text), ident), said),
+                            "%r disappeared without a removal line:\n%s" % (text, said))
 
     def test_waiting_warning_agrees_with_status_show(self):
         shapes = dict(C.upcoming_shapes(), empty=[], all_done=[

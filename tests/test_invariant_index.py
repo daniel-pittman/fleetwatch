@@ -80,14 +80,17 @@ class KilledRefreshIsNeverSilent(unittest.TestCase):
                 h, docs, name = self.build(allow=change == self.withhold)
                 if change == self.withhold:
                     before = h.search(*OWNERS[0], "--index", name, "--exact", "quilla")
-                    self.assertNotIn("No matches", before.stdout, "the allowlist did not apply")
+                    self.assertEqual(before.returncode, 0, before.stderr)
+                    self.assertIn("quilla", before.stdout.lower(), "the allowlist did not apply")
                 word = change(h, docs, name)
-                h.refresh(*OWNERS[0], name, kill=True)
+                killed = h.refresh(*OWNERS[0], name, kill=True)
+                self.assertNotEqual(killed.returncode, 0, "the refresh was not killed")
                 after = h.search(*OWNERS[0], "--index", name, "--exact", word)
                 shown = after.stdout + after.stderr
-                served = re.search(r"(?<!\w)%s(?!\w)" % word, after.stdout, re.I)
-                self.assertFalse(served and not STALE.search(shown),
-                                 "removed text served with no stale warning:\n" + shown)
+                self.assertEqual(after.returncode, 1, shown)
+                self.assertRegex(after.stderr, STALE)
+                self.assertIn("fleetwatch index refresh " + name, after.stderr)
+                self.assertNotIn(word, after.stdout.lower())
 
 
 @unittest.skipUnless(K.HAVE_MODEL, K.SKIP_EXTRAS)

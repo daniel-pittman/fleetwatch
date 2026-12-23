@@ -174,19 +174,26 @@ class CodexRollouts(unittest.TestCase):
         if "compressed" in shapes:
             self.assertNotIn("No matches", self.look(h, name, "saffron").stdout)
 
+    def exact_rows(self, h, name, query):
+        result = self.look(h, name, "--json", query)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
     def test_reply_after_a_bad_timestamp_is_not_merged(self):
         # A reply to a sub-agent message whose timestamp does not parse is not merged into the
         # exchange before it.
         h, name, _ = self.messy()
-        merged = json.loads(self.look(h, name, "--json", "marmalade crates counted").stdout or "[]")
-        for row in merged:
-            self.assertNotIn("axle parts are the shaft", row.get("text", ""),
-                             "the reply joined the previous exchange")
+        previous = self.exact_rows(h, name, "axle")
+        self.assertTrue(any("axle parts are the shaft" in row["text"] for row in previous), previous)
+        self.assertEqual(self.exact_rows(h, name, "marmalade crates counted"), [],
+                         "the reply to a skipped message joined an exchange")
 
     def test_missing_timestamp_is_not_dated_1970(self):
         h, name, _ = self.messy()
-        dated = self.look(h, name, "zeppelin")
-        self.assertNotRegex(dated.stdout, r"\bL1970", dated.stdout)
+        rows = self.exact_rows(h, name, "bracket")
+        self.assertTrue(any("three mounting holes" in row["text"] for row in rows), rows)
+        self.assertEqual({row["level"] for row in rows}, {20261214})
+        self.assertEqual(self.exact_rows(h, name, "zeppelin"), [], "the undated message was indexed")
 
     def test_empty_rollouts_folder_with_docs_builds(self):
         h = K.IndexHome(self)
