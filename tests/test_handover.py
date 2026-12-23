@@ -104,6 +104,23 @@ class Handover(Tree):
 
 
 class HandTo(Handover):
+    def test_takeover_warns_once_for_a_kept_invalid_watch(self):
+        doc = self.load(self.mine)
+        doc.update(sessionId="stopped", watches=[{"kind": "invalid"}])
+        Path(self.mine).write_text(json.dumps(doc))
+        args = ("--to", "Billing API", "--no-index")
+        code, _, err = self.handover(*args, "--dry-run")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(self.load(self.mine), doc)
+        code, out, err = self.handover(*args)
+        self.assertEqual(code, 0, err)
+        self.assertIn("2 to-dos and 1 question", out)
+        self.assertIn("fleetwatch handover: warning: stored watches need repair", err)
+        self.assertEqual((out + err).count("stored watches need repair"), 1)
+        self.assertEqual(self.load(self.mine)["watches"], doc["watches"])
+        self.assertEqual(self.load(self.mine)["sessionId"], ME)
+        self.assertEqual(self.handover(*args)[2], "")
+
     def test_two_enforced_indexes_need_one_handover_prompt(self):
         self.add_index("gadget", ME, "Widget Docs")
         calls = standin(self, Path(self.tmp.name) / "home",
@@ -295,6 +312,15 @@ class TakeFrom(Handover):
     def remove_billing_records(self):
         Path(self.theirs).unlink()
         (Path(self.paths["sessions"]) / f"{BILLING_PID}.json").unlink()
+
+    def test_pull_warns_if_the_takeover_was_written_before_the_holder_write_failed(self):
+        self.put(self.mine, "Widget Docs", "stopped", watches=[{"kind": "invalid"}])
+        with mock.patch.object(status.write_status, "write_document_at", side_effect=OSError("write failed")):
+            code, _, err = self.handover("--from", BILLING, "--no-index")
+        self.assertEqual(code, 1)
+        self.assertIn("write failed", err)
+        self.assertEqual(self.load(self.mine)["sessionId"], ME)
+        self.assertEqual(err.count("stored watches need repair"), 1)
 
     def add_restricted_indexes(self):
         self.add_index("archive", BILLING, "Billing API", group="closed")
