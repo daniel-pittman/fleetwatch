@@ -15,10 +15,10 @@ The plugin registers two command hooks in `hooks/hooks.json`, each with a 10-sec
 
 | Event | Command | Purpose |
 | --- | --- | --- |
-| `Stop` | `fleetwatch hook status-question` | Reminds Claude to record a pending question on the fleetwatch board when a reply ends with a question and the turn wrote no status update. |
+| `Stop` | `fleetwatch hook status-question` | Reminds Claude to record a pending question on the fleetwatch board when a reply ends with a question and the turn added or edited no question or to-do. |
 | `UserPromptSubmit` | `fleetwatch hook turn-context` | Injects a one-line status summary (status age, open questions, and overdue to-dos) at the start of a turn. |
 
-You can turn either hook off without uninstalling the plugin by setting `[hooks] status_question = false` or `[hooks] turn_context = false` in your fleetwatch `settings.toml`.
+You can turn either hook off without uninstalling the plugin by setting `[hooks] status_question = false` or `[hooks] turn_context = false` in your fleetwatch `settings.toml`. To also catch requests with no question mark, set `[hooks] ask_judge = "haiku"`; it is off by default because each check is a short call on your Claude account.
 
 ## Install
 

@@ -441,7 +441,7 @@ TOOLS = (
     Tool("rm", "cleaning up a failed boundary file install", "boundary files cannot be installed"),
     Tool("fleetwatch-presence", "checking local presence and signing challenges",
          "boundary presence is unavailable", platforms=("darwin",)),
-    Tool("claude", "resuming a session; the session tagger during an index refresh",
+    Tool("claude", "resuming a session; the session tagger during an index refresh; the optional ask judge",
          "Resume cannot reopen a session, and a refresh needs --no-tag"),
     Tool("gh", "watches (read-only GitHub calls with your login)", "watches report a lookup error"),
     Tool("curl", "fetching declared source watches", "wget is used when installed; source fetches otherwise fail"),
@@ -696,7 +696,27 @@ def agent_hook_checks(ctx, cwd=None):
             rows.append(Check(HOOK_ITEM, name, WARN,
                               "not wired; run fleetwatch hook --list for the snippet, or install the optional "
                               "Claude Code plugin", "fleetwatch hook --list"))
+    judge = _ask_judge_check()
+    if judge and _hook_turned_on("status-question"):
+        rows.append(judge)
     return rows
+
+
+def _ask_judge_check():
+    """The row for [hooks] ask_judge when it is set, or None."""
+    from . import settings
+    try:
+        model = settings.ask_judge(settings.hook_settings())
+    except settings.SettingsError as exc:
+        return Check(HOOK_ITEM, "ask judge", WARN, "%s; only a closing question mark is noticed" % exc)
+    except Exception:
+        return None   # another check reports a settings file that does not load
+    if model is None:
+        return None
+    if not shutil.which("claude"):
+        return Check(HOOK_ITEM, "ask judge", WARN,
+                     "ask_judge is set, but claude is not on PATH; only a closing question mark is noticed")
+    return Check(HOOK_ITEM, "ask judge", OK, "status-question asks the %s model through claude -p" % model)
 
 
 # ---------------------------------------------------------------- the docs page

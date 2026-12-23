@@ -2,6 +2,21 @@
 
 All notable changes to fleetwatch are documented here.
 
+## 1.14.2 (unreleased)
+
+### Added
+
+- `[hooks] ask_judge` names a Claude model that decides whether a reply with no closing question mark still waits on the person, so "please sign in when you have a minute" gets the reminder too. Off by default; each check is one short `claude -p` call. `fleetwatch doctor` reports it.
+
+### Changed
+
+- The `status-question` reminder names requests as well as questions, and points to `status todo add` for something the person must do.
+- A session that repeats the same ask, such as one on a timer, is reminded once a day rather than on every turn.
+
+### Fixed
+
+- A routine status write no longer silences the `status-question` reminder. After a session's first turn, only a new or edited question or to-do counts.
+
 ## 1.14.1 (2026-12-23)
 
 ### Fixed
