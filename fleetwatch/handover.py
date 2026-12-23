@@ -21,8 +21,8 @@ def parser():
     side.add_argument("--to", dest="to", metavar="SESSION",
                       help="hand this session's work to SESSION (a session name or session ID)")
     side.add_argument("--from", dest="source", metavar="SESSION",
-                      help="take over an ended session's work. If its records are gone, use its "
-                           "exact owner session ID to transfer indexes only")
+                      help="take over an ended session's work. If its records are gone, only a session "
+                           "whose status file records the takeover can use the full old ID for indexes only")
     p.add_argument("--index", action="append", default=[], metavar="NAME",
                    help="transfer only this index, which the holder must own (repeatable); default: every index the holder owns")
     p.add_argument("--no-index", action="store_true", help="move the to-dos and questions only")
@@ -64,6 +64,10 @@ def _move_indexes(args, caller, other, handing, sessions_dir, out, err):
             raise write_status.StatusError(reason + "; install fleetwatch[search,memory]", 2)
         print("indexes refused: %s; install fleetwatch[search,memory], or pass --no-index" % reason, file=err)
         return 0, 0, "the index step was refused: " + reason
+    boundary_caller = indexes.classify_caller()
+    if "unknown" in other and not (boundary_caller.kind == "session" and boundary_caller.session
+                                   and boundary_caller.session[1] == caller["sid"]):
+        raise other["unknown"]
     holder_sid = caller["sid"] if handing else other["sid"]
     holder_label = "this session" if handing else write_status.shown(other["name"], 80)
     target = (other["sid"] if handing else caller["sid"]) or ""
@@ -81,7 +85,6 @@ def _move_indexes(args, caller, other, handing, sessions_dir, out, err):
     blocked = {}
     protected = {}
     enforced = []
-    boundary_caller = indexes.classify_caller()
     for name in names:
         if name not in owned:
             continue
@@ -169,7 +172,8 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
         try:
             other = status._resolve(query, paths)
         except status.UnknownSession as exc:
-            if handing or args.no_index or not query:
+            if (handing or args.no_index or not query
+                    or not index_orphans.recorded_successor(paths["status"], sid, query)):
                 raise
             # Only an exact owner ID found by owned_indexes can stand in for a missing session.
             other = {"name": query, "sid": query, "unknown": exc}

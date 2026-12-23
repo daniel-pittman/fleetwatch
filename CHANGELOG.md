@@ -7,7 +7,7 @@ All notable changes to fleetwatch are documented here.
 ### Fixed
 
 - Ctrl-K and the `fleetwatch jump` window hide headless Claude Code runs.
-- `fleetwatch handover --from OLD_ID` can transfer indexes after a session ID change and prints the owner's command for protected indexes.
+- When the old session's records are gone, `fleetwatch handover --from OLD_ID` lets its recorded successor request index transfers and shows the owner's command for protected indexes.
 - `fleetwatch status` now warns when a takeover keeps an invalid watch, just as `write-status` does.
 - Search names invalid mappings in `search_config.yaml`, and `--all` still returns results from healthy indexes.
 - `fleetwatch index forget` leaves records and tags intact when an unfinished refresh blocks the command.

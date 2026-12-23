@@ -223,14 +223,19 @@ def doctor_checks():
         return []  # The index inventory reports missing optional dependencies.
 
 
-def refusal_hint(reg, caller, name):
+def recorded_successor(folder, new, old):
+    """Only a takeover recorded in the successor's own status file establishes this link."""
     from . import status
+    return any(doc.get("sessionId") == new and old in previous(doc)
+               for _, doc in status._status_files(folder))
+
+
+def refusal_hint(reg, caller, name):
     if caller.kind != "session" or not caller.session:
         return ""
     new = caller.session[1]
     old = reg["indexes"][name].get("owner_session_id")
-    if isinstance(old, str) and old and any(doc.get("sessionId") == new and old in previous(doc)
-                   for _, doc in status._status_files(data.default_paths()["status"])):
+    if isinstance(old, str) and old and recorded_successor(data.default_paths()["status"], new, old):
         return "\nowned by your previous session ID %s. %s" % (
             write_status.shown(old, None), _instruction(name, reg["indexes"][name].get("group", "?"), old, new))
     return ""
