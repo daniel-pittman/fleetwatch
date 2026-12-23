@@ -98,6 +98,19 @@ class FinderApp(unittest.TestCase):
                 self.assertEqual(self.calls[:0], [])
         asyncio.run(go())
 
+    def test_headless_parent_keeps_interactive_child_questions_on_the_board(self):
+        world = World(bare=True)
+        self.addCleanup(world.close)
+        with open(os.path.join(world.paths["sessions"], "batch.json"), "w") as fh:
+            json.dump({"name": "Batch", "sessionId": "batch", "pid": test_app.standin.PARENT_PID,
+                       "kind": "interactive", "entrypoint": "sdk-cli", "cwd": "/example-org/widget",
+                       "updatedAt": test_app.standin.ms()}, fh)
+        world.reg("Widget", "child", pid=test_app.standin.CHILD_PID)
+        world.status("child.json", session="Widget", sessionId="child", updated=test_app.standin.iso(0),
+                     questions=["Ship today?"])
+        rows = world.snapshot().view["for_you"]
+        self.assertEqual([(x["name"], x["qs"]) for x in rows], [("Batch", [("Ship today?", None, "Widget")])])
+
     def test_headless_runs_stay_out_of_jump_even_with_a_status_file(self):
         tagger = "fleetwatch-index-tagger-widget"
         for sid, name, fields in [
@@ -111,9 +124,8 @@ class FinderApp(unittest.TestCase):
                            "cwd": "/example-org/widget", "updatedAt": test_app.standin.ms(), **fields}, fh)
         self.w.status("batch.json", session="Widget batch", sessionId="batch", updated=test_app.standin.iso(0))
         view = self.w.snapshot().view
-        self.assertIn(tagger, [r["name"] for r in view["orphans"]])
+        self.assertIn(tagger, [x["name"] for x in view["rows"]])
         self.assertIn("Widget batch", [x["name"] for x in view["rows"]])
-        self.assertNotIn(tagger, [x["name"] for x in view["rows"] + view["for_you"]])
 
         async def go():
             app = fapp.JumpApp(self.w.snapshot)

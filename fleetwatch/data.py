@@ -624,8 +624,8 @@ def is_headless(entrypoint):
 
 
 def looks_generated(r):
-    """A generated name or headless run without a status file of its own."""
-    return not r["status"] and (is_headless(r.get("entrypoint")) or bool(HELPER_NAME.search(str(r["name"]))))
+    """An unnamed helper: a generated name and no status file of its own."""
+    return not r["status"] and bool(HELPER_NAME.search(str(r["name"])))
 
 
 # ---------------------------------------------------------------- the view

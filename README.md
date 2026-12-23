@@ -344,7 +344,7 @@ Group headers on Needs you, Your to-dos (grouped by project folder) and Sessions
 
 What fleetwatch remembers (sort per tab, `G` on or off, the To-dos grouping `todo_group` (`time`, `folder` or `none`; `time` when missing), which group headers are closed, local fallback holds under `holds`, and hidden Resume session IDs under `resume_hidden`) is in `~/.config/fleetwatch/state.json`, written atomically. Hidden session changes share a state file lock with board saves. Snoozed and done items with an attributable status file are recorded in that file. A corrupt state file falls back to the defaults with a message. A state file from the first layout (version 1, with separate Coming up and To-dos tabs) is re-keyed when it loads: Coming up keeps its sort, the old to-dos sort is dropped, and the Sessions and Resume sorts and group folds move down one place. `FLEETWATCH_CONFIG_DIR` points both files elsewhere.
 
-Each session appears once. The board finds child sessions by process ancestry and counts them under their top-most parent. With no parent and no status file, a session with a generated name or a headless entrypoint counts as an unattached helper. A headless run with its own status file stays on the board. `--all` lists stale records.
+Each session appears once. The board finds child sessions by process ancestry and counts them under their top-most parent. With no parent and no status file, a session with a generated name counts as an unattached helper. `--all` lists stale records.
 
 ### Jump to a session's iTerm tab
 
