@@ -402,6 +402,11 @@ def _judge_model(prefs):
         return None   # doctor reports it; the "?" check still runs
 
 
+def _on_a_timer(doc):
+    cadence = doc.get("cadence_min") if isinstance(doc, dict) else None
+    return isinstance(cadence, (int, float)) and not isinstance(cadence, bool) and cadence > 0
+
+
 def _status_question(event, prefs):
     pattern = prefs.get("footer_pattern")
     footer_pattern = re.compile(pattern) if pattern not in (None, "") else None
@@ -435,14 +440,16 @@ def _status_question(event, prefs):
         recorded = bool(items - before)
     else:
         recorded = "ask" in writes
+    reminded = earlier.pop(REMINDED, None)
     if before and before - items:
         earlier = {}   # something was answered or changed, so the same words may be a new ask
-    # A reminder that left this board in place settles it: a timed session that keeps its status current is not
-    # reminded again until the board changes or a day passes, however its wording varies. An empty board settles
+    # A reminder that left this board in place settles it for a session on a timer (its status has cadence_min):
+    # while it keeps that status current it is not reminded again until the board changes or a day passes, however
+    # its wording varies. Any other session's next ask may be new, so it is always checked. An empty board settles
     # nothing, because the ask cannot be on it.
     board = _digest("\n".join(sorted(items))) if items else None
-    settled = wrote and board in earlier
-    if earlier.pop(REMINDED, None) and event.get("stop_hook_active") and board:
+    settled = wrote and _on_a_timer(doc) and board in earlier
+    if reminded and event.get("stop_hook_active") and board:
         earlier[board] = now
     # Saved before the judge runs, so a slow judge cannot put an older board back over a newer one.
     _save_asks(sid, items, earlier, now)

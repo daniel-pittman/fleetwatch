@@ -367,8 +367,8 @@ class StatusQuestion(HookCase):
         self.status(questions=[])
         self.assertEqual(self.stop(last_assistant_message=ask)["decision"], "block")   # answered, then asked again
 
-    def timed_turn(self, final, status, wrote=True, **fields):
-        self.status(**status)
+    def timed_turn(self, final, status, wrote=True, cadence_min=30, **fields):
+        self.status(**status, **({"cadence_min": cadence_min} if cadence_min is not None else {}))
         calls = [entry("assistant", [tool("fleetwatch write-status")])] if wrote else []
         self.record(entry("user", "Check for news."), *calls)
         return (self.stop(last_assistant_message=final, **fields) or {}).get("decision")
@@ -386,6 +386,30 @@ class StatusQuestion(HookCase):
         # Without a status write, or once the board changes, the ask is checked again.
         self.assertEqual(self.timed_turn(ask % (9, 9), plan, wrote=False), "block")
         self.assertEqual(self.timed_turn(ask % (10, 10), {}), "block")
+
+    def test_a_session_without_a_timer_is_reminded_of_every_new_ask(self):
+        venue, deploy = {"id": "q1", "q": "Which venue?"}, {"id": "q2", "q": "Deploy?"}
+        for cadence in (None, 0, True, "30"):
+            with self.subTest(cadence=cadence):
+                self.forget_last_stop()
+                turn = lambda final, items, **fields: self.timed_turn(  # noqa: E731
+                    final, {"questions": items}, cadence_min=cadence, **fields)
+                self.assertIsNone(turn("Done.", [venue]))
+                self.assertEqual(turn("Should I deploy this build to production now?", [venue]), "block")
+                self.assertIsNone(turn("Added it.", [venue, deploy], stop_hook_active=True))
+                self.assertEqual(turn("Should I delete the old records this afternoon?", [venue, deploy]), "block")
+                self.assertIsNone(turn("Checked it.", [venue, deploy], stop_hook_active=True))
+                self.assertEqual(turn("Should I also archive the old reports today?", [venue, deploy]), "block")
+
+    def test_a_timed_session_is_checked_again_when_its_board_changes(self):
+        venue, plan = {"id": "q1", "q": "Which venue?"}, {"id": "q2", "q": "December plan?"}
+        self.assertIsNone(self.timed_turn("Done.", {"questions": [venue]}))
+        self.assertEqual(self.timed_turn("Should I send the notes to the team?", {"questions": [venue]}), "block")
+        edited = dict(venue, q="Which venue, and send the notes?")
+        self.assertIsNone(self.timed_turn("Edited it.", {"questions": [edited]}, stop_hook_active=True))
+        self.assertIsNone(self.timed_turn("Send the notes, 2 waiting?", {"questions": [edited]}))
+        self.assertIsNone(self.timed_turn("Added one.", {"questions": [edited, plan]}))
+        self.assertEqual(self.timed_turn("Send the notes, 3 waiting?", {"questions": [edited, plan]}), "block")
 
     def test_an_empty_board_never_settles_an_ask(self):
         self.assertIsNone(self.timed_turn("Done.", {}))
