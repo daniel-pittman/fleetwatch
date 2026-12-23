@@ -464,6 +464,20 @@ class ImportHasNoSideEffects(unittest.TestCase):
 
 
 class LibraryConfigDefaults(unittest.TestCase):
+    def test_falsy_mapping_options_use_defaults(self):
+        base = {"corpus_root": "/tmp/x", "index_path": "i.sqlite"}
+        for key in ("dedupe", "labels", "chunking", "similarity"):
+            for value in (False, [], "", 0, None):
+                with self.subTest(key=key, value=value):
+                    cfg = engine.resolve_config({**base, key: value})
+                    self.assertEqual(cfg["chunking"], engine.CHUNKING_DEFAULTS)
+                    self.assertEqual(cfg["similarity"], engine.SIMILARITY_DEFAULTS)
+                    self.assertEqual(cfg["_label_level"], "level")
+                    chunks = [{"heading": "", "text": "Widget notes " * 12, "path": p} for p in ("a", "b")]
+                    self.assertEqual(engine.dedupe_chunks(chunks, cfg)[1], 1)
+            with self.assertRaisesRegex(engine.ConfigError, f"{key} must be a mapping"):
+                engine.resolve_config({**base, key: ["invalid"]})
+
     def test_optional_keys_take_defaults_and_required_ones_say_what_is_missing(self):
         base = {"corpus_root": "/tmp/x", "index_path": "i.sqlite", "roots": [{"name": "a", "path": "."}],
                 "similarity": {"backend": "tfidf"}}

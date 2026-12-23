@@ -78,7 +78,7 @@ def resolve_config(cfg):
     if not isinstance(cfg, dict):
         raise ConfigError("search_config.yaml must be a mapping")
     for key in ("chunking", "similarity", "labels", "dedupe"):
-        if cfg.get(key) is not None and not isinstance(cfg[key], dict):
+        if cfg.get(key) and not isinstance(cfg[key], dict):
             raise ConfigError("search_config.yaml %s must be a mapping" % key)
     root = cfg.get("corpus_root") or cfg.get("dnd_root")
     if not root:
