@@ -11,7 +11,7 @@ All notable changes to fleetwatch are documented here.
 ### Changed
 
 - The `status-question` reminder names requests as well as questions, and points to `status todo add` for something the person must do.
-- A session that repeats the same ask, such as one on a timer, is reminded once a day rather than on every turn.
+- A session that repeats the same ask word for word, such as one on a timer, is reminded once a day rather than on every turn. The time of the report itself is ignored, and an answered or edited item starts over.
 
 ### Fixed
 

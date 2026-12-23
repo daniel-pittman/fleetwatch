@@ -328,35 +328,50 @@ class StatusQuestion(HookCase):
         self.record(entry("user", "Review the draft."))
         self.status(questions=[{"id": "q1", "q": "Which venue?"}])
         self.assertIsNone(self.stop(last_assistant_message="Done."))
-        with mock.patch.object(hooks, "_session_status", side_effect=OSError):
-            self.assertIsNone(self.stop(last_assistant_message="Done."))
+        for broken in ({"side_effect": OSError}, {"return_value": None}):
+            with mock.patch.object(hooks, "_session_status", **broken):
+                self.assertIsNone(self.stop(last_assistant_message="Done."))
         self.assertEqual(self.stop(last_assistant_message="Should I publish it?")["decision"], "block")
 
     def test_a_timed_session_is_reminded_once_per_ask(self):
         self.record(entry("user", "Check for news."))
-        ask = "Quiet at %s: %s. Should I stay paused until you approve the December plan?"
-        self.assertEqual(self.stop(last_assistant_message=ask % ("6:29 AM", "nothing new"))["decision"], "block")
-        self.assertIsNone(self.stop(last_assistant_message=ask % ("11:09 PM", "nothing new to report")))
-        self.assertIsNone(self.stop(last_assistant_message=ask % ("12:09 AM", "nothing new")))
-        with mock.patch.object(hooks.time, "time", return_value=time.time() + 90000):
-            self.assertEqual(self.stop(last_assistant_message=ask % ("6:29 AM", "nothing new"))["decision"], "block")
-        # Another ask, and the same words about another number, are new.
-        for final in ("Do you want the widget release to include the blue cover or the green one?",
-                      "Should I send the venue notes to the design team this afternoon?",
-                      "Should I send the budget notes to the finance team this afternoon?",
-                      "Should I merge widget change 41 into the release branch now?",
-                      "Should I merge widget change 42 into the release branch now?"):
-            with self.subTest(final=final):
-                self.assertEqual(self.stop(last_assistant_message=final)["decision"], "block")
+        ask = "Quiet at %s: nothing new. Should I stay paused until you approve the December plan?"
+        for hours, shown, decision in ((0, "12:00 PM", "block"), (0.5, "12:29 PM", None), (6, "**18:01**", None),
+                                       (11.9, "11:50 pm", None), (13, "1:00 AM", None), (25, "1:00 PM", "block")):
+            with self.subTest(hours=hours), mock.patch.object(hooks.time, "time", return_value=NOW + hours * 3600):
+                self.assertEqual((self.stop(last_assistant_message=ask % shown) or {}).get("decision"), decision)
 
-    def test_an_ask_recorded_once_can_be_repeated_without_a_reminder(self):
+    def test_one_changed_word_is_a_new_ask(self):
         self.record(entry("user", "Check for news."))
+        for pattern, words in (
+                ("Should I %s the old customer records in the archive database for another year?", ("keep", "delete")),
+                ("Everything passed, so should I deploy this build to %s for all customers now?", ("staging", "production")),
+                ("Should I merge widget change %s into the release branch now?", ("41", "42")),
+                ("Should I move option %s of the plan to the next release?", ("A", "B")),
+                ("Should I book the design review for %s tomorrow in the large room?", ("10:30 AM", "11:30 AM")),
+                ("Can I switch the example service over to 127.0.0.1:%s now?", ("1200", "1201"))):
+            for word in words:
+                with self.subTest(pattern=pattern, word=word), \
+                        mock.patch.object(hooks.time, "time", return_value=NOW):
+                    self.assertEqual(self.stop(last_assistant_message=pattern % word)["decision"], "block")
+
+    def test_an_unrelated_item_or_an_answer_does_not_hide_a_later_ask(self):
+        self.record(entry("user", "Check for news."))
+        ask = "Should I stay paused until you approve the December plan?"
         self.assertIsNone(self.stop(last_assistant_message="Done."))
-        self.status(questions=[{"id": "q1", "q": "December plan?"}])
-        ask = "Quiet at 6:29 AM. Should I stay paused until you approve the December plan?"
+        self.status(questions=[{"id": "q1", "q": "Which venue?"}])
+        self.assertIsNone(self.stop(last_assistant_message=ask))                       # something was recorded
+        self.assertEqual(self.stop(last_assistant_message=ask)["decision"], "block")   # but the ask may not have been
         self.assertIsNone(self.stop(last_assistant_message=ask))
-        self.assertIsNone(self.stop(last_assistant_message=ask.replace("6:29", "7:29")))
-        self.assertFalse(self.log.exists())
+        self.status(questions=[])
+        self.assertEqual(self.stop(last_assistant_message=ask)["decision"], "block")   # answered, then asked again
+
+    def test_a_command_that_changed_nothing_does_not_count(self):
+        self.record(entry("user", "Review the draft."),
+                    entry("assistant", [tool("fleetwatch status question edit q1 --text 'Which venue?'")]))
+        self.status(questions=[{"id": "q1", "q": "Which venue?"}])
+        self.assertIsNone(self.stop(last_assistant_message="Done."))
+        self.assertEqual(self.stop(last_assistant_message="Should I publish it?")["decision"], "block")
 
     def test_saved_state_holds_no_reply_or_board_text(self):
         self.record(entry("user", "Review the draft."))
@@ -371,7 +386,8 @@ class StatusQuestion(HookCase):
         self.record(entry("user", "Review the draft."))
         self.stop(last_assistant_message="Done.")
         saved = next((self.state / "asks").iterdir())
-        for content in ("{", "[]", '{"items": 1, "asks": []}', '{"items": [], "asks": [1]}'):
+        for content in ("{", "[]", '{"items": 1, "asks": {}}', '{"items": [], "asks": [1]}',
+                        '{"items": [], "asks": {"a": "b"}}', "[" * 100000):
             with self.subTest(content=content):
                 saved.write_text(content, encoding="utf-8")
                 self.assertEqual(self.stop(last_assistant_message="Should I publish it?")["decision"], "block")
@@ -452,6 +468,13 @@ class AskJudge(HookCase):
         # A short retention here would let Claude Code's cleanup delete the user's transcripts.
         self.assertGreaterEqual(options["cleanupPeriodDays"], 36500)
         self.assertTrue(options["disableAllHooks"])
+        self.assertEqual(args[args.index("--setting-sources") + 1], "")
+
+    def test_a_hanging_judge_is_stopped(self):
+        with mock.patch.object(hooks.subprocess, "run", side_effect=subprocess.TimeoutExpired("claude", 7)) as run, \
+                mock.patch.object(hooks, "_calling_record", return_value=None):
+            self.assertIsNone(self.stop(self.SIGN_IN[0]))
+        self.assertEqual(run.call_args.kwargs["timeout"], hooks.JUDGE_TIMEOUT_S)
 
     def test_a_report_stays_silent(self):
         for answer in ("false\n", "", "I cannot tell.", "untrue"):
@@ -474,7 +497,6 @@ class AskJudge(HookCase):
         self.assertIsNone(self.stop(""))
         self.status(upcoming=[{"id": "t1", "what": "Sign in", "due": "2026-12-11"}])
         self.assertIsNone(self.stop(self.SIGN_IN[0]))                         # recorded this turn
-        self.assertIsNone(self.stop(self.SIGN_IN[0]))                         # and repeated on the next
         with mock.patch.object(hooks.os, "getppid", return_value=4000):
             self.register(4000, entrypoint="sdk-cli")
             self.assertIsNone(self.stop(self.SIGN_IN[2]))                     # a headless run has nobody to ask
@@ -484,8 +506,24 @@ class AskJudge(HookCase):
         self.stop("A private first paragraph.\n\nTwo things wait on you:\n\n- the venue\n- the cover\n\n🤖 Review Bot")
         self.assertEqual((self.judge / "input").read_text(),
                          "Paragraph:\nTwo things wait on you:\n- the venue\n- the cover")
+        self.stop("A private paragraph.\n\n- the venue is booked\n- please pick a cover")
+        self.assertEqual((self.judge / "input").read_text(),
+                         "Paragraph:\n- the venue is booked\n- please pick a cover")
         self.stop("x" * 5000 + " please choose.")
         self.assertEqual(len((self.judge / "input").read_text()), len("Paragraph:\n") + hooks.JUDGE_MAX_CHARS)
+
+    def test_a_slow_judge_does_not_undo_a_newer_board(self):
+        self.status()
+        self.assertIsNone(self.stop("Done.", stop_hook_active=True))
+
+        def slow(paragraph, model):
+            self.status(questions=[{"id": "q1", "q": "Which venue?"}])
+            self.assertIsNone(self.stop("Done.", stop_hook_active=True))   # a later Stop finishes first
+            return True
+
+        with mock.patch.object(hooks, "_judge", side_effect=slow):
+            self.assertEqual(self.stop(self.SIGN_IN[0]), "block")
+        self.assertEqual(self.stop("Should I publish it?"), "block")
 
     def test_a_failed_judge_leaves_the_question_mark_check(self):
         failures = (FileNotFoundError(), subprocess.TimeoutExpired("claude", 1),

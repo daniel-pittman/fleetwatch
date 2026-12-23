@@ -198,7 +198,7 @@ Hooks run a small command at a fixed point in a session, so the reminder arrives
 
 | Hook | Claude Code event | What it does | The lapse it prevents |
 |---|---|---|---|
-| `fleetwatch hook status-question` | `Stop` | When a turn ends on a question and added or edited no question or to-do on the board, asks the session to add it, or to end if it was rhetorical. Fires once per turn at most, and once a day for an ask the session keeps repeating. | A question asked in chat only, which the board never shows, so it waits unseen. |
+| `fleetwatch hook status-question` | `Stop` | When a turn ends on a question and added or edited no question or to-do on the board, asks the session to add it, or to end if it was rhetorical. Fires once per turn at most, and once a day for an ask the session keeps repeating word for word. | A question asked in chat only, which the board never shows, so it waits unseen. |
 | `fleetwatch hook turn-context` | `UserPromptSubmit` | Adds one line to the turn: how old the session's status is (and whether it is overdue for its `cadence_min`), open questions, overdue to-dos. A session with no status yet is told once how to write one. | A session that forgets to report goes stale, or forgets it owes you an answer. |
 
 Both hooks stay silent in helper sessions. Turn context requires the event's session ID to match the calling session's ID. When the `Stop` hook fires, Claude Code shows the reminder as Stop hook feedback and hands the turn back to the session to record the question (or end if it was rhetorical); it fires once per turn at most so it never loops.
@@ -212,7 +212,7 @@ Both hooks stay silent in helper sessions. Turn context requires the event's ses
 ask_judge = "haiku"
 ```
 
-The hook then asks that model whether the reply still waits on you. It is off by default because it uses your Claude account: one short `claude -p` call for each reply that has no closing `?`, unless the session recorded its ask or is repeating one. The call takes a second or two and sends only the end of the reply (its last paragraph, up to 1,000 characters). In our test on 56 real replies, Haiku caught 17 of 22 requests and flagged none of the 34 plain reports. If `claude` is missing, fails or takes longer than 7 seconds, only the closing `?` counts. `fleetwatch doctor` shows whether the judge is on and can run.
+The hook then asks that model whether the reply still waits on you. It is off by default because it uses your Claude account: one short `claude -p` call for each reply that has no closing `?`, unless the session recorded its ask or is repeating one. The call takes a second or two and sends only the end of the reply (its last paragraph, up to 1,000 characters, with the line that introduces it when it is a list). In our test on 56 real replies, Haiku caught 17 of 22 requests and flagged none of the 34 plain reports. If `claude` is missing, fails or takes longer than 7 seconds, only the closing `?` counts. `fleetwatch doctor` shows whether the judge is on and can run.
 
 To tell a new ask from a repeated one, the hook keeps one small file per session under `hooks/asks` in the state folder. It holds hashes, never the text of a reply or a to-do.
 

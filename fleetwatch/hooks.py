@@ -51,11 +51,10 @@ JUDGE_PROMPT = (
     "Reply with one word: true or false."
 )
 LIST_RE = re.compile(r"(?:[-*+•]|\d+[.)])\s")
-CLOCK_RE = re.compile(r"\b\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]\.?m\b\.?)?", re.I)
-WORD_RE = re.compile(r"\w{2,}|\d")
+CLOCK_RE = re.compile(r"(?<![\w.:])(\d{1,2}):([0-5]\d)(?::[0-5]\d)?(?![\w:])(?:\s*[ap]m\b)?", re.I)
+REPORT_TIME_MIN = 15
+WORD_RE = re.compile(r"\w+")
 REPEAT_MIN_WORDS = 6
-# Strict on purpose: a new ask taken for a repeat waits unseen, while an extra reminder costs one short step.
-REPEAT_SIMILARITY = 0.8
 REPEAT_MAX_AGE_S = 86400
 REPEAT_MAX_COUNT = 20
 NO_STATUS = (
@@ -90,13 +89,15 @@ def _blocks(content, kind):
 
 
 def _last_paragraph(text, footer_pattern, with_lead=False):
-    """The reply's last paragraph before any footer; `with_lead` keeps the paragraph that introduces a list."""
+    """The reply's last paragraph before any footer; `with_lead` adds the "...:" line that introduces a list."""
     paragraphs = re.split(r"\n(?:[^\S\n]*\n)+", text.strip())
     last = paragraphs.pop().strip()
     if last.startswith("🤖") or (footer_pattern and footer_pattern.match(last)):
         last = paragraphs.pop().strip() if paragraphs else ""
     if with_lead and paragraphs and LIST_RE.match(last):
-        last = paragraphs.pop().strip() + "\n" + last
+        lead = paragraphs.pop().strip().splitlines()[-1]
+        if lead.endswith(":"):
+            last = lead + "\n" + last
     return last
 
 
@@ -332,32 +333,31 @@ def _board_items(doc):
     return items
 
 
-def _ask_words(ask):
-    """Digests of an ask's words without clock times, so a timed session's repeats look alike. Digests
-    rather than words, because the state folder must not hold message text."""
-    words = set(WORD_RE.findall(CLOCK_RE.sub(" ", ask).casefold()))
-    return sorted(_digest(w) for w in words), sorted(_digest(w) for w in words if any(c.isdigit() for c in w))
+def _repeat_key(ask, now):
+    """A digest of an ask's wording, or None for one too short to tell apart: "Should I go ahead?" can be a
+    new question each time.
 
+    The wording must match exactly. A looser match would take "delete the records" for a repeat of "keep
+    the records" and leave it unseen; an extra reminder costs one short step. Only the time of the report
+    itself ("Quiet at 6:29 AM") is ignored: a clock time near now, on a 12-hour or 24-hour clock."""
+    clock = datetime.fromtimestamp(now, data.LOCAL_TZ)
+    minute = clock.hour * 60 + clock.minute
 
-def _is_repeat(ask, earlier):
-    words, numbers = ask
-    if len(words) < REPEAT_MIN_WORDS:
-        return False   # "Should I go ahead?" can be a new question each time
-    for _, old_words, old_numbers in earlier:
-        shared, either = set(words) & set(old_words), set(words) | set(old_words)
-        if numbers == old_numbers and len(shared) >= REPEAT_SIMILARITY * len(either):
-            return True
-    return False
+    def drop_report_time(match):
+        apart = (int(match[1]) * 60 + int(match[2]) - minute) % 720
+        return " " if min(apart, 720 - apart) <= REPORT_TIME_MIN else match[0]
+
+    words = WORD_RE.findall(CLOCK_RE.sub(drop_report_time, ask).casefold())
+    return _digest(" ".join(words)) if len(words) >= REPEAT_MIN_WORDS else None
 
 
 def _load_asks(sid, now):
-    """The board items at this session's last Stop (None before the first) and its recent asks."""
+    """The board items at this session's last Stop (None before the first) and when it was reminded of each ask."""
     try:
         doc = data.load_json(_state_folder() / "asks" / _digest(sid))
-        earlier = [(at, words, numbers) for at, words, numbers in doc["asks"] if now - at < REPEAT_MAX_AGE_S]
-        return set(doc["items"]), earlier
-    except (OSError, ValueError, TypeError, KeyError):
-        return None, []
+        return set(doc["items"]), {key: at for key, at in doc["asks"].items() if 0 <= now - at < REPEAT_MAX_AGE_S}
+    except Exception:
+        return None, {}   # damaged state starts over, or it would silence the hook for good
 
 
 def _save_asks(sid, items, asks, now):
@@ -367,7 +367,8 @@ def _save_asks(sid, items, asks, now):
     fd, tmp = tempfile.mkstemp(dir=folder, prefix=".asks-")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump({"items": sorted(items), "asks": asks[-REPEAT_MAX_COUNT:]}, fh)
+            newest = sorted(asks.items(), key=lambda item: item[1])[-REPEAT_MAX_COUNT:]
+            json.dump({"items": sorted(items), "asks": dict(newest)}, fh)
         os.replace(tmp, target)
     finally:
         if os.path.exists(tmp):
@@ -422,26 +423,30 @@ def _status_question(event, prefs):
     before, earlier = _load_asks(sid, now)
     try:
         doc = _session_status(paths, sid, record)
-        items = _board_items(doc)
     except (OSError, ValueError):
-        doc, items = None, before or set()   # unreadable now; do not take its items for new ones later
-    paragraph = _last_paragraph(final, footer_pattern, with_lead=True)
-    ask = _ask_words(paragraph)
+        doc = None
+    # With no readable status, keep the last known items, or they would look new once it is back.
+    items = _board_items(doc) if isinstance(doc, dict) else before or set()
     if before is None:
         # Nothing to compare with yet, so any status write this turn may have recorded the ask.
         recorded = bool(writes) or _status_updated_since(doc, turn_started)
+    elif isinstance(doc, dict):
+        recorded = bool(items - before)
     else:
-        recorded = "ask" in writes or bool(items - before)
-    remind = False
-    if recorded:
-        # A later turn that repeats what this one recorded needs no reminder.
-        earlier.append((now, *ask))
-    elif paragraph and not event.get("stop_hook_active") and not _is_repeat(ask, earlier):
-        model = _judge_model(prefs)
-        remind = _ends_in_question(final, footer_pattern) or bool(model and _judge(paragraph, model))
-        if remind:
-            earlier.append((now, *ask))
+        recorded = "ask" in writes
+    if before and before - items:
+        earlier = {}   # something was answered or changed, so the same words may be a new ask
+    # Saved before the judge runs, so a slow judge cannot put an older board back over a newer one.
     _save_asks(sid, items, earlier, now)
+    paragraph = _last_paragraph(final, footer_pattern, with_lead=True)
+    key = _repeat_key(paragraph, now)
+    if recorded or not paragraph or event.get("stop_hook_active") or key in earlier:
+        return None
+    model = _judge_model(prefs)
+    remind = _ends_in_question(final, footer_pattern) or bool(model and _judge(paragraph, model))
+    if remind and key:
+        latest, earlier = _load_asks(sid, now)
+        _save_asks(sid, items if latest is None else latest, {**earlier, key: now}, now)
     if not remind:
         return None
     stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
