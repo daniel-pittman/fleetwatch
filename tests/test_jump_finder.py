@@ -111,6 +111,30 @@ class FinderApp(unittest.TestCase):
         rows = world.snapshot().view["for_you"]
         self.assertEqual([(x["name"], x["qs"]) for x in rows], [("Batch", [("Ship today?", None, "Widget")])])
 
+    def test_resumed_session_uses_live_entrypoint_in_either_read_order(self):
+        world = World(bare=True)
+        self.addCleanup(world.close)
+        base = {"name": "Widget", "sessionId": "widget", "kind": "interactive",
+                "cwd": "/example-org/widget", "updatedAt": test_app.standin.ms()}
+        sdk = dict(base, entrypoint="sdk-cli", pid=test_app.standin.DEAD_PID)
+        live = dict(base, pid=test_app.standin.PARENT_PID)
+        for has_status in (False, True):
+            if has_status:
+                world.status("widget.json", session="Widget", sessionId="widget", updated=test_app.standin.iso(0))
+            for first, second, listed in [
+                    (sdk, dict(live, entrypoint="cli"), True),
+                    (sdk, live, True),
+                    (dict(sdk, pid=os.getppid()), live, True),
+                    (dict(sdk, entrypoint="cli"), dict(live, entrypoint="sdk-cli"), False)]:
+                for rows in ((first, second), (second, first)):
+                    with self.subTest(status=has_status, rows=rows):
+                        for i, row in enumerate(rows):
+                            with open(os.path.join(world.paths["sessions"], f"{i}.json"), "w") as fh:
+                                json.dump(row, fh)
+                        snap = world.snapshot()
+                        self.assertEqual([e["sid"] for e in fapp.find_entries(snap)], ["widget"] if listed else [])
+                        self.assertEqual(snap.target("Widget", sid="widget")[0], TTY)
+
     def test_headless_runs_stay_out_of_jump_even_with_a_status_file(self):
         tagger = "fleetwatch-index-tagger-widget"
         for sid, name, fields in [

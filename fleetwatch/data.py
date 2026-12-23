@@ -409,6 +409,15 @@ def build_records(paths, now, warnings, ppids=None, failed=None):
 
     for g in registry:
         r = rec_for(g.get("name"), g.get("sessionId"))
+        # A resume can share an ID with a stale SDK record. Keep the live PID and its
+        # entrypoint together. Among live records, any non-SDK entrypoint wins.
+        if "entrypoint" in r:
+            live = pid_alive(g.get("pid"))
+            prefer_current = is_headless(g.get("entrypoint")) and not is_headless(r["entrypoint"])
+            if pid_alive(r["pid"]) and (not live or prefer_current):
+                continue
+            if live and g.get("name"):
+                r["name"] = g["name"]
         r["name"] = r["name"] or g.get("name")
         r["kind"] = g.get("kind") or r["kind"]
         r["entrypoint"] = g.get("entrypoint")
