@@ -337,6 +337,7 @@ class StatusQuestion(HookCase):
         self.record(entry("user", "Check for news."))
         ask = "Quiet at %s: nothing new. Should I stay paused until you approve the December plan?"
         for hours, shown, decision in ((0, "12:00 PM", "block"), (0.5, "12:29 PM", None), (6, "**18:01**", None),
+                                       (6.1, "18:06:30:", None), (6.2, "6:12pm", None), (6.3, "18:18Z", None),
                                        (11.9, "11:50 pm", None), (13, "1:00 AM", None), (25, "1:00 PM", "block")):
             with self.subTest(hours=hours), mock.patch.object(hooks.time, "time", return_value=NOW + hours * 3600):
                 self.assertEqual((self.stop(last_assistant_message=ask % shown) or {}).get("decision"), decision)
@@ -365,6 +366,39 @@ class StatusQuestion(HookCase):
         self.assertIsNone(self.stop(last_assistant_message=ask))
         self.status(questions=[])
         self.assertEqual(self.stop(last_assistant_message=ask)["decision"], "block")   # answered, then asked again
+
+    def timed_turn(self, final, status, wrote=True, **fields):
+        self.status(**status)
+        calls = [entry("assistant", [tool("fleetwatch write-status")])] if wrote else []
+        self.record(entry("user", "Check for news."), *calls)
+        return (self.stop(last_assistant_message=final, **fields) or {}).get("decision")
+
+    def test_a_timed_session_with_its_ask_on_the_board_is_not_reminded_every_time(self):
+        ask = "%d reviews are open, next check at %d:10. Should I stay paused until you approve the plan?"
+        plan = {"questions": [{"id": "q1", "q": "December plan?"}]}
+        self.assertIsNone(self.timed_turn("Done.", {}))
+        self.assertEqual(self.timed_turn(ask % (1, 1), {}), "block")
+        self.assertIsNone(self.timed_turn("Added it.", plan, stop_hook_active=True))
+        for firing in range(2, 8):
+            with self.subTest(firing=firing):
+                self.assertIsNone(self.timed_turn(ask % (firing, firing), plan))
+        self.assertIsNone(self.timed_turn("Go ahead?", plan))
+        # Without a status write, or once the board changes, the ask is checked again.
+        self.assertEqual(self.timed_turn(ask % (9, 9), plan, wrote=False), "block")
+        self.assertEqual(self.timed_turn(ask % (10, 10), {}), "block")
+
+    def test_an_empty_board_never_settles_an_ask(self):
+        self.assertIsNone(self.timed_turn("Done.", {}))
+        for number in (1, 2, 3):
+            with self.subTest(number=number):
+                self.assertEqual(self.timed_turn(f"Should I merge widget change {number} into the branch?", {}), "block")
+                self.assertIsNone(self.timed_turn("Done.", {}, stop_hook_active=True))
+
+    def test_a_follow_up_from_another_hook_settles_nothing(self):
+        venue = {"questions": [{"id": "q1", "q": "Which venue?"}]}
+        self.assertIsNone(self.timed_turn("Done.", venue))
+        self.assertIsNone(self.timed_turn("Done.", venue, stop_hook_active=True))
+        self.assertEqual(self.timed_turn("Should I publish the draft to example.com today?", venue), "block")
 
     def test_a_command_that_changed_nothing_does_not_count(self):
         self.record(entry("user", "Review the draft."),

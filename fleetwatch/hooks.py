@@ -51,8 +51,9 @@ JUDGE_PROMPT = (
     "Reply with one word: true or false."
 )
 LIST_RE = re.compile(r"(?:[-*+•]|\d+[.)])\s")
-CLOCK_RE = re.compile(r"(?<![\w.:])(\d{1,2}):([0-5]\d)(?::[0-5]\d)?(?![\w:])(?:\s*[ap]m\b)?", re.I)
+CLOCK_RE = re.compile(r"(?<![\w.:])(\d{1,2}):([0-5]\d)(?::[0-5]\d)?(?!\d|:\d)(?:\s*(?:[ap]m|z)\b)?", re.I)
 REPORT_TIME_MIN = 15
+REMINDED = "reminded"
 WORD_RE = re.compile(r"\w+")
 REPEAT_MIN_WORDS = 6
 REPEAT_MAX_AGE_S = 86400
@@ -427,26 +428,34 @@ def _status_question(event, prefs):
         doc = None
     # With no readable status, keep the last known items, or they would look new once it is back.
     items = _board_items(doc) if isinstance(doc, dict) else before or set()
+    wrote = bool(writes) or _status_updated_since(doc, turn_started)
     if before is None:
-        # Nothing to compare with yet, so any status write this turn may have recorded the ask.
-        recorded = bool(writes) or _status_updated_since(doc, turn_started)
+        recorded = wrote   # nothing to compare with yet, so any status write may have recorded the ask
     elif isinstance(doc, dict):
         recorded = bool(items - before)
     else:
         recorded = "ask" in writes
     if before and before - items:
         earlier = {}   # something was answered or changed, so the same words may be a new ask
+    # A reminder that left this board in place settles it: a timed session that keeps its status current is not
+    # reminded again until the board changes or a day passes, however its wording varies. An empty board settles
+    # nothing, because the ask cannot be on it.
+    board = _digest("\n".join(sorted(items))) if items else None
+    settled = wrote and board in earlier
+    if earlier.pop(REMINDED, None) and event.get("stop_hook_active") and board:
+        earlier[board] = now
     # Saved before the judge runs, so a slow judge cannot put an older board back over a newer one.
     _save_asks(sid, items, earlier, now)
     paragraph = _last_paragraph(final, footer_pattern, with_lead=True)
     key = _repeat_key(paragraph, now)
-    if recorded or not paragraph or event.get("stop_hook_active") or key in earlier:
+    if recorded or settled or not paragraph or event.get("stop_hook_active") or key in earlier:
         return None
     model = _judge_model(prefs)
     remind = _ends_in_question(final, footer_pattern) or bool(model and _judge(paragraph, model))
-    if remind and key:
+    if remind:
         latest, earlier = _load_asks(sid, now)
-        _save_asks(sid, items if latest is None else latest, {**earlier, key: now}, now)
+        earlier.update({REMINDED: now, **({key: now} if key else {})})
+        _save_asks(sid, items if latest is None else latest, earlier, now)
     if not remind:
         return None
     stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
