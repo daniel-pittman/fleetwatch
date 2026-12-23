@@ -332,6 +332,16 @@ class Caller:
         self.rec, self.ppids, self.projects = rec, ppids, projects
 
 
+def warn_stored_watches(doc, command, err):
+    """Report a watch kept for repair only after the takeover has been written."""
+    if "watches" in doc:
+        try:
+            watches.validate(doc["watches"])
+        except watches.WatchError as exc:
+            print("fleetwatch %s: warning: stored watches need repair (%s)" %
+                  (command, data.clean(exc)[:100]), file=err)
+
+
 def took_over_line(old_sid):
     """The line `status` and `write-status` print after taking over a status file."""
     if isinstance(old_sid, ForkedSid):
@@ -1304,12 +1314,6 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
                 return 0
             parked = set_aside(paths["status"], aside)
             target, _ = write_document(paths["status"], doc)
-            if taken and "watches" in doc:
-                try:
-                    watches.validate(doc["watches"])
-                except watches.WatchError as exc:
-                    print("fleetwatch write-status: warning: stored watches need repair (%s)" %
-                          data.clean(exc)[:100], file=err)
             unmoved = carry_watch_state(taken + [old_sid for old_sid, _p, _c in parked], sid)
         print("wrote %s" % target, file=out)
         for old_sid, path, items in parked:
@@ -1319,6 +1323,7 @@ def run(argv, stdin, out, err, paths=None, ppids=None, start_pid=None, now=None)
                 print(note, file=out)
         if taken:
             print(took_over_line(taken[0]), file=out)
+            warn_stored_watches(doc, "write-status", err)
         for line in unmoved:
             print("fleetwatch write-status: warning: " + line, file=err)
         for item in removed:

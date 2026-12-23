@@ -691,6 +691,7 @@ def run(argv, out, err, paths=None, ppids=None, start_pid=None, now=None):
                 print(note, file=out)
         if taken:
             print(write_status.took_over_line(taken[0]), file=out)
+            write_status.warn_stored_watches(doc, "status", err)
         for line in index_notes + unmoved:
             print("fleetwatch status: warning: " + line, file=err)
         return 0
