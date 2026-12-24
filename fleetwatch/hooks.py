@@ -514,8 +514,13 @@ def _status_question(event, prefs):
         return None
     covered = bool(model and _on_the_board(paragraph, doc, model, deadline))
     latest, earlier = _load_asks(sid, now)
-    earlier.update({**({} if covered else {REMINDED: now}), **({key: now} if key else {})})
-    _save_asks(sid, items if latest is None else latest, earlier, now)
+    latest = items if latest is None else latest
+    if not covered:
+        earlier[REMINDED] = now
+    # An overlapping Stop may have seen an item leave the board, and the answer above could rest on that item.
+    if key and not items - latest:
+        earlier[key] = now
+    _save_asks(sid, latest, earlier, now)
     if covered:
         return None
     stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")

@@ -453,6 +453,21 @@ class StatusQuestion(HookCase):
                 saved.write_text(content, encoding="utf-8")
                 self.assertEqual(self.stop(last_assistant_message="Should I publish it?")["decision"], "block")
 
+    def test_adding_to_the_board_does_not_repeat_a_reminder(self):
+        ask = "The draft budget for the widget launch is saved. Do you want me to send it to Alex today?"
+        venue, budget, badges = ({"id": i, "q": q} for i, q in (
+            ("a", "Pick a venue?"), ("b", "Send the budget to Alex?"), ("c", "Order badges?")))
+        event = dict(self.stop_event, last_assistant_message=ask)
+        self.record(entry("user", "Check for news."))
+        self.status(questions=[venue])
+        self.assertEqual(self.invoke("status-question", event)["decision"], "block")
+        self.status(questions=[venue, budget])
+        self.assertIsNone(self.invoke("status-question", dict(event, stop_hook_active=True)))
+        self.assertIsNone(self.invoke("status-question", event))
+        self.status(questions=[venue, budget, badges])
+        for _ in range(2):
+            self.assertIsNone(self.invoke("status-question", event))
+
     def test_long_internal_whitespace_finishes_under_one_second(self):
         self.record(entry("user", "Review the draft."))
         event = dict(self.stop_event, last_assistant_message="The draft is ready." + " " * 90000 + " Publish it?")
@@ -648,6 +663,78 @@ class AskJudge(HookCase):
         self.board("Which venue?")
         self.answer("sign in; 0", "board-")
         self.assertEqual(self.stop(self.SIGN_IN[1]), "block")
+
+    def test_a_slow_board_check_does_not_silence_a_newer_board(self):
+        slow = """#!/bin/sh
+case "$*" in
+  *"open items already"*)
+    if [ -f "$JUDGE_FOLDER/hold" ]; then
+      touch "$JUDGE_FOLDER/board-started"
+      while [ ! -f "$JUDGE_FOLDER/release" ]; do sleep 0.02; done
+    fi
+    cat "$JUDGE_FOLDER/board-answer"
+    ;;
+  *)
+    cat "$JUDGE_FOLDER/answer"
+    ;;
+esac
+"""
+        slow_bin = self.root / "slow-bin"
+        slow_bin.mkdir()
+        shared_executables.link(slow_bin, "claude", "slow-ask-judge", slow)
+        self.board("Sign in to the store console?")
+        self.answer("sign in; 1", "board-")
+        (self.judge / "hold").touch()
+        event = dict(self.stop_event, last_assistant_message=self.SIGN_IN[1])
+        env = dict(os.environ, PATH=str(slow_bin) + os.pathsep + os.environ["PATH"])
+        with subprocess.Popen([sys.executable, "-P", "-m", "fleetwatch", "hook", "status-question"],
+                              cwd=self.root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True, env=env) as first:
+            try:
+                first.stdin.write(json.dumps(event))
+                first.stdin.close()
+                deadline = time.monotonic() + 5
+                while not (self.judge / "board-started").exists():
+                    self.assertLess(time.monotonic(), deadline, "first Stop never reached the board check")
+                    time.sleep(0.02)
+                # Answer the open item and finish a second Stop before the first model call returns.
+                (self.judge / "hold").unlink()
+                self.status(questions=[])
+                self.assertIsNone(self.stop("Done.", stop_hook_active=True))
+                (self.judge / "release").touch()
+                out = first.stdout.read()
+                err = first.stderr.read()
+                self.assertEqual((first.wait(timeout=5), out, err), (0, "", ""))
+            finally:
+                if first.poll() is None:
+                    first.kill()
+                    first.wait(timeout=5)
+        self.answer("sign in; 0", "board-")
+        self.assertEqual(self.stop(self.SIGN_IN[1]), "block")
+
+    def test_plain_string_board_questions_are_checked_and_tracked(self):
+        self.status(questions=["Sign in to the store console?"])
+        self.assertIsNone(self.stop("Done.", stop_hook_active=True))
+        self.answer("sign in; 1", "board-")
+        self.assertIsNone(self.stop(self.SIGN_IN[1]))
+        self.assertEqual(self.calls("board-"), 1)
+        self.assertIn("1. Sign in to the store console?", (self.judge / "board-input").read_text())
+        self.assertIsNone(self.stop(self.SIGN_IN[1]))
+        self.assertEqual(self.calls("board-"), 1)
+        self.status(questions=[])
+        self.answer("sign in; 0", "board-")
+        self.assertEqual(self.stop(self.SIGN_IN[1]), "block")
+
+    def test_trailing_words_after_a_verdict_are_rejected(self):
+        for answer in ("true, unless you already did", "sign in; true or false"):
+            with self.subTest(judge_answer=answer):
+                self.answer(answer)
+                self.assertIsNone(self.stop("Nothing needs you right now."))
+        self.board("Which venue?")
+        for answer in ("1. Which venue?", "sign in; 1 or maybe 0"):
+            with self.subTest(board_answer=answer):
+                self.answer(answer, "board-")
+                self.assertEqual(self.stop("Should I publish it?"), "block")
 
     def test_finished_and_empty_items_are_not_offered_to_the_board_check(self):
         self.board("", upcoming=[{"id": "t1", "what": "Sign in", "done_at": "2026-12-10T09:00:00Z"},
