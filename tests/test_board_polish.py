@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from test_fleetwatch import NOW, dstr, iso, up_env  # noqa: E402
 from fleetwatch import app as fapp, data, demo, index_health, views  # noqa: E402
 from waiting import first_scan, settle  # noqa: E402
+from tests import no_system_policy  # noqa: F401  (never this machine's real lock)
 
 
 def view_of(e):

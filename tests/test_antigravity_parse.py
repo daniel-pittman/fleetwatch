@@ -16,6 +16,7 @@ from pathlib import Path
 from fleetwatch import settings
 from fleetwatch.memory import (antigravity_parse as ap, protowire as pw, refresh, render, routing,
                                session_parse as sp, session_search)
+from tests import no_system_policy  # noqa: F401  (never this machine's real lock)
 
 HOME = str(Path.home())
 CID = "5a1c0de0-1111-4222-8333-444455556666"

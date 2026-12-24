@@ -221,9 +221,8 @@ class ClaudePluginTests(unittest.TestCase):
 
     def test_wrapper_hands_over_a_design_review(self):
         with tempfile.TemporaryDirectory(prefix="fw-plugin-review-") as tmp:
-            fake = Path(tmp) / "fleetwatch"
-            fake.write_text("#!/bin/sh\necho 'fleetwatch design review of report'\necho '1. note'\nexit 2\n")
-            fake.chmod(0o755)
+            shared_executables.link(tmp, "fleetwatch", "claude-plugin-fake-review",
+                                    "#!/bin/sh\necho 'fleetwatch design review of report'\necho '1. note'\nexit 2\n")
             result = subprocess.run([str(WRAPPER_PATH), "design-review"], input="{}", capture_output=True, text=True,
                                     env={"HOME": tmp, "PATH": tmp + ":/usr/bin:/bin"}, timeout=10)
             self.assertEqual((result.returncode, result.stdout, result.stderr),

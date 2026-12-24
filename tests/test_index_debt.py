@@ -24,6 +24,7 @@ os.environ.setdefault("FLEETWATCH_NO_MIGRATE", "1")
 
 import test_refresh_reconcile as rr  # noqa: E402
 from fleetwatch.memory import refresh  # noqa: E402
+from tests import no_system_policy  # noqa: F401  (never this machine's real lock)
 
 
 def dead_pid():

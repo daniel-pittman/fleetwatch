@@ -14,6 +14,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from fleetwatch import sources, watches, data, indexes
+from tests import no_system_policy  # noqa: F401  (never this machine's real lock)
 
 SID = "bbbb0001-0000-4000-8000-000000000001"
 

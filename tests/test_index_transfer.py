@@ -16,6 +16,7 @@ os.environ.setdefault("FLEETWATCH_NO_MIGRATE", "1")
 from fleetwatch import data, index_cli, index_orphans, indexes, policy, search_cmd, settings, status, write_status  # noqa: E402
 from fleetwatch.memory import refresh  # noqa: E402
 from tests.test_presence_guard import standin  # noqa: E402
+from tests import no_system_policy  # noqa: F401  (never this machine's real lock)
 
 
 OLD = "aa11bb22-0000-4000-8000-000000000001"

@@ -6,6 +6,7 @@ import unittest
 from unittest import mock
 
 from fleetwatch import dependencies, design_review, design_review_hook, settings
+from tests import shared_executables
 from tests.test_hooks import HookCase
 
 NOTE = {"kind": "copied logic", "file": "report.py", "where": "title", "problem": "It repeats\nlabel().",
@@ -123,15 +124,14 @@ class DesignReviewHook(HookCase):
         self.assertLess(len(design_review_hook.message([long] * 3, "report", "opus")), 10000)
 
     def test_the_command_exits_2_only_with_notes(self):
-        claude = self.root / "bin"
-        claude.mkdir()
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        shared_executables.link(bin_dir, "claude", "design-review-fake-claude",
+                                '#!/bin/sh\ncat > /dev/null\nprintf %s "$FAKE_ANSWER"\n')
         event = {"tool_input": {"command": "gh pr create"}, "cwd": str(self.tree)}
         for notes, code in (([NOTE], 2), ([], 0)):
-            script = claude / "claude"
-            script.write_text("#!/bin/sh\ncat > /dev/null\ncat <<'E'\n%s\nE\n"
-                              % json.dumps({"structured_output": {"notes": notes}}))
-            script.chmod(0o755)
-            with mock.patch.dict("os.environ", PATH="%s:/usr/bin:/bin" % claude):
+            with mock.patch.dict("os.environ", PATH="%s:/usr/bin:/bin" % bin_dir,
+                                 FAKE_ANSWER=json.dumps({"structured_output": {"notes": notes}})):
                 result = self.cli("hook", "design-review", event=event, timeout=30)
             self.assertEqual((result.returncode, result.stderr, bool(result.stdout)), (code, "", bool(notes)))
 

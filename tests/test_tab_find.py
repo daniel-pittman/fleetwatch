@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
 from fleetwatch import app as fapp, data, demo, find, views  # noqa: E402
 from waiting import first_scan, settle  # noqa: E402
+from tests import no_system_policy  # noqa: F401  (never this machine's real lock)
 
 
 class TabFind(unittest.TestCase):

@@ -11,6 +11,7 @@ from unittest import mock
 from fleetwatch import index_migrate, indexes, launch
 from fleetwatch.memory import codex_parse, routing, session_tagger
 from fleetwatch.search import engine
+from tests import no_system_policy  # noqa: F401  (never this machine's real lock)
 
 
 class RoutingRegressions(unittest.TestCase):
