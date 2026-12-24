@@ -534,7 +534,7 @@ class FirstRunModels(unittest.TestCase):
         env = mock.patch.dict(os.environ, {"HF_HOME": str(self.hf)})
         env.start()
         self.addCleanup(env.stop)
-        for k in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "HF_HUB_CACHE"):
+        for k in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "HF_HUB_CACHE", "HF_HUB_VERBOSITY"):
             os.environ.pop(k, None)
         getattr(engine, "_HUB_NOTICE", []).clear()
 
@@ -556,6 +556,14 @@ class FirstRunModels(unittest.TestCase):
         self.cache("cross-encoder/ms-marco-MiniLM-L-6-v2")
         engine.prepare_hub(self.CFG)
         self.assertEqual(os.environ.get("HF_HUB_OFFLINE"), "1")
+        self.assertEqual(os.environ.get("HF_HUB_VERBOSITY"), "error")
+
+    def test_planned_offline_use_keeps_the_callers_verbosity(self):
+        self.cache("sentence-transformers/all-MiniLM-L6-v2")
+        self.cache("cross-encoder/ms-marco-MiniLM-L-6-v2")
+        os.environ["HF_HUB_VERBOSITY"] = "debug"
+        engine.prepare_hub(self.CFG)
+        self.assertEqual(os.environ["HF_HUB_VERBOSITY"], "debug")
 
     def test_one_missing_model_still_allows_the_download(self):
         self.cache("sentence-transformers/all-MiniLM-L6-v2")

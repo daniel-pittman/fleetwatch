@@ -12,7 +12,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import data, launch, settings, write_status
+from . import claude_cli, data, launch, settings, write_status
 
 
 HOOK_EVENTS = {"status-question": "Stop", "turn-context": "UserPromptSubmit"}
@@ -410,14 +410,8 @@ def _ask_model(model, prompt, text, deadline):
         return None
     folder = _state_folder()
     folder.mkdir(parents=True, exist_ok=True)
-    # Without the user's settings, Claude Code's startup cleanup falls back to 30 days and deletes
-    # transcripts in every project, so the retention is passed explicitly (as the session tagger does).
-    options = {"cleanupPeriodDays": 36500, "disableAllHooks": True}
-    command = ["claude", "-p", "--model", model, "--tools", "", "--strict-mcp-config", "--setting-sources", "",
-               "--settings", json.dumps(options), "--disable-slash-commands", "--no-session-persistence",
-               "--system-prompt", prompt, "--output-format", "text"]
     try:
-        done = subprocess.run(command, input=text, capture_output=True, text=True, encoding="utf-8", cwd=folder,
+        done = subprocess.run(claude_cli.command(model, prompt), input=text, capture_output=True, text=True, encoding="utf-8", cwd=folder,
                               timeout=left)
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
