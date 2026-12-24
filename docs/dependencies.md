@@ -44,7 +44,7 @@ All optional: a missing one is a warning, and doctor still exits 0.
 | `mv` | atomically publishing boundary files | boundary files cannot be installed | all |
 | `rm` | cleaning up a failed boundary file install | boundary files cannot be installed | all |
 | `fleetwatch-presence` | checking local presence and signing challenges | boundary presence is unavailable | macOS |
-| `claude` | resuming a session; the session tagger during an index refresh; the optional ask judge | Resume cannot reopen a session, and a refresh needs --no-tag | all |
+| `claude` | resuming a session; the session tagger during an index refresh; the optional ask judge; the optional design review of new pull requests | Resume cannot reopen a session, and a refresh needs --no-tag | all |
 | `gh` | watches (read-only GitHub calls with your login) | watches report a lookup error | all |
 | `curl` | fetching declared source watches | wget is used when installed; source fetches otherwise fail | all |
 | `wget` | fetching declared source watches when curl is absent | curl is required for source fetches | all |
@@ -52,7 +52,7 @@ All optional: a missing one is a warning, and doctor still exits 0.
 | `osascript` | iTerm2 jumps, the t key, and notification banners | Enter and t cannot reach iTerm2 and no banner shows | macOS |
 | `terminal-notifier` | a click on a notification raising its session | banners still show through osascript; a click does nothing | macOS |
 | `notify-send` | desktop notifications | notifications print one line instead | Linux |
-| `git` | routing a worktree session's transcript to its repository's index during an index refresh | a session in a worktree is not matched to its main checkout, so it routes by folder alone | all |
+| `git` | routing a worktree session's transcript to its repository's index during an index refresh; the optional design review | a session in a worktree is not matched to its main checkout, so it routes by folder alone; no design review | all |
 | `pdftotext` | reading PDF files in reference folders | those files are skipped | all |
 | `pdftoppm` | reading scanned PDF files in reference folders (pages are rendered for tesseract) | a scanned PDF fails to convert and is skipped; PDFs with a text layer still read | all |
 | `zstd` | reading compressed Codex sessions (.jsonl.zst) during an index refresh | compressed Codex sessions are skipped; uncompressed ones still read | all |

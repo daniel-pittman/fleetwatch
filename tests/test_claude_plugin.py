@@ -12,7 +12,7 @@ import tomllib
 import unittest
 from pathlib import Path
 
-from fleetwatch.hooks import HOOK_EVENTS
+from fleetwatch.hooks import HOOK_EVENTS, wiring
 from tests import shared_executables
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -26,7 +26,6 @@ PLUGIN_README_PATH = PLUGIN_ROOT / "README.md"
 
 # The plugin must wire exactly the hooks `fleetwatch hook --list` reports: (hook_name, claude_event).
 EXPECTED_HOOKS = tuple(sorted(HOOK_EVENTS.items()))
-EXPECTED_TIMEOUT_S = 10
 KEBAB_CASE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 HOOK_COMMAND_PREFIX = '"${CLAUDE_PLUGIN_ROOT}/hooks/fleetwatch-hook" '
 
@@ -138,8 +137,9 @@ class ClaudePluginTests(unittest.TestCase):
         actual_pairs = [(name, event) for name, event, _ in extracted]
         self.assertEqual(sorted(_expected_hooks()), sorted(actual_pairs))
         for name, event, handler in extracted:
-            self.assertEqual("command", handler.get("type"), f"{event}/{name} must be a command hook")
-            self.assertEqual(EXPECTED_TIMEOUT_S, handler.get("timeout"), f"{event}/{name} must use 10s timeout")
+            expected = dict(wiring(name)["hooks"][0], command=HOOK_COMMAND_PREFIX + name)
+            self.assertEqual(expected, handler, f"{event}/{name} must match `fleetwatch hook --list`")
+        self.assertEqual("Bash", hooks_doc["hooks"]["PostToolUse"][0]["matcher"])
 
     def test_wrapper_exists_and_is_executable(self):
         self.assertTrue(WRAPPER_PATH.is_file())
@@ -218,6 +218,16 @@ class ClaudePluginTests(unittest.TestCase):
                     result = subprocess.run([str(WRAPPER_PATH), name], input="{}", env=env,
                                             capture_output=True, text=True, timeout=10)
                     self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+
+    def test_wrapper_hands_over_a_design_review(self):
+        with tempfile.TemporaryDirectory(prefix="fw-plugin-review-") as tmp:
+            fake = Path(tmp) / "fleetwatch"
+            fake.write_text("#!/bin/sh\necho 'fleetwatch design review of report'\necho '1. note'\nexit 2\n")
+            fake.chmod(0o755)
+            result = subprocess.run([str(WRAPPER_PATH), "design-review"], input="{}", capture_output=True, text=True,
+                                    env={"HOME": tmp, "PATH": tmp + ":/usr/bin:/bin"}, timeout=10)
+            self.assertEqual((result.returncode, result.stdout, result.stderr),
+                             (2, "fleetwatch design review of report\n1. note\n", ""))
 
     def test_hooks_json_commands_forward_to_fleetwatch_with_spaces_in_root(self):
         hooks_doc = _load_json(HOOKS_PATH)

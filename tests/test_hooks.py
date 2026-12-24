@@ -1004,7 +1004,7 @@ class Command(HookCase):
         self.assertIn("usage: fleetwatch hook", result.stdout)
         self.assertEqual(self.cli("--unknown-option").returncode, 2)
 
-    def test_list_is_a_copyable_settings_snippet_with_the_two_events(self):
+    def test_list_is_a_copyable_settings_snippet_with_every_event(self):
         result = self.cli("hook", "--list")
         self.assertEqual((result.returncode, result.stderr), (0, ""))
         self.assertEqual(json.loads(result.stdout), {
@@ -1013,6 +1013,9 @@ class Command(HookCase):
                                      "timeout": 10}]}],
                 "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "fleetwatch hook turn-context",
                                                  "timeout": 10}]}],
+                "PostToolUse": [{"matcher": "Bash", "hooks": [
+                    {"type": "command", "command": "fleetwatch hook design-review", "timeout": 330,
+                     "if": "Bash(gh pr create*)", "asyncRewake": True}]}],
             },
         })
         self.assertFalse(self.state.exists())

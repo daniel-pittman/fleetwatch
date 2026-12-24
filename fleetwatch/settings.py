@@ -36,6 +36,14 @@ it, because a guess could scrub less than you asked for or rename every stored e
                                        # two short `claude -p` calls per reply, on your Claude account;
                                        # default "" (off)
 
+    [design_review]                   # the design-review hook: a Claude model reads the design of each pull
+                                      # request a session opens and hands it at most three notes; off until
+                                      # a repository is listed; uses your Claude account
+    model = "opus"                    # default "opus"
+    pr_command = "gh pr create"       # the command that opens a pull request, default "gh pr create"
+    [design_review.repos]             # your checkout of each repository = the branch its pull requests go to;
+    "~/code/widget" = "main"          # its worktrees are included
+
     [iterm]
     jump_window = false               # skip the second hotkey profile (Control-Shift-D, `fleetwatch
                                       # jump`) that `fleetwatch iterm install` writes; default true
@@ -433,6 +441,27 @@ def ask_judge(table):
     if not isinstance(model, str) or model.strip().startswith("-"):
         raise SettingsError("hooks.ask_judge must be a Claude model name")
     return model.strip() or None
+
+
+DEFAULT_PR_COMMAND = "gh pr create"
+
+
+def design_review():
+    """[design_review] as {"model", "pr_command", "repos"}; repos maps an expanded path to its base branch, {} is off."""
+    table = load_strict().get("design_review", {})
+    if not isinstance(table, dict):
+        raise SettingsError("design_review must be a table")
+    out = {}
+    for key, default in (("model", "opus"), ("pr_command", DEFAULT_PR_COMMAND)):
+        value = table.get(key, default)
+        if not isinstance(value, str) or not value.strip() or value.strip().startswith("-"):
+            raise SettingsError("design_review.%s must be a non-empty string that does not start with -" % key)
+        out[key] = value.strip()
+    repos = table.get("repos", {})
+    if not isinstance(repos, dict) or not all(isinstance(b, str) and b and not b.startswith("-") for b in repos.values()):
+        raise SettingsError('design_review.repos must map each repository\'s path to its base branch, "~/code/widget" = "main"')
+    out["repos"] = {os.path.expanduser(path): base for path, base in repos.items()}
+    return out
 
 
 def state_dir():

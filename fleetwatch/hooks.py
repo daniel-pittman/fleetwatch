@@ -12,10 +12,10 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import claude_cli, data, holds, launch, settings, write_status
+from . import claude_cli, data, design_review_hook, holds, launch, settings, write_status
 
 
-HOOK_EVENTS = {"status-question": "Stop", "turn-context": "UserPromptSubmit"}
+HOOK_EVENTS = {"status-question": "Stop", "turn-context": "UserPromptSubmit", "design-review": "PostToolUse"}
 CLOSERS = """*_`)"'’”»›"""
 STATUS_PATH_FLAGS = frozenset({"--sessions-dir", "--status-dir"})
 PYTHON_RE = re.compile(r"python(?:\d+(?:\.\d+)*)?")
@@ -590,6 +590,16 @@ def _turn_context(event):
     return {"hookSpecificOutput": {"hookEventName": HOOK_EVENTS["turn-context"], "additionalContext": context}}
 
 
+def wiring(name, pr_command=settings.DEFAULT_PR_COMMAND):
+    """The settings.json group that wires one hook."""
+    handler = {"type": "command", "command": "fleetwatch hook " + name, "timeout": 10}
+    if name != "design-review":
+        return {"hooks": [handler]}
+    # asyncRewake: the session goes on working, and exit code 2 brings it the notes even if it is idle by then.
+    handler.update({"if": "Bash(%s*)" % pr_command, "timeout": design_review_hook.HOOK_TIMEOUT_S, "asyncRewake": True})
+    return {"matcher": "Bash", "hooks": [handler]}
+
+
 class _HookParser(argparse.ArgumentParser):
     def error(self, message):
         self.exit(2)
@@ -605,15 +615,23 @@ def run(argv, stdin, out):
     except SystemExit:
         return 0
     if args.list:
-        snippet = {event: [{"hooks": [{"type": "command", "command": "fleetwatch hook " + name, "timeout": 10}]}]
-                   for name, event in HOOK_EVENTS.items()}
+        try:
+            pr_command = settings.design_review()["pr_command"]
+        except settings.SettingsError:
+            pr_command = settings.DEFAULT_PR_COMMAND   # doctor reports it
+        snippet = {event: [wiring(name, pr_command)] for name, event in HOOK_EVENTS.items()}
         print(json.dumps({"hooks": snippet}, indent=2), file=out)
         return 0
     try:
         prefs = settings.hook_settings()
         if settings.hook_enabled(prefs, args.name.replace("-", "_")):
             event = json.load(stdin)
-            if isinstance(event, dict):
+            if isinstance(event, dict) and args.name == "design-review":
+                notes = design_review_hook.answer(event)
+                if notes:
+                    print(notes, file=out)
+                    return 2
+            elif isinstance(event, dict):
                 answer = _status_question(event, prefs) if args.name == "status-question" else _turn_context(event)
                 if answer is not None:
                     print(json.dumps(answer, ensure_ascii=True), file=out)

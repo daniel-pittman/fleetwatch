@@ -4,6 +4,10 @@ All notable changes to fleetwatch are documented here.
 
 ## Unreleased
 
+### Added
+
+- `fleetwatch hook design-review` reads the design of each pull request a session opens, in the repositories you list under `[design_review.repos]`, and gives that session at most three notes. Off until a repository is listed. See [Hooks](README.md#hooks) for what it sends and what to expect.
+
 ### Fixed
 
 - A to-do marked done `local only` no longer silences the `status-question` reminder, and `turn-context` no longer counts a to-do that is done or snoozed there as overdue.
