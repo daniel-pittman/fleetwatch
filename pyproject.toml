@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fleetwatch"
-version = "1.14.2"
+version = "1.14.3"
 description = "A terminal dashboard for many Claude Code sessions at once: which ones need you, desktop notifications, and a searchable memory that survives compaction"
 readme = "README.md"
 license = "MIT"
@@ -48,7 +48,7 @@ fleetwatch = "fleetwatch.__main__:main"
 test = ["pillow==13.0.0", "hypothesis==6.177.1"]
 search = [
     "sentence-transformers==6.3.0",
-    "transformers==5.22.2",
+    "transformers==5.27.1",
     "torch==2.15.0",
     "tokenizers==0.23.3",
     "huggingface-hub==2.4.0",

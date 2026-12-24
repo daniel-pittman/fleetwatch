@@ -100,9 +100,9 @@ class StatusQuestion(HookCase):
         lines = (self.state / "status-question.log").read_text(encoding="utf-8").splitlines()
         self.assertEqual(len(lines), 2)
         for line in lines:
-            stamp, sid, basename = line.split("\t")
+            stamp, sid, basename, trigger = line.split("\t")
             self.assertIsNotNone(datetime.fromisoformat(stamp).tzinfo)
-            self.assertEqual((sid, basename), (SID, "example-widget"))
+            self.assertEqual((sid, basename, trigger), (SID, "example-widget", "question-mark"))
 
     def test_event_final_text_takes_precedence_even_when_empty(self):
         self.record(entry("user", "Review the draft."), entry("assistant", [text("Should I publish it?")]))
@@ -475,9 +475,11 @@ class StatusQuestion(HookCase):
 
 JUDGE = """#!/bin/sh
 printf '%s\\n' "$@" > "$JUDGE_FOLDER/args"
-cat > "$JUDGE_FOLDER/input"
-echo call >> "$JUDGE_FOLDER/calls"
-cat "$JUDGE_FOLDER/answer"
+case "$*" in *"open items already"*) kind=board- ;; *) kind= ;; esac
+cat > "$JUDGE_FOLDER/${kind}input"
+printf '%s\\n' "$@" > "$JUDGE_FOLDER/${kind}args"
+echo call >> "$JUDGE_FOLDER/${kind}calls"
+cat "$JUDGE_FOLDER/${kind}answer"
 """
 
 
@@ -500,14 +502,15 @@ class AskJudge(HookCase):
         self.enterContext(mock.patch.dict(os.environ, {
             "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"], "JUDGE_FOLDER": str(self.judge)}))
         self.config.write_text('[hooks]\nask_judge = "haiku"\n', encoding="utf-8")
-        self.answer("true")
+        self.answer("sign in to the console; true")
+        self.answer("sign in to the console; 0", "board-")
         self.record(entry("user", "Check for news."))
 
-    def answer(self, value):
-        (self.judge / "answer").write_text(value, encoding="utf-8")
+    def answer(self, value, kind=""):
+        (self.judge / (kind + "answer")).write_text(value, encoding="utf-8")
 
-    def calls(self):
-        path = self.judge / "calls"
+    def calls(self, kind=""):
+        path = self.judge / (kind + "calls")
         return len(path.read_text().splitlines()) if path.exists() else 0
 
     def stop(self, final, **fields):
@@ -532,10 +535,11 @@ class AskJudge(HookCase):
         with mock.patch.object(hooks.subprocess, "run", side_effect=subprocess.TimeoutExpired("claude", 7)) as run, \
                 mock.patch.object(hooks, "_calling_record", return_value=None):
             self.assertIsNone(self.stop(self.SIGN_IN[0]))
-        self.assertEqual(run.call_args.kwargs["timeout"], hooks.JUDGE_TIMEOUT_S)
+        self.assertLessEqual(run.call_args.kwargs["timeout"], hooks.JUDGE_TIMEOUT_S)
+        self.assertGreater(run.call_args.kwargs["timeout"], hooks.JUDGE_TIMEOUT_S - 1)
 
     def test_a_report_stays_silent(self):
-        for answer in ("false\n", "", "I cannot tell.", "untrue"):
+        for answer in ("nothing; false\n", "false", "", "I cannot tell.", "untrue", "sign in; true\nWait, no.", "2"):
             with self.subTest(answer=answer):
                 self.answer(answer)
                 self.assertIsNone(self.stop("Nothing needs you right now."))
@@ -574,7 +578,7 @@ class AskJudge(HookCase):
         self.status()
         self.assertIsNone(self.stop("Done.", stop_hook_active=True))
 
-        def slow(paragraph, model):
+        def slow(paragraph, model, deadline):
             self.status(questions=[{"id": "q1", "q": "Which venue?"}])
             self.assertIsNone(self.stop("Done.", stop_hook_active=True))   # a later Stop finishes first
             return True
@@ -583,9 +587,15 @@ class AskJudge(HookCase):
             self.assertEqual(self.stop(self.SIGN_IN[0]), "block")
         self.assertEqual(self.stop("Should I publish it?"), "block")
 
+    def test_a_restarted_answer_is_read_from_its_last_line(self):
+        self.answer("The user must act, so true.\n\nWait, one line only:\nsign in to the console; true")
+        self.assertEqual(self.stop(self.SIGN_IN[0]), "block")
+        self.answer("sign in; true\n\nWait, this is optional:\nnothing; false")
+        self.assertIsNone(self.stop(self.SIGN_IN[1]))
+
     def test_a_failed_judge_leaves_the_question_mark_check(self):
         failures = (FileNotFoundError(), subprocess.TimeoutExpired("claude", 1),
-                    subprocess.CompletedProcess([], 1, "true", ""))
+                    subprocess.CompletedProcess([], 1, "sign in; true", ""))
         for failure in failures:
             effect = {"return_value": failure} if isinstance(failure, subprocess.CompletedProcess) \
                 else {"side_effect": failure}
@@ -593,6 +603,128 @@ class AskJudge(HookCase):
                     mock.patch.object(hooks.subprocess, "run", **effect):
                 self.assertIsNone(self.stop(self.SIGN_IN[0]))
                 self.assertEqual(self.stop("Should I publish it?"), "block")
+
+    def board(self, *questions, upcoming=()):
+        """A board recorded in an earlier turn, already seen at that turn's Stop."""
+        self.status(questions=[{"id": "q%d" % n, "q": q} for n, q in enumerate(questions, 1)], upcoming=list(upcoming))
+        self.assertIsNone(self.stop("Done.", stop_hook_active=True))
+
+    def test_an_ask_already_on_the_board_is_silent(self):
+        self.board("Which venue?", upcoming=[{"id": "t1", "what": "Sign in to the store console", "due": "2026-12-11"}])
+        self.answer("sign in to the console; 2", "board-")
+        for final in (self.SIGN_IN[0], "The console is still signed out. Can you sign in there today?"):
+            with self.subTest(final=final):
+                self.assertIsNone(self.stop(final))
+        self.assertEqual((self.judge / "board-input").read_text(),
+                         "Items:\n1. Which venue?\n2. Sign in to the store console\n\nMessage:\n"
+                         "The console is still signed out. Can you sign in there today?")
+        self.assertFalse((self.state / "status-question.log").exists())
+
+    def test_a_new_ask_beside_unrelated_items_is_caught(self):
+        self.board("Which venue?")
+        self.assertEqual(self.stop(self.SIGN_IN[0]), "block")
+        self.assertEqual(self.stop("Should I publish it?"), "block")
+        triggers = [line.split("\t")[3] for line in (self.state / "status-question.log").read_text().splitlines()]
+        self.assertEqual(triggers, ["judge", "question-mark"])
+
+    def test_an_unclear_board_answer_still_reminds(self):
+        self.board("Which venue?")
+        for answer in ("", "venue; none", "sign in; 7", "sign in; -1", "sign in; true", "sign in; 1\n\nWait, no.",
+                       "Item 1 covers it.",
+                       "do it by 10:01"):
+            with self.subTest(answer=answer):
+                self.answer(answer, "board-")
+                self.assertEqual(self.stop("Should I publish it?"), "block")
+
+    def test_a_covered_ask_is_checked_again_once_its_item_is_answered(self):
+        self.board("Sign in to the store console?")
+        self.answer("sign in; 1", "board-")
+        self.assertIsNone(self.stop(self.SIGN_IN[1]))
+        self.assertIsNone(self.stop(self.SIGN_IN[1]))
+        self.assertEqual(self.calls("board-"), 1)   # the same words cost nothing while the item is open
+        self.board("Which venue?")
+        self.answer("sign in; 0", "board-")
+        self.assertEqual(self.stop(self.SIGN_IN[1]), "block")
+
+    def test_finished_and_empty_items_are_not_offered_to_the_board_check(self):
+        self.board("", upcoming=[{"id": "t1", "what": "Sign in", "done_at": "2026-12-10T09:00:00Z"},
+                                 {"id": "t2", "what": "Pay the bill", "done": True}, {"id": "t3", "what": 7}, 5])
+        self.answer("sign in; 1", "board-")
+        self.assertEqual(self.stop(self.SIGN_IN[0]), "block")
+        self.assertEqual(self.calls("board-"), 0)
+
+    def test_a_covered_ask_is_checked_again_once_its_to_do_is_marked_done(self):
+        todo = {"id": "t1", "what": "Sign in to the store console"}
+        self.board("Which venue?", upcoming=[todo])
+        self.answer("sign in; 2", "board-")
+        self.assertIsNone(self.stop(self.SIGN_IN[1]))
+        self.status(questions=[{"id": "q1", "q": "Which venue?"}],
+                    upcoming=[{**todo, "done_at": "2026-12-10T09:00:00Z"}])
+        self.answer("sign in; 0", "board-")
+        self.assertEqual(self.stop(self.SIGN_IN[1]), "block")
+
+    def test_a_to_do_the_dashboard_skips_is_not_offered_to_the_board_check(self):
+        self.board(upcoming=[{"id": "t1", "what": "Sign in", "due": "tomorrow"}, "Sign in"])
+        self.answer("sign in; 1", "board-")
+        self.assertEqual(self.stop(self.SIGN_IN[0]), "block")
+        self.assertEqual(self.calls("board-"), 0)
+
+    def test_a_covered_ask_does_not_settle_a_session_on_a_timer(self):
+        self.status(cadence_min=30, questions=[{"id": "q1", "q": "Sign in to the store console?"}])
+        self.assertIsNone(self.stop("Done.", stop_hook_active=True))
+        self.answer("sign in; 1", "board-")
+        self.assertIsNone(self.stop(self.SIGN_IN[1]))
+        self.record(entry("user", "Check for news."), entry("assistant", [tool("fleetwatch write-status")]))
+        self.assertIsNone(self.stop("Done.", stop_hook_active=True))
+        self.answer("publish it; 0", "board-")
+        self.assertEqual(self.stop("Should I publish it?"), "block")
+
+    def test_both_calls_share_one_time_limit(self):
+        self.board("Which venue?")
+        limits = []
+
+        def run(command, **kwargs):
+            limits.append(kwargs["timeout"])
+            clock[0] += 3
+            return subprocess.CompletedProcess(command, 0, "sign in; true" if len(limits) == 1 else "sign in; 0", "")
+
+        clock = [1000.0]
+        with mock.patch.object(hooks.subprocess, "run", side_effect=run), \
+                mock.patch.object(hooks.time, "monotonic", side_effect=lambda: clock[0]):
+            self.assertEqual(self.stop(self.SIGN_IN[0]), "block")
+        self.assertEqual(limits, [hooks.JUDGE_TIMEOUT_S, hooks.JUDGE_TIMEOUT_S - 3])
+
+    def test_the_board_check_sends_one_line_per_item_on_stdin_only(self):
+        self.board("Which venue?\n2. Sign in to the store console")
+        self.assertEqual(self.stop("Bluebird " * 300 + "ready. Should I publish it?"), "block")
+        sent = (self.judge / "board-input").read_text()
+        listed, message = sent.split("\n\nMessage:\n")
+        self.assertEqual(listed, "Items:\n1. Which venue? 2. Sign in to the store console")
+        self.assertEqual(len(message), hooks.JUDGE_MAX_CHARS)
+        args = (self.judge / "board-args").read_text()
+        self.assertNotIn("Which venue", args)
+        self.assertNotIn("Bluebird", args)
+
+    def test_a_long_board_is_cut_to_size(self):
+        self.board(*("Item %d " % n + "x" * 500 for n in range(hooks.BOARD_MAX_ITEMS + 5)))
+        self.stop("Should I publish it?")
+        lines = (self.judge / "board-input").read_text().split("\n\nMessage:")[0].splitlines()[1:]
+        self.assertEqual(len(lines), hooks.BOARD_MAX_ITEMS)
+        self.assertIn("Item %d " % (hooks.BOARD_MAX_ITEMS + 4), lines[-1])
+        self.assertLessEqual(max(map(len, lines)), hooks.BOARD_ITEM_CHARS + 4)
+
+    def test_no_board_check_without_a_judge_model(self):
+        self.config.write_text("", encoding="utf-8")
+        self.board("Which venue?")
+        self.assertEqual(self.stop("Should I publish it?"), "block")
+        self.assertEqual(self.calls("board-"), 0)
+
+    def test_a_judge_that_used_up_the_time_leaves_the_reminder(self):
+        self.board("Sign in to the store console?")
+        self.answer("sign in; 1", "board-")
+        with mock.patch.object(hooks, "JUDGE_TIMEOUT_S", 0):
+            self.assertEqual(self.stop("Can you sign in there today?"), "block")
+        self.assertEqual(self.calls("board-"), 0)
 
     def test_the_judge_finishes_inside_the_wired_timeout(self):
         out = io.StringIO()
