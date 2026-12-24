@@ -370,9 +370,9 @@ def waiting_phrases(raw=None, *, err=None):
 
 
 def untracked_wait(doc, raw=None, *, err=None):
-    """Count the same done decisions as the board, including local holds on legacy items."""
+    """Whether a status says it waits on the person but records no question and no open to-do."""
     import time
-    from . import config, data, holds
+    from . import data, holds
 
     working = doc.get("working_on")
     if not isinstance(working, str) or not any(
@@ -381,25 +381,7 @@ def untracked_wait(doc, raw=None, *, err=None):
         return False
     if data.items_of(doc.get("questions")):
         return False
-    local = None
-    now = time.time()
-    upcoming = doc.get("upcoming")
-    for item in upcoming if isinstance(upcoming, list) else []:
-        if not isinstance(item, dict) or item.get("done") or item.get("done_at"):
-            continue
-        if data.status_item_hold(item, now):
-            return False  # A file snooze supersedes any local done mark.
-        if local is None:
-            local = holds.Holds(config.load_state()[0].get("holds"))
-        try:
-            legacy = data.item_key(doc.get("sessionId"), data.parse_upcoming_item(item))
-        except (ValueError, TypeError, OverflowError):
-            continue
-        key = data.hold_key(doc.get("session"), item) if item.get("id") else legacy
-        local.aliases[key] = legacy
-        if local.status(key, now) != (holds.DONE, None):
-            return False
-    return True
+    return next(holds.open_todos(doc, time.time()), None) is None
 
 
 def is_protected(group, protected):

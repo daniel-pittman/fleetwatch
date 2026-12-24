@@ -28,6 +28,16 @@ def view_with(e, hold=None):
 
 
 class HoldsUnitTests(unittest.TestCase):
+    def test_the_board_and_open_todos_agree_on_what_is_not_done(self):
+        doc = {"session": "Example Widget", "sessionId": "sid-example", "upcoming": [
+            {"id": "t1", "what": "Open"}, {"id": "t2", "what": "Written complete", "done": True},
+            {"id": "t3", "what": "Marked done", "done_at": "2026-12-01T00:00:00+00:00"},
+            {"id": "t4", "what": "Snoozed", "snoozed_until": "2099-01-01"}, {"what": 7}, 5]}
+        shown = data.session_upcoming(doc, "Example Widget", [])
+        self.assertEqual([i["what"] for i in shown], ["Open", "Marked done", "Snoozed"])
+        counted = [(item["what"], bool(snooze)) for _entry, item, snooze in holds.open_todos(doc, NOW)]
+        self.assertEqual(counted, [("Open", False), ("Snoozed", True)])
+
     def test_typed_snooze_forms_and_rollovers(self):
         fixed = datetime(2026, 12, 7, 12, tzinfo=data.LOCAL_TZ).timestamp()
         cases = {"tomorrow": "2026-12-08", "20261215": "2026-12-15",

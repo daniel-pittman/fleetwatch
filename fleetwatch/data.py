@@ -123,6 +123,11 @@ def read_job(folder, job_id):
     return {"state": d.get("state"), "updatedAt": d.get("updatedAt")}
 
 
+def session_status_file(folder, sid):
+    """The status document the board shows for one session ID, else None."""
+    return next((d for d in read_status_files(folder, []) if d.get("sessionId") == sid), None)
+
+
 def read_status_files(folder, warnings):
     """Parsed status files as a list, one per distinct session.
 
@@ -808,17 +813,13 @@ def build_view(sections, now, horizon_days=DEFAULT_HORIZON_DAYS, stale=(), holds
                 sid = src.get("sessionId") if src is terminal_record else r.get("sessionId")
                 i["legacy_key"] = item_key(sid or "name-" + label, i)
                 owner_name = (src.get("status") or {}).get("session") or src.get("name") or label
-                i["key"] = hold_key(owner_name, i) if i.get("id") else i["legacy_key"]
-                holds.aliases[i["key"]] = i["legacy_key"]
+                holds.register(i, owner_name, now)
                 owner_sid = reporter(src)[0]
                 if src.get("file_only"):
                     file_sid = (src.get("status") or {}).get("sessionId")
                     owner_sid = file_sid if isinstance(file_sid, str) and file_sid else None
                 if i.get("id") and owner_sid:
                     holds.owners[i["key"]] = (owner_sid, owner_name, i["id"])
-                status_hold = status_item_hold(i, now)
-                if status_hold:
-                    holds.reported[i["key"]] = status_hold
                 # Which row the item is shown under (the top-level session's) and who reported it
                 # (that session or one of its helpers) are two facts, kept apart.
                 i["home"], i["owner"] = ident(r), reporter(src)
@@ -1045,6 +1046,9 @@ def session_upcoming(sf, label, warnings):
         warnings.append("warning: upcoming from %s is not a list; skipped" % clean(label))
         ups = []
     for raw in ups or []:
+        # Written as completed: a full write drops it, so it is not an item in the meantime either.
+        if isinstance(raw, dict) and raw.get("done"):
+            continue
         try:
             item = parse_upcoming_item(raw)
         except (ValueError, TypeError, OverflowError) as exc:

@@ -2,6 +2,14 @@
 
 All notable changes to fleetwatch are documented here.
 
+## Unreleased
+
+### Fixed
+
+- A to-do marked done `local only` no longer silences the `status-question` reminder, and `turn-context` no longer counts a to-do that is done or snoozed there as overdue.
+- With two status files for one session ID, both hooks read the one the dashboard shows, the newest.
+- The dashboard no longer lists a to-do stored with `done: true` as open.
+
 ## 1.14.3 (2026-12-23)
 
 ### Changed

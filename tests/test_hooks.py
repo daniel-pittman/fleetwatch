@@ -70,6 +70,9 @@ class HookCase(unittest.TestCase):
         path = self.root / "sessions" / f"{pid}.json"
         path.write_text(json.dumps({"pid": pid, "name": name, "sessionId": sid, **fields}), encoding="utf-8")
 
+    def local_holds(self, holds):
+        (self.root / "config/state.json").write_text(json.dumps({"version": 2, "holds": holds}), encoding="utf-8")
+
     def status(self, name="example-widget", **fields):
         doc = {"session": "Example Widget", "sessionId": SID, "updated": "2026-12-10T11:49:00Z", **fields}
         (self.root / "status" / f"{name}.json").write_text(json.dumps(doc), encoding="utf-8")
@@ -329,7 +332,7 @@ class StatusQuestion(HookCase):
         self.status(questions=[{"id": "q1", "q": "Which venue?"}])
         self.assertIsNone(self.stop(last_assistant_message="Done."))
         for broken in ({"side_effect": OSError}, {"return_value": None}):
-            with mock.patch.object(hooks, "_session_status", **broken):
+            with mock.patch.object(data, "session_status_file", **broken):
                 self.assertIsNone(self.stop(last_assistant_message="Done."))
         self.assertEqual(self.stop(last_assistant_message="Should I publish it?")["decision"], "block")
 
@@ -669,6 +672,25 @@ class AskJudge(HookCase):
         self.assertEqual(self.stop(self.SIGN_IN[0]), "block")
         self.assertEqual(self.calls("board-"), 0)
 
+    def test_a_to_do_marked_done_local_only_is_not_offered_to_the_board_check(self):
+        for todo, key in (({"id": "t1", "what": "Sign in"}, "name:Example Widget:t1"),
+                          ({"what": "Sign in"}, data.item_key(SID, data.parse_upcoming_item({"what": "Sign in"})))):
+            with self.subTest(key=key):
+                self.local_holds({key: {"done": True}})
+                self.board("", upcoming=[todo])
+                self.answer("sign in; 1", "board-")
+                self.assertEqual(self.stop(self.SIGN_IN[0]), "block")
+                self.assertEqual(self.calls("board-"), 0)
+                self.status(upcoming=[])
+                self.stop("Done.")
+
+    def test_a_snoozed_to_do_is_still_offered_to_the_board_check(self):
+        self.local_holds({"name:Example Widget:t1": {"until": 4102444800}})
+        self.board("", upcoming=[{"id": "t1", "what": "Sign in"}])
+        self.answer("sign in; 1", "board-")
+        self.assertIsNone(self.stop(self.SIGN_IN[0]))
+        self.assertEqual(self.calls("board-"), 1)
+
     def test_a_covered_ask_does_not_settle_a_session_on_a_timer(self):
         self.status(cadence_min=30, questions=[{"id": "q1", "q": "Sign in to the store console?"}])
         self.assertIsNone(self.stop("Done.", stop_hook_active=True))
@@ -796,6 +818,25 @@ class TurnContext(HookCase):
                          "fleetwatch: status written 11 min ago · "
                          "1 open question on the board: answer one in the same turn the user replies "
                          '(fleetwatch status question answer ID) · 1 to-do overdue, the oldest: "Publish"')
+
+    def test_overdue_leaves_out_local_only_done_and_snoozed_to_dos(self):
+        self.local_holds({"name:Example Widget:t1": {"done": True},
+                          "name:Example Widget:t2": {"until": 4102444800}})
+        self.status(upcoming=[{"id": "t1", "what": "Finished", "due": "2026-12-01"},
+                              {"id": "t2", "what": "Snoozed", "due": "2026-12-02"}])
+        self.assertEqual(self.prompt(), "fleetwatch: status written 11 min ago")
+
+    def test_two_files_for_one_session_read_the_one_the_dashboard_shows(self):
+        # The older file sorts first by name, or carries the session's current name.
+        for older, newer in (("a-previous", "b-previous"), ("example-widget", "previous-name")):
+            with self.subTest(older=older):
+                for path in (self.root / "status").glob("*.json"):
+                    path.unlink()
+                self.status(older, updated="2026-12-10T09:00:00Z", questions=["Old?", "Older?"])
+                self.status(newer, questions=["New?"])
+                shown = data.read_status_files(str(self.root / "status"), [])
+                self.assertEqual([doc["questions"] for doc in shown], [["New?"]])
+                self.assertIn("status written 11 min ago · 1 open question", self.prompt())
 
     def test_event_id_cannot_select_a_different_session(self):
         self.status("another-session", sessionId="another-session")

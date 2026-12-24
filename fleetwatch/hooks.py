@@ -12,7 +12,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import claude_cli, data, launch, settings, write_status
+from . import claude_cli, data, holds, launch, settings, write_status
 
 
 HOOK_EVENTS = {"status-question": "Stop", "turn-context": "UserPromptSubmit"}
@@ -266,20 +266,16 @@ def _calling_record(paths):
         return None
 
 
-def _session_status(paths, sid, record):
-    # The name can be reused by another session. Require the ID stamped by the writer.
-    if record and record.get("sessionId") == sid:
-        name, _ = write_status.status_name(record)
-        target = Path(paths["status"]) / (write_status.slug(name) + ".json")
-        try:
-            doc = data.load_json(target)
-        except FileNotFoundError:
-            doc = write_status._own_file(paths["status"], sid)
-        else:
-            if not isinstance(doc, dict) or doc.get("sessionId") != sid:
-                doc = write_status._own_file(paths["status"], sid)
-        return doc
-    return write_status._own_file(paths["status"], sid)
+def _has_unreadable_status(paths, record):
+    """Whether the file under the session's name is there but cannot be read, so "no status" would be wrong."""
+    name, _ = write_status.status_name(record)
+    try:
+        data.load_json(Path(paths["status"]) / (write_status.slug(name) + ".json"))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return True
+    return False
 
 
 def _status_updated_since(doc, turn_started):
@@ -342,13 +338,14 @@ def _digest(value):
 
 
 def _open_entries(doc):
-    """Each question and to-do not marked done, as (field, text key, raw entry). The dashboard marks a to-do done
-    with `done_at` and leaves it in the file."""
-    for field, key in (("questions", "q"), ("upcoming", "what")):
-        entries = doc.get(field) if isinstance(doc, dict) else None
-        for entry in entries if isinstance(entries, list) else ():
-            if not (isinstance(entry, dict) and (entry.get("done") or entry.get("done_at"))):
-                yield field, key, entry
+    """(field, text key, raw entry) for each question, and for each to-do the board counts as not done."""
+    if not isinstance(doc, dict):
+        return
+    questions = doc.get("questions")
+    for entry in questions if isinstance(questions, list) else ():
+        yield "questions", "q", entry
+    for entry, _item, _snooze in holds.open_todos(doc, time.time()):
+        yield "upcoming", "what", entry
 
 
 def _board_items(doc):
@@ -427,15 +424,9 @@ def _judge(paragraph, model, deadline):
 
 
 def _open_item_texts(doc):
-    """The words of each open question and to-do the dashboard shows. A snoozed one counts: it is recorded, only
-    quiet for now. A to-do the dashboard skips as malformed does not, because the person cannot see it."""
+    """The words of each open question and to-do. A snoozed one counts: it is recorded, only quiet for now."""
     texts = []
-    for field, key, entry in _open_entries(doc):
-        if field == "upcoming":
-            try:
-                data.parse_upcoming_item(entry)
-            except (ValueError, TypeError, OverflowError):
-                continue
+    for _field, key, entry in _open_entries(doc):
         text = entry.get(key) if isinstance(entry, dict) else entry
         if isinstance(text, str) and text.strip():
             texts.append(_one_line(text)[:BOARD_ITEM_CHARS])
@@ -487,7 +478,7 @@ def _status_question(event, prefs):
     now = time.time()
     before, earlier = _load_asks(sid, now)
     try:
-        doc = _session_status(paths, sid, record)
+        doc = data.session_status_file(paths["status"], sid)
     except (OSError, ValueError):
         doc = None
     # With no readable status, keep the last known items, or they would look new once it is back.
@@ -565,14 +556,9 @@ def _status_context(doc, now):
                      "replies (fleetwatch status question answer ID)")
     today = datetime.fromtimestamp(now, data.LOCAL_TZ).date()
     overdue = []
-    upcoming = doc.get("upcoming")
-    for raw in upcoming if isinstance(upcoming, list) else ():
-        try:
-            item = data.parse_upcoming_item(raw)
-        except (ValueError, TypeError, OverflowError):
-            continue
+    for _entry, item, snooze in holds.open_todos(doc, now):
         due = item["due"]
-        if raw.get("done") or data.status_item_hold(item, now) or due is None:
+        if snooze or due is None:
             continue
         if due.date() < today or (item["has_time"] and due.timestamp() < now):
             overdue.append((due.timestamp(), item["what"]))
@@ -590,7 +576,9 @@ def _turn_context(event):
     record = _calling_record(paths)
     if not record or record["sessionId"] != sid or write_status.helper_reason(record):
         return None
-    doc = _session_status(paths, sid, record)
+    doc = data.session_status_file(paths["status"], sid)
+    if doc is None and _has_unreadable_status(paths, record):
+        return None
     context = _no_status_once(sid) if doc is None else _status_context(doc, time.time())
     if context is None:
         return None

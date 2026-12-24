@@ -3,6 +3,7 @@ import calendar
 import re
 from datetime import date, datetime, time as time_cls, timedelta
 
+from . import config, data
 from .data import LOCAL_TZ
 
 SNOOZED, DONE = "snoozed", "done"
@@ -113,6 +114,16 @@ class Holds:
     def as_dict(self):
         return {k: dict(v) for k, v in self.items.items()}
 
+    def register(self, item, name, now):
+        """Give one parsed status item, which already has its legacy_key, its hold key, and take up the
+        decision its status file records. `name` is the session name its file or record gives it."""
+        key = item["key"] = data.hold_key(name, item) if item.get("id") else item["legacy_key"]
+        self.aliases[key] = item["legacy_key"]
+        decision = data.status_item_hold(item, now)
+        if decision:
+            self.reported[key] = decision
+        return key
+
     def status(self, key, now):
         """None (visible), (SNOOZED, until) or (DONE, None)."""
         if key in self.reported:
@@ -154,3 +165,19 @@ class Holds:
         """(snoozed, done) over the held rows."""
         c = [self.row_status(r["keys"], now) for r in rows]
         return sum(1 for s in c if s and s[0] == SNOOZED), sum(1 for s in c if s and s[0] == DONE)
+
+
+def open_todos(doc, now):
+    """(entry, item, snooze) for each `upcoming` entry of one status file that the board counts as not done:
+    `item` is the entry as the board reads it, `snooze` is None or (SNOOZED, until)."""
+    upcoming = doc.get("upcoming")
+    if not isinstance(upcoming, list) or not upcoming:
+        return
+    local = Holds(config.load_state()[0].get("holds"))
+    name, sid = doc.get("session"), doc.get("sessionId")
+    for entry in upcoming:
+        for item in data.session_upcoming({"upcoming": [entry]}, name, []):
+            item["legacy_key"] = data.item_key(sid or "name-%s" % data.clean(name), item)
+            hold = local.status(local.register(item, name, now), now)
+            if hold != (DONE, None):
+                yield entry, item, hold
