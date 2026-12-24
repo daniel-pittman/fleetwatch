@@ -67,7 +67,7 @@ BOARD_PROMPT = (
     "few words, what the user is asked; then a semicolon; then the number of the item, or 0 if none records it. "
     'For example: "pay the deposit; 0".'
 )
-VERDICT_RE = re.compile(r"(?:.*[;:]\s*)?(true|false|\d+)\W*", re.I)
+VERDICT_RE = re.compile(r"(?:.*(?:;\s*|:\s+))?(true|false|\d+)\W*", re.I)   # "by 10:30" names no item
 LIST_RE = re.compile(r"(?:[-*+•]|\d+[.)])\s")
 CLOCK_RE = re.compile(r"(?<![\w.:])(\d{1,2}):([0-5]\d)(?::[0-5]\d)?(?!\d|:\d)(?:\s*(?:[ap]m|z)\b)?", re.I)
 REPORT_TIME_MIN = 15
@@ -341,14 +341,22 @@ def _digest(value):
     return hashlib.sha256(value.encode("utf-8", "replace")).hexdigest()[:16]
 
 
-def _board_items(doc):
-    """One digest per open question or to-do, covering its text and due date but not a snooze."""
-    items = set()
+def _open_entries(doc):
+    """Each question and to-do not marked done, as (field, text key, raw entry). The dashboard marks a to-do done
+    with `done_at` and leaves it in the file."""
     for field, key in (("questions", "q"), ("upcoming", "what")):
         entries = doc.get(field) if isinstance(doc, dict) else None
         for entry in entries if isinstance(entries, list) else ():
-            value = [entry.get(key), entry.get("due")] if isinstance(entry, dict) else [entry, None]
-            items.add(_digest(json.dumps([field, *value], default=str)))
+            if not (isinstance(entry, dict) and (entry.get("done") or entry.get("done_at"))):
+                yield field, key, entry
+
+
+def _board_items(doc):
+    """One digest per open question or to-do, covering its text and due date but not a snooze."""
+    items = set()
+    for field, key, entry in _open_entries(doc):
+        value = [entry.get(key), entry.get("due")] if isinstance(entry, dict) else [entry, None]
+        items.add(_digest(json.dumps([field, *value], default=str)))
     return items
 
 
@@ -425,15 +433,18 @@ def _judge(paragraph, model, deadline):
 
 
 def _open_item_texts(doc):
-    """The words of each open question and to-do. A snoozed one counts: it is recorded, only quiet for now."""
+    """The words of each open question and to-do the dashboard shows. A snoozed one counts: it is recorded, only
+    quiet for now. A to-do the dashboard skips as malformed does not, because the person cannot see it."""
     texts = []
-    for field, key in (("questions", "q"), ("upcoming", "what")):
-        entries = doc.get(field) if isinstance(doc, dict) else None
-        for entry in entries if isinstance(entries, list) else ():
-            done = isinstance(entry, dict) and (entry.get("done") or entry.get("done_at"))
-            text = entry.get(key) if isinstance(entry, dict) else entry
-            if isinstance(text, str) and text.strip() and not done:
-                texts.append(_one_line(text)[:BOARD_ITEM_CHARS])
+    for field, key, entry in _open_entries(doc):
+        if field == "upcoming":
+            try:
+                data.parse_upcoming_item(entry)
+            except (ValueError, TypeError, OverflowError):
+                continue
+        text = entry.get(key) if isinstance(entry, dict) else entry
+        if isinstance(text, str) and text.strip():
+            texts.append(_one_line(text)[:BOARD_ITEM_CHARS])
     return texts
 
 

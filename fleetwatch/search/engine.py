@@ -556,6 +556,7 @@ _ENCODER_SRC = _SAFE_PATH + r"""
 import json, os, sys
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
+os.environ.setdefault("USE_HUB_KERNELS", "NO")
 import numpy as np
 from sentence_transformers import SentenceTransformer
 inp, outp, model_name = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -579,6 +580,9 @@ def _load_model(name, cross=False):
     if key not in _MODEL_CACHE:
         os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
         os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
+        # transformers 5.25 and later otherwise downloads and runs compiled kernels from the Hub
+        # while loading a model on a CUDA, ROCm or XPU device.
+        os.environ.setdefault("USE_HUB_KERNELS", "NO")
         if cross:
             from sentence_transformers import CrossEncoder
             _MODEL_CACHE[key] = CrossEncoder(name)
@@ -689,6 +693,7 @@ _RERANKER_SRC = _SAFE_PATH + r"""
 import json, os, sys
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
+os.environ.setdefault("USE_HUB_KERNELS", "NO")
 import numpy as np
 from sentence_transformers import CrossEncoder
 inp, outp, model_name = sys.argv[1], sys.argv[2], sys.argv[3]

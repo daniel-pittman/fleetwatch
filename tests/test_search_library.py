@@ -463,6 +463,36 @@ class ImportHasNoSideEffects(unittest.TestCase):
             self.assertEqual(os.environ["TOKENIZERS_PARALLELISM"], "false")
 
 
+class HubKernels(unittest.TestCase):
+    """Loading a model never downloads compiled kernels from the Hub unless the user turned them on."""
+
+    LOADERS = {
+        "embedding child": "import sys; sys.argv = ['x', 'in.json', 'out', 'm']; exec(engine._ENCODER_SRC)",
+        "reranking child": "import sys; sys.argv = ['x', 'in.json', 'out', 'm']; exec(engine._RERANKER_SRC)",
+        "embedding": "engine._load_model('m')",
+        "reranking": "engine._load_model('m', cross=True)",
+    }
+
+    def seen(self, loader, **extra):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "in.json").write_text("[]", encoding="utf-8")
+            (Path(tmp) / "numpy.py").write_text("", encoding="utf-8")
+            (Path(tmp) / "sentence_transformers.py").write_text(
+                "import os\nprint(os.environ.get('USE_HUB_KERNELS'))\nraise SystemExit(0)\n", encoding="utf-8")
+            env = {k: v for k, v in os.environ.items() if k != "USE_HUB_KERNELS"}
+            env.update(PYTHONPATH=os.pathsep.join((tmp, str(REPO))), **extra)
+            done = subprocess.run([sys.executable, "-c", "from fleetwatch.search import engine; " + loader],
+                                  capture_output=True, text=True, env=env, cwd=tmp)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout.strip()
+
+    def test_every_loader_turns_them_off_first_and_keeps_the_users_choice(self):
+        for name, loader in self.LOADERS.items():
+            with self.subTest(loader=name):
+                self.assertEqual(self.seen(loader), "NO")
+                self.assertEqual(self.seen(loader, USE_HUB_KERNELS="YES"), "YES")
+
+
 class LibraryConfigDefaults(unittest.TestCase):
     def test_falsy_mapping_options_use_defaults(self):
         base = {"corpus_root": "/tmp/x", "index_path": "i.sqlite"}

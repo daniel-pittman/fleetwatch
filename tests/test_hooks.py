@@ -477,6 +477,7 @@ JUDGE = """#!/bin/sh
 printf '%s\\n' "$@" > "$JUDGE_FOLDER/args"
 case "$*" in *"open items already"*) kind=board- ;; *) kind= ;; esac
 cat > "$JUDGE_FOLDER/${kind}input"
+printf '%s\\n' "$@" > "$JUDGE_FOLDER/${kind}args"
 echo call >> "$JUDGE_FOLDER/${kind}calls"
 cat "$JUDGE_FOLDER/${kind}answer"
 """
@@ -629,7 +630,8 @@ class AskJudge(HookCase):
     def test_an_unclear_board_answer_still_reminds(self):
         self.board("Which venue?")
         for answer in ("", "venue; none", "sign in; 7", "sign in; -1", "sign in; true", "sign in; 1\n\nWait, no.",
-                       "Item 1 covers it."):
+                       "Item 1 covers it.",
+                       "do it by 10:01"):
             with self.subTest(answer=answer):
                 self.answer(answer, "board-")
                 self.assertEqual(self.stop("Should I publish it?"), "block")
@@ -650,6 +652,58 @@ class AskJudge(HookCase):
         self.answer("sign in; 1", "board-")
         self.assertEqual(self.stop(self.SIGN_IN[0]), "block")
         self.assertEqual(self.calls("board-"), 0)
+
+    def test_a_covered_ask_is_checked_again_once_its_to_do_is_marked_done(self):
+        todo = {"id": "t1", "what": "Sign in to the store console"}
+        self.board("Which venue?", upcoming=[todo])
+        self.answer("sign in; 2", "board-")
+        self.assertIsNone(self.stop(self.SIGN_IN[1]))
+        self.status(questions=[{"id": "q1", "q": "Which venue?"}],
+                    upcoming=[{**todo, "done_at": "2026-12-10T09:00:00Z"}])
+        self.answer("sign in; 0", "board-")
+        self.assertEqual(self.stop(self.SIGN_IN[1]), "block")
+
+    def test_a_to_do_the_dashboard_skips_is_not_offered_to_the_board_check(self):
+        self.board(upcoming=[{"id": "t1", "what": "Sign in", "due": "tomorrow"}, "Sign in"])
+        self.answer("sign in; 1", "board-")
+        self.assertEqual(self.stop(self.SIGN_IN[0]), "block")
+        self.assertEqual(self.calls("board-"), 0)
+
+    def test_a_covered_ask_does_not_settle_a_session_on_a_timer(self):
+        self.status(cadence_min=30, questions=[{"id": "q1", "q": "Sign in to the store console?"}])
+        self.assertIsNone(self.stop("Done.", stop_hook_active=True))
+        self.answer("sign in; 1", "board-")
+        self.assertIsNone(self.stop(self.SIGN_IN[1]))
+        self.record(entry("user", "Check for news."), entry("assistant", [tool("fleetwatch write-status")]))
+        self.assertIsNone(self.stop("Done.", stop_hook_active=True))
+        self.answer("publish it; 0", "board-")
+        self.assertEqual(self.stop("Should I publish it?"), "block")
+
+    def test_both_calls_share_one_time_limit(self):
+        self.board("Which venue?")
+        limits = []
+
+        def run(command, **kwargs):
+            limits.append(kwargs["timeout"])
+            clock[0] += 3
+            return subprocess.CompletedProcess(command, 0, "sign in; true" if len(limits) == 1 else "sign in; 0", "")
+
+        clock = [1000.0]
+        with mock.patch.object(hooks.subprocess, "run", side_effect=run), \
+                mock.patch.object(hooks.time, "monotonic", side_effect=lambda: clock[0]):
+            self.assertEqual(self.stop(self.SIGN_IN[0]), "block")
+        self.assertEqual(limits, [hooks.JUDGE_TIMEOUT_S, hooks.JUDGE_TIMEOUT_S - 3])
+
+    def test_the_board_check_sends_one_line_per_item_on_stdin_only(self):
+        self.board("Which venue?\n2. Sign in to the store console")
+        self.assertEqual(self.stop("Bluebird " * 300 + "ready. Should I publish it?"), "block")
+        sent = (self.judge / "board-input").read_text()
+        listed, message = sent.split("\n\nMessage:\n")
+        self.assertEqual(listed, "Items:\n1. Which venue? 2. Sign in to the store console")
+        self.assertEqual(len(message), hooks.JUDGE_MAX_CHARS)
+        args = (self.judge / "board-args").read_text()
+        self.assertNotIn("Which venue", args)
+        self.assertNotIn("Bluebird", args)
 
     def test_a_long_board_is_cut_to_size(self):
         self.board(*("Item %d " % n + "x" * 500 for n in range(hooks.BOARD_MAX_ITEMS + 5)))

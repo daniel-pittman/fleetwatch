@@ -31,9 +31,10 @@ it, because a guess could scrub less than you asked for or rename every stored e
     turn_context = true                # UserPromptSubmit: remind the agent about its status, default true
     footer_pattern = '^Footer:'        # optional regex for the start of a trailing reply footer
     ask_judge = "haiku"                # optional Claude model that status_question asks whether a reply with
-                                       # no closing "?" still waits on the person, and whether an ask is
-                                       # already on the board; one or two short `claude -p` calls per such
-                                       # reply, on your Claude account; default "" (off)
+                                       # no closing "?" still waits on the person, and whether any ask is
+                                       # already on the board, which sends it the open items' text; up to
+                                       # two short `claude -p` calls per reply, on your Claude account;
+                                       # default "" (off)
 
     [iterm]
     jump_window = false               # skip the second hotkey profile (Control-Shift-D, `fleetwatch

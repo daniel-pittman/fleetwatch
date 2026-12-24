@@ -8,11 +8,13 @@ All notable changes to fleetwatch are documented here.
 
 - With `[hooks] ask_judge` set, the `status-question` reminder stays silent when the ask is already on the session's board. A second short `claude -p` call compares the end of the reply with the open questions and to-dos, so their text is sent to the model too.
 - The ask judge no longer takes most optional offers ("if you find the file, send it and I'll add it") for requests.
+- A to-do marked done on the dashboard no longer counts as an open item for the reminder.
 - `status-question.log` records whether the closing question mark or the judge triggered each reminder.
 
 ### Security
 
 - The `search` extra moves to transformers 5.27.1, and `uv.lock` to filelock 4.7.0, for their published advisories.
+- Search keeps transformers' new Hub kernels off. From transformers 5.25, loading a model on an NVIDIA, AMD or Intel GPU otherwise downloads and runs compiled code from Hugging Face. Set `USE_HUB_KERNELS=YES` to turn them on.
 
 ## 1.14.2 (2026-12-23)
 
