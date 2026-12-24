@@ -785,6 +785,8 @@ class StatusIntent(Tree):
 
     def test_rename_onto_stopped_name_keeps_own_items_via_status(self):
         mine, bar, stopped = self.rename_onto_stopped_name()
+        self.status("earlier.json", session="Earlier", sessionId="sid-9", updated="2020-01-01T00:00:00Z",
+                    questions=[{"q": "Obsolete?"}])
         code, out, err = self.command("working-on", "renamed")
         self.assertEqual(code, 0, err)
         self.assert_kept_own_file(mine, bar, stopped, out, err)
@@ -1260,15 +1262,20 @@ class StatusIntent(Tree):
         with open(self.target) as fh:
             self.assertEqual(fh.read(), "{broken")
 
-    def test_fallback_scan_is_sorted(self):
+    def test_fallback_uses_the_later_filename_for_equal_times(self):
         for filename, value in (("z.json", "last"), ("a.json", "first")):
-            with open(os.path.join(self.paths["status"], filename), "w") as fh:
-                json.dump({"session": "Former", "sessionId": "sid-9", "working_on": value}, fh)
-        original_glob = write_status.glob.glob
-        with mock.patch.object(write_status.glob, "glob", side_effect=lambda pattern: list(reversed(original_glob(pattern)))):
-            code, out, err = self.command("show", "--json")
+            self.status(filename, session="Former", sessionId="sid-9", working_on=value,
+                        updated="2026-01-01T09:00:00Z")
+        code, out, err = self.command("show", "--json")
         self.assertEqual(code, 0, err)
-        self.assertEqual(json.loads(out)["working_on"], "first")
+        self.assertEqual(json.loads(out)["working_on"], "last")
+
+    def test_fallback_ignores_files_the_board_cannot_display(self):
+        self.status("a.json", session="Former", sessionId="sid-9", working_on="Undated")
+        self.status("b.json", sessionId="sid-9", updated="2026-01-01T10:00:00Z", working_on="Nameless")
+        code, out, err = self.command("show", "--json")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("working_on", json.loads(out))
 
     def test_renamed_write_warns_about_watches_from_old_file(self):
         self.write_status({"watches": [{"kind": "pr_stale", "repo": "example-org/widget", "days": 3}]})

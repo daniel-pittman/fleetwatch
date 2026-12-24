@@ -331,6 +331,22 @@ class StatusCLI(unittest.TestCase):
                     self.assertEqual(json.loads(self.target.read_text())["upcoming"],
                                      [stored if item == identified else item for item in submitted])
 
+    def test_status_edit_keeps_questions_and_tasks_from_the_newest_copy(self):
+        for old_name, filename in (("Alpha", "alpha.json"), ("Event Planning", self.target.name)):
+            with self.subTest(old_name=old_name):
+                self.store({"what": "Book room", "due": "2031-01-02"}, questions=[{"q": "Which room?"}],
+                           session="Zebra", updated="2026-01-01T10:00:00Z")
+                self.target.rename(self.target.with_name("zebra.json"))
+                self.store({"what": "Old task", "due": "2031-01-01"}, questions=[{"q": "Old question?"}],
+                           session=old_name, updated="2026-01-01T09:00:00Z")
+                self.target.rename(self.target.with_name(filename))
+                result = self.cli("status", "working-on", "Planning")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                saved = json.loads(self.target.read_text())
+                self.assertEqual([item["q"] for item in saved["questions"]], ["Which room?"])
+                self.assertEqual([item["what"] for item in saved["upcoming"]], ["Book room"])
+                self.assertEqual(list(self.target.parent.glob("*.json")), [self.target])
+
     def test_rename_carry_reserves_stopped_items_id(self):
         legacy = {"what": "Pick a venue", "kind": "todo"}
         dated = dict(legacy, id="abcd1234", due="2026-12-10")
