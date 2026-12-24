@@ -2,6 +2,18 @@
 
 All notable changes to fleetwatch are documented here.
 
+## 1.14.3 (2026-12-23)
+
+### Changed
+
+- With `[hooks] ask_judge` set, the `status-question` reminder stays silent when the ask is already on the session's board. A second short `claude -p` call compares the end of the reply with the open questions and to-dos, so their text is sent to the model too.
+- The ask judge no longer takes most optional offers ("if you find the file, send it and I'll add it") for requests.
+- `status-question.log` records whether the closing question mark or the judge triggered each reminder.
+
+### Security
+
+- The `search` extra moves to transformers 5.27.1, and `uv.lock` to filelock 4.7.0, for their published advisories.
+
 ## 1.14.2 (2026-12-23)
 
 ### Added

@@ -212,7 +212,11 @@ Both hooks stay silent in helper sessions. Turn context requires the event's ses
 ask_judge = "haiku"
 ```
 
-The hook then asks that model whether the reply still waits on you. It is off by default because it uses your Claude account: one short `claude -p` call for each reply that has no closing `?`, unless the session recorded its ask or is repeating one. The call takes a second or two and sends only the end of the reply (its last paragraph, up to 1,000 characters, with the line that introduces it when it is a list). In our test on 56 real replies, Haiku caught 17 of 22 requests and flagged none of the 34 plain reports. If `claude` is missing, fails or takes longer than 7 seconds, only the closing `?` counts. `fleetwatch doctor` shows whether the judge is on and can run.
+The hook then asks that model whether the reply still waits on you. It is off by default because it uses your Claude account: one short `claude -p` call for each reply that has no closing `?`, unless the session recorded its ask or is repeating one. The call sends only the end of the reply (its last paragraph, up to 1,000 characters, with the line that introduces it when it is a list).
+
+When a reply does wait on you, with or without a `?`, a second short call compares it with the session's open questions and to-dos, and the hook stays silent if one of them already records it. That call also sends the text of those items: up to 40 of them, 200 characters each. In our tests with Haiku, the first check caught 20 of 22 requests in real replies and flagged none of 34 plain reports. On 50 made-up cases, the second recognized all 24 asks that were on the board, and silenced 3 of 26 new ones because a related item was there. So an ask close to something already listed can go unreminded.
+
+Each call takes two or three seconds, and both must finish within 7. If `claude` is missing, fails or runs out of time on the first call, only the closing `?` counts; on the second, the session is reminded. `fleetwatch doctor` shows whether the judge is on and can run.
 
 To tell a new ask from a repeated one, the hook keeps one small file per session under `hooks/asks` in the state folder. It holds hashes, never the text of a reply or a to-do.
 
@@ -793,7 +797,7 @@ echo '{"working_on": "triaging the widget backlog",
 | `external_activity` | issues, PRs and comments opened since the last check by authors without write access (the collaborator permission lookup: admin, maintain or write is the team). Bots, such as dependabot and the workflow bots, are skipped. | the item is closed, or someone on the team replies after it |
 | `pr_checks_failed` | a failed, canceled or timed-out check run on the head commit of an open PR that is not a draft, or on the default branch's latest commit | the check passes, the PR closes or becomes a draft, or a new push replaces the commit |
 | `pr_stale` | an open PR (not a draft) with no push, review or comment from a person for `days` working days (default 3, Monday to Friday), or an approval that was dismissed with no approval since | the PR gets activity or a new approval, or closes |
-| `security_advisory` | a repository security advisory in draft, or a private vulnerability report waiting in triage | the advisory is published or closed |
+| `security_advisory` | a repository security advisory in draft, or a private vulnerability report waiting in triage. It covers the repository's own code only, not Dependabot alerts about its dependencies | the advisory is published or closed |
 
 `security_advisory` needs admin on the repo. Without it the watch reports "not available" rather than quiet.
 

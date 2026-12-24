@@ -48,7 +48,9 @@ fleetwatch has three layers. Each one reads less than the one above it needs to 
   They read the event JSON on stdin, print JSON, fail open, and never load the search stack.
   At each `Stop`, `status-question` compares hashes of the open questions and to-dos with those from
   the session's previous `Stop`, so a routine status write does not count as recording an ask. With
-  `[hooks] ask_judge` set, a Claude model reads the end of a reply that has no closing `?`.
+  `[hooks] ask_judge` set, a Claude model reads the end of a reply that has no closing `?`, and a second
+  call checks an ask against the session's open items before the reminder. `status-question.log` holds
+  the time, session ID, project folder name and which check fired, never the text.
   `fleetwatch doctor` reads Claude Code's settings files to report whether each is wired and never
   writes them. See "What makes fleetwatch work" in the README.
 - **Snooze and done** (`S` and `x` on a to-do) write `snoozed_until` or `done_at` on the item
