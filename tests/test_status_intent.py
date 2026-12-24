@@ -938,7 +938,8 @@ class StatusIntent(Tree):
         write_status.carry({"upcoming": [other]}, doc)
         self.assertNotIn("done_at", mine)
         watches = [{"kind": "pr_stale", "repo": "example-org/repo%d" % n} for n in range(50)]
-        self.status("my-session.json", session="My Session", sessionId="sid-9", watches=watches)
+        self.status("my-session.json", session="My Session", sessionId="sid-9",
+                    updated="2026-01-01T09:00:00Z", watches=watches)
         self.reg("Alpha", "sid-9", pid=300)
         extra = {"kind": "pr_stale", "repo": "example-org/widget"}
         self.status("alpha.json", session="Alpha", sessionId="stopped", watches=[extra])
@@ -948,7 +949,8 @@ class StatusIntent(Tree):
         self.assertEqual(saved["watches"], [watches[0], extra])
 
     def test_rename_merges_reminders_and_caps_watches_against_payload(self):
-        self.status("my-session.json", session="My Session", sessionId="sid-9", remind=["Keep"])
+        self.status("my-session.json", session="My Session", sessionId="sid-9",
+                    updated="2026-01-01T09:00:00Z", remind=["Keep"])
         self.reg("Alpha", "sid-9", pid=300)
         self.status("alpha.json", session="Alpha", sessionId="stopped", remind=["Keep", "Also"],
                     watches=[{"kind": "bad"}, {"kind": "pr_stale", "repo": "example-org/widget"}])
@@ -962,7 +964,7 @@ class StatusIntent(Tree):
 
     def test_source_label_survives_pending_index_transfer(self):
         source = {"kind": "source", "label": "rules", "dest": "/tmp/rules", "url": "https://example.com/rules"}
-        self.status("my-session.json", session="My Session", sessionId="sid-9")
+        self.status("my-session.json", session="My Session", sessionId="sid-9", updated="2026-01-01T09:00:00Z")
         self.status("alpha.json", session="Alpha", sessionId="stopped", watches=[source])
         self.reg("Alpha", "sid-9", pid=300)
         code, out, err = self.write_status({})

@@ -348,7 +348,7 @@ def _caller_reader(paths=None, ppids=None, start_pid=None):
     except write_status.StatusError as exc:
         raise BulletinError(str(exc)) from None
     reg_name = data.clean(rec["name"]).strip()
-    doc = write_status._own_file(paths["status"], rec["sessionId"])
+    doc = data.session_status_file(paths["status"], rec["sessionId"])
     status_name = doc.get("session") if isinstance(doc, dict) else None
     cleaned = data.clean(status_name).strip() if isinstance(status_name, str) else ""
     name = cleaned or reg_name

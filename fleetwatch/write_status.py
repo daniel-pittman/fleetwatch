@@ -297,17 +297,6 @@ def locked(folder):
         os.close(fd)
 
 
-def _own_file(folder, sid):
-    for path in sorted(glob.glob(os.path.join(folder, "*.json"))):
-        try:
-            doc = data.load_json(path)
-        except (OSError, ValueError):
-            continue
-        if isinstance(doc, dict) and doc.get("sessionId") == sid:
-            return doc
-    return None
-
-
 FORK_FLAG = "--fork-session"
 # How far from the end of the owner's transcript the continued-in entry may sit. The host writes it
 # as the fork starts and the owner's host then appends only a few records, so it lands within a few
@@ -455,7 +444,7 @@ def is_fork_of_owner(caller, old_sid, sessions_dir):
 
 def current(folder, name, sid, sessions_dir=None, taken=None, aside=None, caller=None, *, stamp=None,
             replacement_watches=None):
-    """The caller's status document: the file at its name, else a file holding its sessionId.
+    """The caller's status document as shown on the board, subject to ownership of the target.
 
     When the name's file belongs to a stopped session and the caller already has a file of its
     own (a /rename onto that name), the caller's own document wins, with the stopped file's open
@@ -468,7 +457,9 @@ def current(folder, name, sid, sessions_dir=None, taken=None, aside=None, caller
     target = os.path.join(folder, slug(name) + ".json")
     try:
         doc = data.load_json(target)
-        if isinstance(doc, dict) and doc.get("sessionId") not in (None, sid):
+        if not isinstance(doc, dict) or doc.get("sessionId") is None:
+            return doc
+        if doc["sessionId"] != sid:
             old_sid = doc["sessionId"]
             if doc.get("session", name) != name:
                 raise StatusError("status file belongs to a differently named session (%s). "
@@ -481,7 +472,7 @@ def current(folder, name, sid, sessions_dir=None, taken=None, aside=None, caller
                     raise StatusError("status file belongs to another live session; /rename one of the two sessions", 2)
             if not fork and caller and index_orphans.login_from(caller.projects, sid) == old_sid:
                 old_sid = LoginSid(old_sid)
-            own = _own_file(folder, sid)
+            own = data.session_status_file(folder, sid)
             if own is not None and aside is not None:
                 carried = carry(doc, own, stamp=stamp, replacement_watches=replacement_watches)
                 aside.append((ForkedSid(old_sid) if fork else old_sid, target, carried))
@@ -491,14 +482,14 @@ def current(folder, name, sid, sessions_dir=None, taken=None, aside=None, caller
                 raise StatusError("stored upcoming must be a list of objects. Repair the status file before takeover", 2)
             if taken is not None:
                 taken.append(ForkedSid(old_sid) if fork else old_sid)
-        return doc
+            return doc
     except FileNotFoundError:
-        pass
+        doc = {}
     except ValueError as exc:
         raise StatusError("status file %s is malformed (%s); move it aside" %
                           (target, data.clean(exc)[:80]), 2) from None
-    own = _own_file(folder, sid)
-    return {} if own is None else own
+    # A legacy file at the target may predate the fields required by the board.
+    return data.session_status_file(folder, sid) or doc
 
 
 def _carry_watches(mine, theirs):
