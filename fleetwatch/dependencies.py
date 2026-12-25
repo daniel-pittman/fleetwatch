@@ -444,7 +444,8 @@ TOOLS = (
     Tool("claude", "resuming a session; the session tagger during an index refresh; the optional ask judge; the optional "
          "design review of new pull requests",
          "Resume cannot reopen a session, and a refresh needs --no-tag"),
-    Tool("gh", "watches (read-only GitHub calls with your login)", "watches report a lookup error"),
+    Tool("gh", "watches and the optional design review (read-only GitHub calls with your login)",
+         "watches report a lookup error; no design review"),
     Tool("curl", "fetching declared source watches", "wget is used when installed; source fetches otherwise fail"),
     Tool("wget", "fetching declared source watches when curl is absent", "curl is required for source fetches"),
     Tool("rsync", "the archive copy", "the archive copies with Python instead"),
@@ -674,14 +675,13 @@ def agent_hook_checks(ctx, cwd=None):
         if isinstance(enabled, dict) and CLAUDE_PLUGIN_ID in enabled:
             plugin = enabled[CLAUDE_PLUGIN_ID] is True
         disable_all = doc.get("disableAllHooks", disable_all) is True
+    reviewing, review = _design_review_check()
+    wanted = {name: event for name, event in HOOK_EVENTS.items() if name != "design-review" or reviewing}
     if disable_all:
         return [Check(HOOK_ITEM, name, WARN, "all hooks are turned off in Claude Code settings (disableAllHooks)")
-                for name in HOOK_EVENTS]
+                for name in wanted]
     rows = []
-    reviewing, review = _design_review_check()
-    for name, event in HOOK_EVENTS.items():
-        if name == "design-review" and not reviewing:
-            continue
+    for name, event in wanted.items():
         if not _hook_turned_on(name):
             rows.append(Check(HOOK_ITEM, name, OK, "turned off in settings.toml ([hooks] %s = false)"
                               % name.replace("-", "_")))
@@ -717,11 +717,12 @@ def _design_review_check():
         return False, Check(HOOK_ITEM, "design review", WARN, "%s; no pull request is reviewed" % exc)
     if not prefs["repos"]:
         return False, None
-    if not shutil.which("claude"):
-        return True, Check(HOOK_ITEM, "design review", WARN, "claude is not on PATH; no pull request is reviewed")
+    for program in ("claude", "gh"):
+        if not shutil.which(program):
+            return True, Check(HOOK_ITEM, "design review", WARN, program + " is not on PATH; no pull request is reviewed")
     gone = [path for path in prefs["repos"] if not os.path.isdir(path)]
     if gone:
-        return True, Check(HOOK_ITEM, "design review", WARN, "no such folder in [design_review.repos]: %s" % ", ".join(gone))
+        return True, Check(HOOK_ITEM, "design review", WARN, "no such folder in [design_review] repos: %s" % ", ".join(gone))
     return True, Check(HOOK_ITEM, "design review", OK, "the %s model reads new pull requests in %d %s" % (
         prefs["model"], len(prefs["repos"]), "repository" if len(prefs["repos"]) == 1 else "repositories"))
 

@@ -297,6 +297,18 @@ def locked(folder):
         os.close(fd)
 
 
+def _unshown_file(folder, sid):
+    """A file with this session ID that the board cannot show (hand-written, with no time or name)."""
+    for path in sorted(glob.glob(os.path.join(folder, "*.json"))):
+        try:
+            doc = data.load_json(path)
+        except (OSError, ValueError):
+            continue
+        if isinstance(doc, dict) and doc.get("sessionId") == sid:
+            return doc
+    return {}
+
+
 FORK_FLAG = "--fork-session"
 # How far from the end of the owner's transcript the continued-in entry may sit. The host writes it
 # as the fork starts and the owner's host then appends only a few records, so it lands within a few
@@ -488,8 +500,9 @@ def current(folder, name, sid, sessions_dir=None, taken=None, aside=None, caller
     except ValueError as exc:
         raise StatusError("status file %s is malformed (%s); move it aside" %
                           (target, data.clean(exc)[:80]), 2) from None
-    # A legacy file at the target may predate the fields required by the board.
-    return data.session_status_file(folder, sid) or doc
+    # The write that follows removes every other file with this session ID, so when the board shows none of them,
+    # what one of them holds must still be carried into the new file.
+    return data.session_status_file(folder, sid) or doc or _unshown_file(folder, sid)
 
 
 def _carry_watches(mine, theirs):

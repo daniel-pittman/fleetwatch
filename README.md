@@ -221,18 +221,18 @@ Each call takes two or three seconds, and both must finish within 7. If `claude`
 
 To tell a new ask from a repeated one, the hook keeps one small file per session under `hooks/asks` in the state folder. It holds hashes, never the text of a reply or a to-do.
 
-**A design review of new pull requests.** List the repositories, each with the branch its pull requests go to:
+**A design review of new pull requests.** List your checkouts of the GitHub repositories you want reviewed:
 
 ```toml
-[design_review.repos]
-"~/code/widget" = "main"
+[design_review]
+repos = ["~/code/widget"]
 ```
 
-After `gh pr create` succeeds there, or in any worktree of it, a Claude model reads the difference from that branch, opens files in the checkout where it needs to, and looks for five things: another special case where one rule would do, a file or function given a second job, logic the codebase already has, a workaround near its cause, and code in the wrong place. It cannot write or run anything. The session keeps working meanwhile, and hears about it only if there is something worth changing now, even if it has gone idle. The notes are advice: nothing is blocked and nothing is posted on the pull request.
+After a session opens a pull request there with `gh pr create`, from the checkout or any worktree of it, a Claude model reads the pull request's changes, opens files in the checkout where it needs to, and looks for five things: another special case where one rule would do, a file or function given a second job, logic the codebase already has, a workaround near its cause, and code in the wrong place. It cannot write or run anything. The session keeps working meanwhile, and hears about it only if there is something worth changing now, even if it has gone idle. The notes are advice: nothing is blocked and nothing is posted on the pull request.
 
 It is off by default because it uses your Claude account and sends the change, and any file the model opens, to that model. In our tests on 60 merged pull requests from three repositories, the default model, Opus, raised notes on 23 of them; two other model reviews agreed that 28 of its 31 notes were real, and that 17 were worth raising before the merge. A read took about 12 seconds and $0.27 at list prices. So expect a note on more than one pull request in three, and expect to leave some of them.
 
-`[design_review] model` names another Claude model. `[design_review] pr_command` is for another code host (`"glab mr create"`); then wire the hook from `fleetwatch hook --list`, because the plugin only watches `gh pr create`. Every run is recorded with its notes in `hooks/design-review.jsonl` in the state folder, so you can check whether they are worth having.
+`[design_review] model` names another Claude model. The hook asks GitHub for the pull request's commits with your `gh` login, read-only, and needs the branch still checked out. It covers github.com only, and a `gh pr create` that runs in the background is not noticed. Each review is recorded with its notes, or the reason it could not run, in `hooks/design-review.jsonl` in the state folder, so you can check whether the notes are worth having.
 
 **Wire them** by installing the optional Claude Code plugin (`/plugin marketplace add daniel-pittman/fleetwatch`, then `/plugin install fleetwatch@fleetwatch`), or by pasting what `fleetwatch hook --list` prints into `~/.claude/settings.json` (every session) or a project's `.claude/settings.json`:
 

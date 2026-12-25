@@ -54,9 +54,9 @@ class ReviewError(Exception):
     pass
 
 
-def _git(repo, *args):
+def git(repo, *args):
     try:
-        done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, encoding="utf-8",
+        done = subprocess.run(["git", "--literal-pathspecs", "-C", str(repo), *args], capture_output=True, text=True, encoding="utf-8",
                               errors="replace", timeout=60)
     except (OSError, subprocess.SubprocessError) as exc:
         raise ReviewError("git did not run: %s" % exc) from exc
@@ -67,7 +67,7 @@ def _git(repo, *args):
 
 def _length(repo, commit, path):
     try:
-        return len(_git(repo, "show", "%s:%s" % (commit, path)).splitlines())
+        return len(git(repo, "show", "%s:%s" % (commit, path)).splitlines())
     except ReviewError:
         return 0  # the file does not exist in that commit
 
@@ -75,15 +75,15 @@ def _length(repo, commit, path):
 def changed_files(repo, base, head):
     """Each text file the change adds to or edits: path, lines before and after, and its patch. Generated files
     (git's linguist-generated attribute) and lock files are left out, because nobody designs them."""
-    fields = iter(_git(repo, "diff", "--no-renames", "--diff-filter=d", "--numstat", "-z", base, head).split("\0"))
+    fields = iter(git(repo, "diff", "--no-renames", "--diff-filter=d", "--numstat", "-z", base, head).split("\0"))
     paths = [row.split("\t", 2)[2] for row in fields if row and not row.startswith("-")]
     paths = [p for p in paths if not p.endswith((".lock", "-lock.json", "-lock.yaml"))]
     if not paths:
         return []
-    marks = _git(repo, "check-attr", "-z", "linguist-generated", "--", *paths).split("\0")
+    marks = git(repo, "check-attr", "-z", "linguist-generated", "--", *paths).split("\0")
     generated = {marks[i] for i in range(0, len(marks) - 2, 3) if marks[i + 2] in ("set", "true")}
     return [{"path": p, "before": _length(repo, base, p), "after": _length(repo, head, p),
-             "patch": _git(repo, "diff", "--no-renames", "--no-color", "--no-ext-diff", base, head, "--", p)}
+             "patch": git(repo, "diff", "--no-renames", "--no-color", "--no-ext-diff", base, head, "--", p)}
             for p in paths if p not in generated]
 
 

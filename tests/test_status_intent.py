@@ -1272,12 +1272,12 @@ class StatusIntent(Tree):
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(out)["working_on"], "last")
 
-    def test_fallback_ignores_files_the_board_cannot_display(self):
-        self.status("a.json", session="Former", sessionId="sid-9", working_on="Undated")
-        self.status("b.json", sessionId="sid-9", updated="2026-01-01T10:00:00Z", working_on="Nameless")
-        code, out, err = self.command("show", "--json")
+    def test_a_file_the_board_cannot_show_is_carried_forward_not_lost(self):
+        self.status("a.json", session="Former", sessionId="sid-9", questions=["Approve the refund?"])
+        code, _, err = self.command("working-on", "Reviewing")
         self.assertEqual(code, 0, err)
-        self.assertNotIn("working_on", json.loads(out))
+        self.assertEqual([q["q"] if isinstance(q, dict) else q for q in self.doc()["questions"]],
+                         ["Approve the refund?"])
 
     def test_renamed_write_warns_about_watches_from_old_file(self):
         self.write_status({"watches": [{"kind": "pr_stale", "repo": "example-org/widget", "days": 3}]})

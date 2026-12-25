@@ -6,7 +6,7 @@ All notable changes to fleetwatch are documented here.
 
 ### Added
 
-- `fleetwatch hook design-review` reads the design of each pull request a session opens, in the repositories you list under `[design_review.repos]`, and gives that session at most three notes. Off until a repository is listed. See [Hooks](README.md#hooks) for what it sends and what to expect.
+- `fleetwatch hook design-review` reads the design of each pull request a session opens, on GitHub, in the repositories you list under `[design_review] repos`, and gives that session at most three notes. Off until a repository is listed. See [Hooks](README.md#hooks) for what it sends and what to expect.
 
 ### Fixed
 

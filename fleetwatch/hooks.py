@@ -590,13 +590,13 @@ def _turn_context(event):
     return {"hookSpecificOutput": {"hookEventName": HOOK_EVENTS["turn-context"], "additionalContext": context}}
 
 
-def wiring(name, pr_command=settings.DEFAULT_PR_COMMAND):
+def wiring(name):
     """The settings.json group that wires one hook."""
     handler = {"type": "command", "command": "fleetwatch hook " + name, "timeout": 10}
     if name != "design-review":
         return {"hooks": [handler]}
     # asyncRewake: the session goes on working, and exit code 2 brings it the notes even if it is idle by then.
-    handler.update({"if": "Bash(%s*)" % pr_command, "timeout": design_review_hook.HOOK_TIMEOUT_S, "asyncRewake": True})
+    handler.update({"if": "Bash(gh pr create*)", "timeout": design_review_hook.HOOK_TIMEOUT_S, "asyncRewake": True})
     return {"matcher": "Bash", "hooks": [handler]}
 
 
@@ -615,11 +615,7 @@ def run(argv, stdin, out):
     except SystemExit:
         return 0
     if args.list:
-        try:
-            pr_command = settings.design_review()["pr_command"]
-        except settings.SettingsError:
-            pr_command = settings.DEFAULT_PR_COMMAND   # doctor reports it
-        snippet = {event: [wiring(name, pr_command)] for name, event in HOOK_EVENTS.items()}
+        snippet = {event: [wiring(name)] for name, event in HOOK_EVENTS.items()}
         print(json.dumps({"hooks": snippet}, indent=2), file=out)
         return 0
     try:

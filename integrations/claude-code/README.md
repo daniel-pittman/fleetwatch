@@ -17,7 +17,7 @@ The plugin registers three command hooks in `hooks/hooks.json`, invoked through 
 | --- | --- | --- |
 | `Stop` | `fleetwatch hook status-question` | Reminds Claude to record a pending question on the fleetwatch board when a reply ends with a question and the turn added or edited no question or to-do. |
 | `UserPromptSubmit` | `fleetwatch hook turn-context` | Injects a one-line status summary (status age, open questions, and overdue to-dos) at the start of a turn. |
-| `PostToolUse` | `fleetwatch hook design-review` | After `gh pr create`, in repositories you list under `[design_review.repos]`, reads the design of the change in the background and gives Claude at most three notes. Does nothing until you list one. Needs fleetwatch 1.15. |
+| `PostToolUse` | `fleetwatch hook design-review` | After `gh pr create`, in repositories you list under `[design_review] repos`, reads the design of the change in the background and gives Claude at most three notes. Does nothing until you list one. Needs fleetwatch 1.15. |
 
 You can turn the first two hooks off without uninstalling the plugin by setting `[hooks] status_question = false` or `[hooks] turn_context = false` in your fleetwatch `settings.toml`. To also catch requests with no question mark, and to skip the reminder when the ask is already on the board, set `[hooks] ask_judge = "haiku"`; it is off by default because each check is one or two short calls on your Claude account.
 

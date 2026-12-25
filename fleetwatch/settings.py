@@ -36,13 +36,12 @@ it, because a guess could scrub less than you asked for or rename every stored e
                                        # two short `claude -p` calls per reply, on your Claude account;
                                        # default "" (off)
 
-    [design_review]                   # the design-review hook: a Claude model reads the design of each pull
-                                      # request a session opens and hands it at most three notes; off until
-                                      # a repository is listed; uses your Claude account
+    [design_review]                   # the design-review hook: a Claude model reads the design of each GitHub
+                                      # pull request a session opens and hands it at most three notes; uses
+                                      # your Claude account and gh
+    repos = ["~/code/widget"]         # your checkouts of the repositories to review, worktrees included;
+                                      # default [] (off)
     model = "opus"                    # default "opus"
-    pr_command = "gh pr create"       # the command that opens a pull request, default "gh pr create"
-    [design_review.repos]             # your checkout of each repository = the branch its pull requests go to;
-    "~/code/widget" = "main"          # its worktrees are included
 
     [iterm]
     jump_window = false               # skip the second hotkey profile (Control-Shift-D, `fleetwatch
@@ -443,25 +442,20 @@ def ask_judge(table):
     return model.strip() or None
 
 
-DEFAULT_PR_COMMAND = "gh pr create"
-
-
 def design_review():
-    """[design_review] as {"model", "pr_command", "repos"}; repos maps an expanded path to its base branch, {} is off."""
+    """[design_review] as {"model", "repos"}; repos holds absolute checkout paths, and an empty list is off."""
     table = load_strict().get("design_review", {})
     if not isinstance(table, dict):
         raise SettingsError("design_review must be a table")
-    out = {}
-    for key, default in (("model", "opus"), ("pr_command", DEFAULT_PR_COMMAND)):
-        value = table.get(key, default)
-        if not isinstance(value, str) or not value.strip() or value.strip().startswith("-"):
-            raise SettingsError("design_review.%s must be a non-empty string that does not start with -" % key)
-        out[key] = value.strip()
-    repos = table.get("repos", {})
-    if not isinstance(repos, dict) or not all(isinstance(b, str) and b and not b.startswith("-") for b in repos.values()):
-        raise SettingsError('design_review.repos must map each repository\'s path to its base branch, "~/code/widget" = "main"')
-    out["repos"] = {os.path.expanduser(path): base for path, base in repos.items()}
-    return out
+    model = table.get("model", "opus")
+    if not isinstance(model, str) or not model.strip() or model.strip().startswith("-"):
+        raise SettingsError("design_review.model must be a Claude model name")
+    repos = table.get("repos", [])
+    if isinstance(repos, list) and all(isinstance(path, str) for path in repos):
+        repos = [os.path.expanduser(path) for path in repos]
+        if all(os.path.isabs(path) for path in repos):   # a relative path would mean whichever folder a session is in
+            return {"model": model.strip(), "repos": repos}
+    raise SettingsError('design_review.repos must list full paths to your checkouts, ["~/code/widget"]')
 
 
 def state_dir():
