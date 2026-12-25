@@ -21,6 +21,20 @@
           }
         ]
       }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/fleetwatch-hook\" design-review",
+            "timeout": 330,
+            "if": "Bash(gh pr create*)",
+            "asyncRewake": true
+          }
+        ]
+      }
     ]
   }
 }

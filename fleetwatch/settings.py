@@ -36,6 +36,13 @@ it, because a guess could scrub less than you asked for or rename every stored e
                                        # two short `claude -p` calls per reply, on your Claude account;
                                        # default "" (off)
 
+    [design_review]                   # the design-review hook: a Claude model reads the design of each GitHub
+                                      # pull request a session opens and hands it at most three notes; uses
+                                      # your Claude account and gh
+    repos = ["~/code/widget"]         # your checkouts of the repositories to review, worktrees included;
+                                      # default [] (off)
+    model = "opus"                    # default "opus"
+
     [iterm]
     jump_window = false               # skip the second hotkey profile (Control-Shift-D, `fleetwatch
                                       # jump`) that `fleetwatch iterm install` writes; default true
@@ -370,9 +377,9 @@ def waiting_phrases(raw=None, *, err=None):
 
 
 def untracked_wait(doc, raw=None, *, err=None):
-    """Count the same done decisions as the board, including local holds on legacy items."""
+    """Whether a status says it waits on the person but records no question and no open to-do."""
     import time
-    from . import config, data, holds
+    from . import data, holds
 
     working = doc.get("working_on")
     if not isinstance(working, str) or not any(
@@ -381,25 +388,7 @@ def untracked_wait(doc, raw=None, *, err=None):
         return False
     if data.items_of(doc.get("questions")):
         return False
-    local = None
-    now = time.time()
-    upcoming = doc.get("upcoming")
-    for item in upcoming if isinstance(upcoming, list) else []:
-        if not isinstance(item, dict) or item.get("done") or item.get("done_at"):
-            continue
-        if data.status_item_hold(item, now):
-            return False  # A file snooze supersedes any local done mark.
-        if local is None:
-            local = holds.Holds(config.load_state()[0].get("holds"))
-        try:
-            legacy = data.item_key(doc.get("sessionId"), data.parse_upcoming_item(item))
-        except (ValueError, TypeError, OverflowError):
-            continue
-        key = data.hold_key(doc.get("session"), item) if item.get("id") else legacy
-        local.aliases[key] = legacy
-        if local.status(key, now) != (holds.DONE, None):
-            return False
-    return True
+    return next(holds.open_todos(doc, time.time()), None) is None
 
 
 def is_protected(group, protected):
@@ -451,6 +440,22 @@ def ask_judge(table):
     if not isinstance(model, str) or model.strip().startswith("-"):
         raise SettingsError("hooks.ask_judge must be a Claude model name")
     return model.strip() or None
+
+
+def design_review():
+    """[design_review] as {"model", "repos"}; repos holds absolute checkout paths, and an empty list is off."""
+    table = load_strict().get("design_review", {})
+    if not isinstance(table, dict):
+        raise SettingsError("design_review must be a table")
+    model = table.get("model", "opus")
+    if not isinstance(model, str) or not model.strip() or model.strip().startswith("-"):
+        raise SettingsError("design_review.model must be a Claude model name")
+    repos = table.get("repos", [])
+    if isinstance(repos, list) and all(isinstance(path, str) for path in repos):
+        repos = [os.path.expanduser(path) for path in repos]
+        if all(os.path.isabs(path) for path in repos):   # a relative path would mean whichever folder a session is in
+            return {"model": model.strip(), "repos": repos}
+    raise SettingsError('design_review.repos must list full paths to your checkouts, ["~/code/widget"]')
 
 
 def state_dir():

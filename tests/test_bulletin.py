@@ -681,6 +681,17 @@ class NewReader(Base):
         self.assertEqual(self._bullets(out), [])
         self.assertEqual(out.strip().splitlines()[-1], "0 lessons shown, 1 left out by scope")
 
+    def test_new_uses_reader_name_and_scope_from_the_newest_status(self):
+        self._register(4100, "Docs Site", "sid-docs")
+        self._write_status("alpha.json", {"session": "Alpha", "sessionId": "sid-docs",
+                                          "updated": "2031-05-02T09:00:00Z"})
+        self._write_status("zebra.json", {"session": "Zebra", "sessionId": "sid-docs",
+                                          "updated": "2031-05-02T10:00:00Z", "scope": {"release work": False}})
+        code, out, err = self.run_new("--peek", "--json")
+        self.assertEqual(code, 10, err)
+        self.assertEqual([lesson["area"] for lesson in json.loads(out)], ["Everyone", "Everyone"])
+        self.assertIn("Zebra", err)
+
     def test_scope_carries_to_a_new_session_id_before_its_first_status_write(self):
         """A /clear keeps the name but starts a new session id; the stopped file's scope still applies."""
         self.file.write_text(

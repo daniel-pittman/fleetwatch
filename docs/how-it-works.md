@@ -53,6 +53,8 @@ fleetwatch has three layers. Each one reads less than the one above it needs to 
   the time, session ID, project folder name and which check fired, never the text.
   `fleetwatch doctor` reads Claude Code's settings files to report whether each is wired and never
   writes them. See "What makes fleetwatch work" in the README.
+  `fleetwatch hook design-review` runs in the background after a pull request is opened in a repository you
+  listed: a Claude model reads the change's design, and exit code 2 hands its notes to the session.
 - **Snooze and done** (`S` and `x` on a to-do) write `snoozed_until` or `done_at` on the item
   in its owning session's status file, guarded by that file's session ID. The board never writes
   a file it cannot attribute. A refused write keeps a local hold in `state.json` and reports

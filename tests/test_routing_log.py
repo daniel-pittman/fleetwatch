@@ -14,6 +14,7 @@ os.environ.setdefault("FLEETWATCH_NO_MIGRATE", "1")
 from fleetwatch import indexes, launch, settings
 from fleetwatch.memory import antigravity_parse, codex_parse, refresh, routing
 from test_routing import CODEX_1, SID_A, SID_B, write_claude_transcript, write_codex_rollout
+from tests import no_system_policy  # noqa: F401  (never this machine's real lock)
 
 
 def _varint(n):

@@ -200,8 +200,9 @@ Hooks run a small command at a fixed point in a session, so the reminder arrives
 |---|---|---|---|
 | `fleetwatch hook status-question` | `Stop` | When a turn ends on a question and added or edited no question or to-do on the board, asks the session to add it, or to end if it was rhetorical. Fires once per turn at most, and once a day for an ask the session keeps repeating word for word. A session on a timer (`cadence_min` in its status) that keeps its status current is not reminded again about a board it has checked until the board changes or a day passes. | A question asked in chat only, which the board never shows, so it waits unseen. |
 | `fleetwatch hook turn-context` | `UserPromptSubmit` | Adds one line to the turn: how old the session's status is (and whether it is overdue for its `cadence_min`), open questions, overdue to-dos. A session with no status yet is told once how to write one. | A session that forgets to report goes stale, or forgets it owes you an answer. |
+| `fleetwatch hook design-review` | `PostToolUse` | When a session opens a pull request in a repository you listed, a Claude model reads the design of the change in the background and gives the session at most three notes. Off until you list a repository. | Structure that gets harder to change, unnoticed because the tests pass. |
 
-Both hooks stay silent in helper sessions. Turn context requires the event's session ID to match the calling session's ID. When the `Stop` hook fires, Claude Code shows the reminder as Stop hook feedback and hands the turn back to the session to record the question (or end if it was rhetorical); it fires once per turn at most so it never loops.
+The first two hooks stay silent in helper sessions. Turn context requires the event's session ID to match the calling session's ID. When the `Stop` hook fires, Claude Code shows the reminder as Stop hook feedback and hands the turn back to the session to record the question (or end if it was rhetorical); it fires once per turn at most so it never loops.
 
 `[hooks] status_question` and `[hooks] turn_context` in `settings.toml` (both `true` by default once wired) turn a hook off without editing the agent tool's settings.
 
@@ -220,6 +221,19 @@ Each call takes two or three seconds, and both must finish within 7. If `claude`
 
 To tell a new ask from a repeated one, the hook keeps one small file per session under `hooks/asks` in the state folder. It holds hashes, never the text of a reply or a to-do.
 
+**A design review of new pull requests.** List your checkouts of the GitHub repositories you want reviewed:
+
+```toml
+[design_review]
+repos = ["~/code/widget"]
+```
+
+After a session opens a pull request there with `gh pr create`, from the checkout or any worktree of it, a Claude model reads the pull request's changes, opens files in the checkout where it needs to, and looks for five things: another special case where one rule would do, a file or function given a second job, logic the codebase already has, a workaround near its cause, and code in the wrong place. It cannot write or run anything. The session keeps working meanwhile, and hears about it only if there is something worth changing now, even if it has gone idle. The notes are advice: nothing is blocked and nothing is posted on the pull request.
+
+It is off by default because it uses your Claude account and sends the change, and any file the model opens, to that model. In our tests on 60 merged pull requests from three repositories, the default model, Opus, raised notes on 23 of them; two other model reviews agreed that 28 of its 31 notes were real, and that 17 were worth raising before the merge. A read took about 12 seconds and $0.27 at list prices. So expect a note on more than one pull request in three, and expect to leave some of them.
+
+`[design_review] model` names another Claude model. The hook asks GitHub for the pull request's commits with your `gh` login, read-only, and needs the branch still checked out. It covers github.com only, and a `gh pr create` that runs in the background is not noticed. Each review is recorded with its notes, or the reason it could not run, in `hooks/design-review.jsonl` in the state folder, so you can check whether the notes are worth having.
+
 **Wire them** by installing the optional Claude Code plugin (`/plugin marketplace add daniel-pittman/fleetwatch`, then `/plugin install fleetwatch@fleetwatch`), or by pasting what `fleetwatch hook --list` prints into `~/.claude/settings.json` (every session) or a project's `.claude/settings.json`:
 
 ```json
@@ -230,6 +244,10 @@ To tell a new ask from a repeated one, the hook keeps one small file per session
     ],
     "UserPromptSubmit": [
       {"hooks": [{"type": "command", "command": "fleetwatch hook turn-context", "timeout": 10}]}
+    ],
+    "PostToolUse": [
+      {"matcher": "Bash", "hooks": [{"type": "command", "command": "fleetwatch hook design-review", "timeout": 330,
+                                     "if": "Bash(gh pr create*)", "asyncRewake": true}]}
     ]
   }
 }
@@ -239,7 +257,7 @@ To tell a new ask from a repeated one, the hook keeps one small file per session
 
 ### Other agent tools
 
-Both hook commands speak Claude Code's hook format: they read its event JSON and transcript, find the session through Claude Code's own session records, and answer with the JSON Claude Code expects. Another agent tool with a hook system needs a small adapter that translates its events into that shape and back. Where a tool has no equivalent event (Codex and others), rely on the instructions above; the board works the same either way.
+The hook commands speak Claude Code's hook format: they read its event JSON and transcript, find the session through Claude Code's own session records, and answer with the JSON Claude Code expects. Another agent tool with a hook system needs a small adapter that translates its events into that shape and back. Where a tool has no equivalent event (Codex and others), rely on the instructions above; the board works the same either way.
 
 ## The three layers
 

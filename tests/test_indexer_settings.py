@@ -18,6 +18,7 @@ import yaml
 from fleetwatch import settings
 from fleetwatch.memory import doc_corpus, privacy_scan, refresh, render, session_parse, session_tagger
 from fleetwatch.search import engine
+from tests import no_system_policy  # noqa: F401  (never this machine's real lock)
 
 REPO = Path(__file__).resolve().parent.parent
 TAGS = {"description": "A synthetic session.", "areas": {"garden": "garden work"},

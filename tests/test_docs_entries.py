@@ -19,6 +19,7 @@ import test_index_cli as base  # noqa: E402
 from fleetwatch import indexes  # noqa: E402
 from fleetwatch.memory import doc_corpus, refresh  # noqa: E402
 from fleetwatch.search import engine  # noqa: E402
+from tests import no_system_policy  # noqa: F401  (never this machine's real lock)
 
 NAME = "fleet-dev-session"
 REAL_CLASSIFY = indexes.classify_caller

@@ -25,6 +25,7 @@ os.environ.setdefault("FLEETWATCH_NO_MIGRATE", "1")
 from fleetwatch import index_cli, index_migrate, indexes, policy, schedule, search_cmd, settings
 from fleetwatch.memory import refresh, render
 from fleetwatch.search import engine
+from tests import no_system_policy  # noqa: F401  (never this machine's real lock)
 
 REPO = Path(__file__).resolve().parent.parent
 SID = "aa11bb22-0000-4000-8000-000000000001"

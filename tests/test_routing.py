@@ -21,6 +21,7 @@ os.environ.setdefault("FLEETWATCH_NO_MIGRATE", "1")
 from fleetwatch import index_cli, indexes, launch, search_cmd, settings
 from fleetwatch.memory import codex_parse, privacy_scan, refresh, render, routing
 from fleetwatch.search import engine
+from tests import no_system_policy  # noqa: F401  (never this machine's real lock)
 
 
 @contextlib.contextmanager

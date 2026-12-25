@@ -1,8 +1,11 @@
 #!/bin/sh
 [ "$#" -gt 0 ] || exit 0
-# A failing child must never return a blocking exit code or partial output.
+# A failing child must never return a blocking exit code or partial output. The one exception is a design review with
+# notes: Claude Code hands a background hook's output to the session only on exit code 2.
 # The final dot preserves trailing newlines through command substitution.
-if output=$(fleetwatch hook "$@" 2>/dev/null && printf .); then
-    printf '%s' "${output%.}"
-fi
+output=$(fleetwatch hook "$@" 2>/dev/null && printf .)
+case "$?:$output" in
+    0:*) printf '%s' "${output%.}" ;;
+    "2:fleetwatch design review of "*) printf '%s\n' "$output"; exit 2 ;;
+esac
 exit 0

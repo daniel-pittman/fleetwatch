@@ -19,6 +19,7 @@ from test_v7 import Tree  # noqa: E402
 from fleetwatch import __main__ as cli, data, handover, index_cli, indexes, policy, settings, status  # noqa: E402
 from fleetwatch.memory import refresh  # noqa: E402
 from tests.test_presence_guard import standin  # noqa: E402
+from tests import no_system_policy  # noqa: F401  (never this machine's real lock)
 
 ME = "aa11bb22-0000-4000-8000-000000000001"
 BILLING = "cc33dd44-0000-4000-8000-000000000002"

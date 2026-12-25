@@ -70,6 +70,9 @@ class HookCase(unittest.TestCase):
         path = self.root / "sessions" / f"{pid}.json"
         path.write_text(json.dumps({"pid": pid, "name": name, "sessionId": sid, **fields}), encoding="utf-8")
 
+    def local_holds(self, holds):
+        (self.root / "config/state.json").write_text(json.dumps({"version": 2, "holds": holds}), encoding="utf-8")
+
     def status(self, name="example-widget", **fields):
         doc = {"session": "Example Widget", "sessionId": SID, "updated": "2026-12-10T11:49:00Z", **fields}
         (self.root / "status" / f"{name}.json").write_text(json.dumps(doc), encoding="utf-8")
@@ -329,7 +332,7 @@ class StatusQuestion(HookCase):
         self.status(questions=[{"id": "q1", "q": "Which venue?"}])
         self.assertIsNone(self.stop(last_assistant_message="Done."))
         for broken in ({"side_effect": OSError}, {"return_value": None}):
-            with mock.patch.object(hooks, "_session_status", **broken):
+            with mock.patch.object(data, "session_status_file", **broken):
                 self.assertIsNone(self.stop(last_assistant_message="Done."))
         self.assertEqual(self.stop(last_assistant_message="Should I publish it?")["decision"], "block")
 
@@ -449,6 +452,21 @@ class StatusQuestion(HookCase):
             with self.subTest(content=content):
                 saved.write_text(content, encoding="utf-8")
                 self.assertEqual(self.stop(last_assistant_message="Should I publish it?")["decision"], "block")
+
+    def test_adding_to_the_board_does_not_repeat_a_reminder(self):
+        ask = "The draft budget for the widget launch is saved. Do you want me to send it to Alex today?"
+        venue, budget, badges = ({"id": i, "q": q} for i, q in (
+            ("a", "Pick a venue?"), ("b", "Send the budget to Alex?"), ("c", "Order badges?")))
+        event = dict(self.stop_event, last_assistant_message=ask)
+        self.record(entry("user", "Check for news."))
+        self.status(questions=[venue])
+        self.assertEqual(self.invoke("status-question", event)["decision"], "block")
+        self.status(questions=[venue, budget])
+        self.assertIsNone(self.invoke("status-question", dict(event, stop_hook_active=True)))
+        self.assertIsNone(self.invoke("status-question", event))
+        self.status(questions=[venue, budget, badges])
+        for _ in range(2):
+            self.assertIsNone(self.invoke("status-question", event))
 
     def test_long_internal_whitespace_finishes_under_one_second(self):
         self.record(entry("user", "Review the draft."))
@@ -646,6 +664,78 @@ class AskJudge(HookCase):
         self.answer("sign in; 0", "board-")
         self.assertEqual(self.stop(self.SIGN_IN[1]), "block")
 
+    def test_a_slow_board_check_does_not_silence_a_newer_board(self):
+        slow = """#!/bin/sh
+case "$*" in
+  *"open items already"*)
+    if [ -f "$JUDGE_FOLDER/hold" ]; then
+      touch "$JUDGE_FOLDER/board-started"
+      while [ ! -f "$JUDGE_FOLDER/release" ]; do sleep 0.02; done
+    fi
+    cat "$JUDGE_FOLDER/board-answer"
+    ;;
+  *)
+    cat "$JUDGE_FOLDER/answer"
+    ;;
+esac
+"""
+        slow_bin = self.root / "slow-bin"
+        slow_bin.mkdir()
+        shared_executables.link(slow_bin, "claude", "slow-ask-judge", slow)
+        self.board("Sign in to the store console?")
+        self.answer("sign in; 1", "board-")
+        (self.judge / "hold").touch()
+        event = dict(self.stop_event, last_assistant_message=self.SIGN_IN[1])
+        env = dict(os.environ, PATH=str(slow_bin) + os.pathsep + os.environ["PATH"])
+        with subprocess.Popen([sys.executable, "-P", "-m", "fleetwatch", "hook", "status-question"],
+                              cwd=self.root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True, env=env) as first:
+            try:
+                first.stdin.write(json.dumps(event))
+                first.stdin.close()
+                deadline = time.monotonic() + 5
+                while not (self.judge / "board-started").exists():
+                    self.assertLess(time.monotonic(), deadline, "first Stop never reached the board check")
+                    time.sleep(0.02)
+                # Answer the open item and finish a second Stop before the first model call returns.
+                (self.judge / "hold").unlink()
+                self.status(questions=[])
+                self.assertIsNone(self.stop("Done.", stop_hook_active=True))
+                (self.judge / "release").touch()
+                out = first.stdout.read()
+                err = first.stderr.read()
+                self.assertEqual((first.wait(timeout=5), out, err), (0, "", ""))
+            finally:
+                if first.poll() is None:
+                    first.kill()
+                    first.wait(timeout=5)
+        self.answer("sign in; 0", "board-")
+        self.assertEqual(self.stop(self.SIGN_IN[1]), "block")
+
+    def test_plain_string_board_questions_are_checked_and_tracked(self):
+        self.status(questions=["Sign in to the store console?"])
+        self.assertIsNone(self.stop("Done.", stop_hook_active=True))
+        self.answer("sign in; 1", "board-")
+        self.assertIsNone(self.stop(self.SIGN_IN[1]))
+        self.assertEqual(self.calls("board-"), 1)
+        self.assertIn("1. Sign in to the store console?", (self.judge / "board-input").read_text())
+        self.assertIsNone(self.stop(self.SIGN_IN[1]))
+        self.assertEqual(self.calls("board-"), 1)
+        self.status(questions=[])
+        self.answer("sign in; 0", "board-")
+        self.assertEqual(self.stop(self.SIGN_IN[1]), "block")
+
+    def test_trailing_words_after_a_verdict_are_rejected(self):
+        for answer in ("true, unless you already did", "sign in; true or false"):
+            with self.subTest(judge_answer=answer):
+                self.answer(answer)
+                self.assertIsNone(self.stop("Nothing needs you right now."))
+        self.board("Which venue?")
+        for answer in ("1. Which venue?", "sign in; 1 or maybe 0"):
+            with self.subTest(board_answer=answer):
+                self.answer(answer, "board-")
+                self.assertEqual(self.stop("Should I publish it?"), "block")
+
     def test_finished_and_empty_items_are_not_offered_to_the_board_check(self):
         self.board("", upcoming=[{"id": "t1", "what": "Sign in", "done_at": "2026-12-10T09:00:00Z"},
                                  {"id": "t2", "what": "Pay the bill", "done": True}, {"id": "t3", "what": 7}, 5])
@@ -668,6 +758,25 @@ class AskJudge(HookCase):
         self.answer("sign in; 1", "board-")
         self.assertEqual(self.stop(self.SIGN_IN[0]), "block")
         self.assertEqual(self.calls("board-"), 0)
+
+    def test_a_to_do_marked_done_local_only_is_not_offered_to_the_board_check(self):
+        for todo, key in (({"id": "t1", "what": "Sign in"}, "name:Example Widget:t1"),
+                          ({"what": "Sign in"}, data.item_key(SID, data.parse_upcoming_item({"what": "Sign in"})))):
+            with self.subTest(key=key):
+                self.local_holds({key: {"done": True}})
+                self.board("", upcoming=[todo])
+                self.answer("sign in; 1", "board-")
+                self.assertEqual(self.stop(self.SIGN_IN[0]), "block")
+                self.assertEqual(self.calls("board-"), 0)
+                self.status(upcoming=[])
+                self.stop("Done.")
+
+    def test_a_snoozed_to_do_is_still_offered_to_the_board_check(self):
+        self.local_holds({"name:Example Widget:t1": {"until": 4102444800}})
+        self.board("", upcoming=[{"id": "t1", "what": "Sign in"}])
+        self.answer("sign in; 1", "board-")
+        self.assertIsNone(self.stop(self.SIGN_IN[0]))
+        self.assertEqual(self.calls("board-"), 1)
 
     def test_a_covered_ask_does_not_settle_a_session_on_a_timer(self):
         self.status(cadence_min=30, questions=[{"id": "q1", "q": "Sign in to the store console?"}])
@@ -797,6 +906,25 @@ class TurnContext(HookCase):
                          "1 open question on the board: answer one in the same turn the user replies "
                          '(fleetwatch status question answer ID) · 1 to-do overdue, the oldest: "Publish"')
 
+    def test_overdue_leaves_out_local_only_done_and_snoozed_to_dos(self):
+        self.local_holds({"name:Example Widget:t1": {"done": True},
+                          "name:Example Widget:t2": {"until": 4102444800}})
+        self.status(upcoming=[{"id": "t1", "what": "Finished", "due": "2026-12-01"},
+                              {"id": "t2", "what": "Snoozed", "due": "2026-12-02"}])
+        self.assertEqual(self.prompt(), "fleetwatch: status written 11 min ago")
+
+    def test_two_files_for_one_session_read_the_one_the_dashboard_shows(self):
+        # The older file sorts first by name, or carries the session's current name.
+        for older, newer in (("a-previous", "b-previous"), ("example-widget", "previous-name")):
+            with self.subTest(older=older):
+                for path in (self.root / "status").glob("*.json"):
+                    path.unlink()
+                self.status(older, updated="2026-12-10T09:00:00Z", questions=["Old?", "Older?"])
+                self.status(newer, questions=["New?"])
+                shown = data.read_status_files(str(self.root / "status"), [])
+                self.assertEqual([doc["questions"] for doc in shown], [["New?"]])
+                self.assertIn("status written 11 min ago · 1 open question", self.prompt())
+
     def test_event_id_cannot_select_a_different_session(self):
         self.status("another-session", sessionId="another-session")
         self.assertIsNone(self.prompt(session_id="another-session"))
@@ -876,7 +1004,7 @@ class Command(HookCase):
         self.assertIn("usage: fleetwatch hook", result.stdout)
         self.assertEqual(self.cli("--unknown-option").returncode, 2)
 
-    def test_list_is_a_copyable_settings_snippet_with_the_two_events(self):
+    def test_list_is_a_copyable_settings_snippet_with_every_event(self):
         result = self.cli("hook", "--list")
         self.assertEqual((result.returncode, result.stderr), (0, ""))
         self.assertEqual(json.loads(result.stdout), {
@@ -885,6 +1013,9 @@ class Command(HookCase):
                                      "timeout": 10}]}],
                 "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "fleetwatch hook turn-context",
                                                  "timeout": 10}]}],
+                "PostToolUse": [{"matcher": "Bash", "hooks": [
+                    {"type": "command", "command": "fleetwatch hook design-review", "timeout": 330,
+                     "if": "Bash(gh pr create*)", "asyncRewake": True}]}],
             },
         })
         self.assertFalse(self.state.exists())

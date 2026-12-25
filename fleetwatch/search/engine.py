@@ -629,6 +629,8 @@ def prepare_hub(cfg):
     if all(model_cached(n) for n in names):
         os.environ["HF_HUB_OFFLINE"] = "1"
         os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+        # huggingface_hub 2 warns "Could not reach the Hub" whenever offline mode makes it use the cache as intended.
+        os.environ.setdefault("HF_HUB_VERBOSITY", "error")
     elif not _HUB_NOTICE:
         _HUB_NOTICE.append(True)
         sys.stderr.write("fleetwatch: the search models are not downloaded yet; fetching them "

@@ -12,10 +12,10 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import data, launch, settings, write_status
+from . import claude_cli, data, design_review_hook, holds, launch, settings, write_status
 
 
-HOOK_EVENTS = {"status-question": "Stop", "turn-context": "UserPromptSubmit"}
+HOOK_EVENTS = {"status-question": "Stop", "turn-context": "UserPromptSubmit", "design-review": "PostToolUse"}
 CLOSERS = """*_`)"'’”»›"""
 STATUS_PATH_FLAGS = frozenset({"--sessions-dir", "--status-dir"})
 PYTHON_RE = re.compile(r"python(?:\d+(?:\.\d+)*)?")
@@ -266,20 +266,16 @@ def _calling_record(paths):
         return None
 
 
-def _session_status(paths, sid, record):
-    # The name can be reused by another session. Require the ID stamped by the writer.
-    if record and record.get("sessionId") == sid:
-        name, _ = write_status.status_name(record)
-        target = Path(paths["status"]) / (write_status.slug(name) + ".json")
-        try:
-            doc = data.load_json(target)
-        except FileNotFoundError:
-            doc = write_status._own_file(paths["status"], sid)
-        else:
-            if not isinstance(doc, dict) or doc.get("sessionId") != sid:
-                doc = write_status._own_file(paths["status"], sid)
-        return doc
-    return write_status._own_file(paths["status"], sid)
+def _has_unreadable_status(paths, record):
+    """Whether the file under the session's name is there but cannot be read, so "no status" would be wrong."""
+    name, _ = write_status.status_name(record)
+    try:
+        data.load_json(Path(paths["status"]) / (write_status.slug(name) + ".json"))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return True
+    return False
 
 
 def _status_updated_since(doc, turn_started):
@@ -342,13 +338,14 @@ def _digest(value):
 
 
 def _open_entries(doc):
-    """Each question and to-do not marked done, as (field, text key, raw entry). The dashboard marks a to-do done
-    with `done_at` and leaves it in the file."""
-    for field, key in (("questions", "q"), ("upcoming", "what")):
-        entries = doc.get(field) if isinstance(doc, dict) else None
-        for entry in entries if isinstance(entries, list) else ():
-            if not (isinstance(entry, dict) and (entry.get("done") or entry.get("done_at"))):
-                yield field, key, entry
+    """(field, text key, raw entry) for each question, and for each to-do the board counts as not done."""
+    if not isinstance(doc, dict):
+        return
+    questions = doc.get("questions")
+    for entry in questions if isinstance(questions, list) else ():
+        yield "questions", "q", entry
+    for entry, _item, _snooze in holds.open_todos(doc, time.time()):
+        yield "upcoming", "what", entry
 
 
 def _board_items(doc):
@@ -410,14 +407,8 @@ def _ask_model(model, prompt, text, deadline):
         return None
     folder = _state_folder()
     folder.mkdir(parents=True, exist_ok=True)
-    # Without the user's settings, Claude Code's startup cleanup falls back to 30 days and deletes
-    # transcripts in every project, so the retention is passed explicitly (as the session tagger does).
-    options = {"cleanupPeriodDays": 36500, "disableAllHooks": True}
-    command = ["claude", "-p", "--model", model, "--tools", "", "--strict-mcp-config", "--setting-sources", "",
-               "--settings", json.dumps(options), "--disable-slash-commands", "--no-session-persistence",
-               "--system-prompt", prompt, "--output-format", "text"]
     try:
-        done = subprocess.run(command, input=text, capture_output=True, text=True, encoding="utf-8", cwd=folder,
+        done = subprocess.run(claude_cli.command(model, prompt), input=text, capture_output=True, text=True, encoding="utf-8", cwd=folder,
                               timeout=left)
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
@@ -433,15 +424,9 @@ def _judge(paragraph, model, deadline):
 
 
 def _open_item_texts(doc):
-    """The words of each open question and to-do the dashboard shows. A snoozed one counts: it is recorded, only
-    quiet for now. A to-do the dashboard skips as malformed does not, because the person cannot see it."""
+    """The words of each open question and to-do. A snoozed one counts: it is recorded, only quiet for now."""
     texts = []
-    for field, key, entry in _open_entries(doc):
-        if field == "upcoming":
-            try:
-                data.parse_upcoming_item(entry)
-            except (ValueError, TypeError, OverflowError):
-                continue
+    for _field, key, entry in _open_entries(doc):
         text = entry.get(key) if isinstance(entry, dict) else entry
         if isinstance(text, str) and text.strip():
             texts.append(_one_line(text)[:BOARD_ITEM_CHARS])
@@ -493,7 +478,7 @@ def _status_question(event, prefs):
     now = time.time()
     before, earlier = _load_asks(sid, now)
     try:
-        doc = _session_status(paths, sid, record)
+        doc = data.session_status_file(paths["status"], sid)
     except (OSError, ValueError):
         doc = None
     # With no readable status, keep the last known items, or they would look new once it is back.
@@ -529,8 +514,13 @@ def _status_question(event, prefs):
         return None
     covered = bool(model and _on_the_board(paragraph, doc, model, deadline))
     latest, earlier = _load_asks(sid, now)
-    earlier.update({**({} if covered else {REMINDED: now}), **({key: now} if key else {})})
-    _save_asks(sid, items if latest is None else latest, earlier, now)
+    latest = items if latest is None else latest
+    if not covered:
+        earlier[REMINDED] = now
+    # An overlapping Stop may have seen an item leave the board, and the answer above could rest on that item.
+    if key and not items - latest:
+        earlier[key] = now
+    _save_asks(sid, latest, earlier, now)
     if covered:
         return None
     stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -571,14 +561,9 @@ def _status_context(doc, now):
                      "replies (fleetwatch status question answer ID)")
     today = datetime.fromtimestamp(now, data.LOCAL_TZ).date()
     overdue = []
-    upcoming = doc.get("upcoming")
-    for raw in upcoming if isinstance(upcoming, list) else ():
-        try:
-            item = data.parse_upcoming_item(raw)
-        except (ValueError, TypeError, OverflowError):
-            continue
+    for _entry, item, snooze in holds.open_todos(doc, now):
         due = item["due"]
-        if raw.get("done") or data.status_item_hold(item, now) or due is None:
+        if snooze or due is None:
             continue
         if due.date() < today or (item["has_time"] and due.timestamp() < now):
             overdue.append((due.timestamp(), item["what"]))
@@ -596,11 +581,23 @@ def _turn_context(event):
     record = _calling_record(paths)
     if not record or record["sessionId"] != sid or write_status.helper_reason(record):
         return None
-    doc = _session_status(paths, sid, record)
+    doc = data.session_status_file(paths["status"], sid)
+    if doc is None and _has_unreadable_status(paths, record):
+        return None
     context = _no_status_once(sid) if doc is None else _status_context(doc, time.time())
     if context is None:
         return None
     return {"hookSpecificOutput": {"hookEventName": HOOK_EVENTS["turn-context"], "additionalContext": context}}
+
+
+def wiring(name):
+    """The settings.json group that wires one hook."""
+    handler = {"type": "command", "command": "fleetwatch hook " + name, "timeout": 10}
+    if name != "design-review":
+        return {"hooks": [handler]}
+    # asyncRewake: the session goes on working, and exit code 2 brings it the notes even if it is idle by then.
+    handler.update({"if": "Bash(gh pr create*)", "timeout": design_review_hook.HOOK_TIMEOUT_S, "asyncRewake": True})
+    return {"matcher": "Bash", "hooks": [handler]}
 
 
 class _HookParser(argparse.ArgumentParser):
@@ -618,15 +615,19 @@ def run(argv, stdin, out):
     except SystemExit:
         return 0
     if args.list:
-        snippet = {event: [{"hooks": [{"type": "command", "command": "fleetwatch hook " + name, "timeout": 10}]}]
-                   for name, event in HOOK_EVENTS.items()}
+        snippet = {event: [wiring(name)] for name, event in HOOK_EVENTS.items()}
         print(json.dumps({"hooks": snippet}, indent=2), file=out)
         return 0
     try:
         prefs = settings.hook_settings()
         if settings.hook_enabled(prefs, args.name.replace("-", "_")):
             event = json.load(stdin)
-            if isinstance(event, dict):
+            if isinstance(event, dict) and args.name == "design-review":
+                notes = design_review_hook.answer(event)
+                if notes:
+                    print(notes, file=out)
+                    return 2
+            elif isinstance(event, dict):
                 answer = _status_question(event, prefs) if args.name == "status-question" else _turn_context(event)
                 if answer is not None:
                     print(json.dumps(answer, ensure_ascii=True), file=out)

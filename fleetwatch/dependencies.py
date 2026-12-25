@@ -441,9 +441,11 @@ TOOLS = (
     Tool("rm", "cleaning up a failed boundary file install", "boundary files cannot be installed"),
     Tool("fleetwatch-presence", "checking local presence and signing challenges",
          "boundary presence is unavailable", platforms=("darwin",)),
-    Tool("claude", "resuming a session; the session tagger during an index refresh; the optional ask judge",
+    Tool("claude", "resuming a session; the session tagger during an index refresh; the optional ask judge; the optional "
+         "design review of new pull requests",
          "Resume cannot reopen a session, and a refresh needs --no-tag"),
-    Tool("gh", "watches (read-only GitHub calls with your login)", "watches report a lookup error"),
+    Tool("gh", "watches and the optional design review (read-only GitHub calls with your login)",
+         "watches report a lookup error; no design review"),
     Tool("curl", "fetching declared source watches", "wget is used when installed; source fetches otherwise fail"),
     Tool("wget", "fetching declared source watches when curl is absent", "curl is required for source fetches"),
     Tool("rsync", "the archive copy", "the archive copies with Python instead"),
@@ -452,8 +454,9 @@ TOOLS = (
     Tool("terminal-notifier", "a click on a notification raising its session",
          "banners still show through osascript; a click does nothing", platforms=("darwin",)),
     Tool("notify-send", "desktop notifications", "notifications print one line instead", platforms=("linux",)),
-    Tool("git", "routing a worktree session's transcript to its repository's index during an index refresh",
-         "a session in a worktree is not matched to its main checkout, so it routes by folder alone"),
+    Tool("git", "routing a worktree session's transcript to its repository's index during an index refresh; the "
+         "optional design review",
+         "a session in a worktree is not matched to its main checkout, so it routes by folder alone; no design review"),
     Tool("pdftotext", "reading PDF files in reference folders", "those files are skipped"),
     Tool("pdftoppm", "reading scanned PDF files in reference folders (pages are rendered for tesseract)",
          "a scanned PDF fails to convert and is skipped; PDFs with a text layer still read"),
@@ -615,8 +618,6 @@ def index_checks(ctx):
 
 # ---------------------------------------------------------------- recommended agent hooks
 
-# (name, the Claude Code event it belongs to); `fleetwatch hook --list` prints the same pairs.
-AGENT_HOOKS = (("status-question", "Stop"), ("turn-context", "UserPromptSubmit"))
 HOOK_ITEM = "agent hooks"
 CLAUDE_PLUGIN_ID = "fleetwatch@fleetwatch"
 
@@ -660,6 +661,7 @@ def _hook_turned_on(name):
 def agent_hook_checks(ctx, cwd=None):
     """Recommended agent hooks, read from Claude Code's settings files (never written). Hooks are optional, so
     a missing one is a warning, never a failure, and `doctor --fix` leaves them alone."""
+    from .hooks import HOOK_EVENTS
     cwd = cwd or os.getcwd()
     home_claude = Path(os.path.expanduser("~")) / ".claude"
     files = _claude_settings(cwd)
@@ -673,11 +675,13 @@ def agent_hook_checks(ctx, cwd=None):
         if isinstance(enabled, dict) and CLAUDE_PLUGIN_ID in enabled:
             plugin = enabled[CLAUDE_PLUGIN_ID] is True
         disable_all = doc.get("disableAllHooks", disable_all) is True
+    reviewing, review = _design_review_check()
+    wanted = {name: event for name, event in HOOK_EVENTS.items() if name != "design-review" or reviewing}
     if disable_all:
         return [Check(HOOK_ITEM, name, WARN, "all hooks are turned off in Claude Code settings (disableAllHooks)")
-                for name, _ in AGENT_HOOKS]
+                for name in wanted]
     rows = []
-    for name, event in AGENT_HOOKS:
+    for name, event in wanted.items():
         if not _hook_turned_on(name):
             rows.append(Check(HOOK_ITEM, name, OK, "turned off in settings.toml ([hooks] %s = false)"
                               % name.replace("-", "_")))
@@ -699,7 +703,28 @@ def agent_hook_checks(ctx, cwd=None):
     judge = _ask_judge_check()
     if judge and _hook_turned_on("status-question"):
         rows.append(judge)
+    if review:
+        rows.append(review)
     return rows
+
+
+def _design_review_check():
+    """(whether any repository is listed for the design-review hook, the row for its settings or None)."""
+    from . import settings
+    try:
+        prefs = settings.design_review()
+    except settings.SettingsError as exc:
+        return False, Check(HOOK_ITEM, "design review", WARN, "%s; no pull request is reviewed" % exc)
+    if not prefs["repos"]:
+        return False, None
+    for program in ("claude", "gh"):
+        if not shutil.which(program):
+            return True, Check(HOOK_ITEM, "design review", WARN, program + " is not on PATH; no pull request is reviewed")
+    gone = [path for path in prefs["repos"] if not os.path.isdir(path)]
+    if gone:
+        return True, Check(HOOK_ITEM, "design review", WARN, "no such folder in [design_review] repos: %s" % ", ".join(gone))
+    return True, Check(HOOK_ITEM, "design review", OK, "the %s model reads new pull requests in %d %s" % (
+        prefs["model"], len(prefs["repos"]), "repository" if len(prefs["repos"]) == 1 else "repositories"))
 
 
 def _ask_judge_check():

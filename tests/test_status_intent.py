@@ -785,6 +785,8 @@ class StatusIntent(Tree):
 
     def test_rename_onto_stopped_name_keeps_own_items_via_status(self):
         mine, bar, stopped = self.rename_onto_stopped_name()
+        self.status("earlier.json", session="Earlier", sessionId="sid-9", updated="2020-01-01T00:00:00Z",
+                    questions=[{"q": "Obsolete?"}])
         code, out, err = self.command("working-on", "renamed")
         self.assertEqual(code, 0, err)
         self.assert_kept_own_file(mine, bar, stopped, out, err)
@@ -936,7 +938,8 @@ class StatusIntent(Tree):
         write_status.carry({"upcoming": [other]}, doc)
         self.assertNotIn("done_at", mine)
         watches = [{"kind": "pr_stale", "repo": "example-org/repo%d" % n} for n in range(50)]
-        self.status("my-session.json", session="My Session", sessionId="sid-9", watches=watches)
+        self.status("my-session.json", session="My Session", sessionId="sid-9",
+                    updated="2026-01-01T09:00:00Z", watches=watches)
         self.reg("Alpha", "sid-9", pid=300)
         extra = {"kind": "pr_stale", "repo": "example-org/widget"}
         self.status("alpha.json", session="Alpha", sessionId="stopped", watches=[extra])
@@ -946,7 +949,8 @@ class StatusIntent(Tree):
         self.assertEqual(saved["watches"], [watches[0], extra])
 
     def test_rename_merges_reminders_and_caps_watches_against_payload(self):
-        self.status("my-session.json", session="My Session", sessionId="sid-9", remind=["Keep"])
+        self.status("my-session.json", session="My Session", sessionId="sid-9",
+                    updated="2026-01-01T09:00:00Z", remind=["Keep"])
         self.reg("Alpha", "sid-9", pid=300)
         self.status("alpha.json", session="Alpha", sessionId="stopped", remind=["Keep", "Also"],
                     watches=[{"kind": "bad"}, {"kind": "pr_stale", "repo": "example-org/widget"}])
@@ -960,7 +964,7 @@ class StatusIntent(Tree):
 
     def test_source_label_survives_pending_index_transfer(self):
         source = {"kind": "source", "label": "rules", "dest": "/tmp/rules", "url": "https://example.com/rules"}
-        self.status("my-session.json", session="My Session", sessionId="sid-9")
+        self.status("my-session.json", session="My Session", sessionId="sid-9", updated="2026-01-01T09:00:00Z")
         self.status("alpha.json", session="Alpha", sessionId="stopped", watches=[source])
         self.reg("Alpha", "sid-9", pid=300)
         code, out, err = self.write_status({})
@@ -1260,15 +1264,20 @@ class StatusIntent(Tree):
         with open(self.target) as fh:
             self.assertEqual(fh.read(), "{broken")
 
-    def test_fallback_scan_is_sorted(self):
+    def test_fallback_uses_the_later_filename_for_equal_times(self):
         for filename, value in (("z.json", "last"), ("a.json", "first")):
-            with open(os.path.join(self.paths["status"], filename), "w") as fh:
-                json.dump({"session": "Former", "sessionId": "sid-9", "working_on": value}, fh)
-        original_glob = write_status.glob.glob
-        with mock.patch.object(write_status.glob, "glob", side_effect=lambda pattern: list(reversed(original_glob(pattern)))):
-            code, out, err = self.command("show", "--json")
+            self.status(filename, session="Former", sessionId="sid-9", working_on=value,
+                        updated="2026-01-01T09:00:00Z")
+        code, out, err = self.command("show", "--json")
         self.assertEqual(code, 0, err)
-        self.assertEqual(json.loads(out)["working_on"], "first")
+        self.assertEqual(json.loads(out)["working_on"], "last")
+
+    def test_a_file_the_board_cannot_show_is_carried_forward_not_lost(self):
+        self.status("a.json", session="Former", sessionId="sid-9", questions=["Approve the refund?"])
+        code, _, err = self.command("working-on", "Reviewing")
+        self.assertEqual(code, 0, err)
+        self.assertEqual([q["q"] if isinstance(q, dict) else q for q in self.doc()["questions"]],
+                         ["Approve the refund?"])
 
     def test_renamed_write_warns_about_watches_from_old_file(self):
         self.write_status({"watches": [{"kind": "pr_stale", "repo": "example-org/widget", "days": 3}]})
