@@ -2,7 +2,7 @@
 
 All notable changes to fleetwatch are documented here.
 
-## Unreleased
+## 1.15.0 (2026-12-24)
 
 ### Added
 
