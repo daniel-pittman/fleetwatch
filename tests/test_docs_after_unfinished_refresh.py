@@ -1,5 +1,6 @@
-"""After a refresh that did not finish, the documents step converts only a document whose source
-changed or whose converted file is not what the manifest says."""
+"""Which documents a refresh converts again: after one that did not finish, only those whose source
+changed or whose converted file is not what the manifest says; in every refresh, those converted
+under other rules than the current ones."""
 import json
 import os
 import shutil
@@ -81,6 +82,21 @@ class Case(unittest.TestCase):
         self.assertTrue(self.ix.build_marker().exists())
         self.converted.clear()
 
+    def index_file_now(self, i):
+        """`index file` for one document, with the build replaced."""
+        ix = refresh.Index("demo", self.entry, {"tag": False})
+        with mock.patch.object(refresh.Index, "build", lambda ix: (0.1, "Indexed")):
+            return ix.index_now(str(self.source(i)), None)
+
+    def replace_unseen(self, i, old, new):
+        """Replace a source's text and leave its size and time as they were."""
+        self.assertEqual(len(old), len(new))
+        path = self.source(i)
+        st = path.stat()
+        path.write_text(path.read_text().replace(old, new))
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+        self.assertEqual((path.stat().st_size, path.stat().st_mtime), (st.st_size, st.st_mtime))
+
     def additive_only(self):
         return refresh.Index.marker_says(self.ix.build_marker(), "additive_only")
 
@@ -142,7 +158,7 @@ class AfterAFailedBuild(Case):
     def test_a_link_in_place_of_a_converted_file_is_never_written_through(self):
         self.fail_an_addition()
         outside = self.notes.parent / "outside.md"
-        shutil.copy(self.corpus_file(5), outside)       # the right text, in the wrong place
+        shutil.copyfile(self.corpus_file(5), outside)       # the right text, in the wrong place
         self.corpus_file(5).unlink()
         self.corpus_file(5).symlink_to(outside)
         before = outside.read_text()
@@ -204,6 +220,34 @@ class AfterAFailedBuild(Case):
         self.assert_corpus_matches_the_sources()
 
 
+    def test_a_source_replaced_by_text_of_the_same_length_and_time_is_converted(self):
+        self.fail_an_addition()
+        self.replace_unseen(5, "lapwing", "redacts")
+        self.failed_build()
+        self.assertEqual(self.converted, ["note05.md"])
+        self.assertFalse(self.additive_only())
+        self.assert_corpus_matches_the_sources()
+        self.refresh()
+        self.assertEqual(self.converted, ["note05.md"])
+
+    def test_a_cloud_only_source_is_not_read_to_compare_it(self):
+        self.fail_an_addition()
+        with mock.patch.object(doc_corpus, "cloud_only", return_value=True) as asked, \
+                mock.patch.object(doc_corpus, "hydrate") as download:
+            self.refresh()
+        self.assertEqual(asked.call_count, N_DOCS + 1)
+        download.assert_not_called()
+        self.assertEqual(self.converted, [])
+
+    def test_an_unreadable_source_that_looks_unchanged_keeps_its_converted_file(self):
+        self.fail_an_addition()
+        self.source(5).chmod(0)
+        self.refresh()
+        self.assertEqual(self.converted, [])
+        self.source(5).chmod(0o600)
+        self.assert_corpus_matches_the_sources()
+
+
 class AfterAKilledRun(Case):
     def test_a_source_changed_back_replaces_what_the_killed_run_wrote(self):
         for same_time in (True, False):
@@ -241,6 +285,154 @@ class AfterAKilledRun(Case):
             self.refresh()
             self.assertEqual(self.converted, ["note05.md"])
             self.assertNotIn("alex@example.org", self.corpus_file(5).read_text())
+
+
+class ConvertedUnderOtherRules(Case):
+    """`index file` converts one document under the rules of that moment; the rules then change back."""
+
+    def setUp(self):
+        super().setUp()
+        self.allow = refresh.CONFIG_ROOT / "demo" / "allow.yaml"
+        self.strict = self.allow.read_text()
+        self.loose = self.strict + "emails: [alex@example.org]\n"
+        self.write(5, "Write to alex@example.org.")
+        self.refresh()
+        self.assertNotIn("alex@example.org", self.corpus_file(5).read_text())
+        self.allow.write_text(self.loose)
+        self.assertEqual(self.index_file_now(5)["reconverted"], ["notes/note05.md"])
+        self.assertIn("alex@example.org", self.corpus_file(5).read_text())
+        self.converted.clear()
+
+    def assert_scrubbed_again(self):
+        self.assertEqual(self.converted, ["note05.md"])
+        self.assertNotIn("alex@example.org", self.corpus_file(5).read_text())
+        self.assertNotIn("alex@example.org", self.manifest.read_text())
+
+    def test_the_next_refresh_converts_it_again_and_only_it(self):
+        self.allow.write_text(self.strict)
+        self.refresh()
+        self.assert_scrubbed_again()
+        self.refresh()
+        self.assertEqual(self.converted, ["note05.md"])
+
+    def test_so_does_the_refresh_after_an_unfinished_one(self):
+        self.allow.write_text(self.strict)
+        with mock.patch.object(doc_corpus, "convert_docs", side_effect=Killed), self.assertRaises(Killed):
+            self.refresh(full=True)
+        self.ix.write_build_marker({"build_id": "b", "fingerprint": "f"})
+        self.refresh()
+        self.assert_scrubbed_again()
+
+    def test_so_does_index_file_itself(self):
+        self.allow.write_text(self.strict)
+        self.assertEqual(self.index_file_now(5)["reconverted"], ["notes/note05.md"])
+        self.assert_scrubbed_again()
+        self.refresh()
+        self.assertEqual(self.converted, ["note05.md"])
+
+    def test_filing_another_document_under_the_current_rules_does_not_hide_it(self):
+        self.allow.write_text(self.strict)
+        self.write(6, "Another passage.")
+        self.index_file_now(6)
+        self.converted.clear()
+        self.refresh()
+        self.assert_scrubbed_again()
+
+    def test_the_old_database_goes_when_the_build_without_it_fails(self):
+        """The database was built after the rules changed back, and still holds the document."""
+        self.allow.write_text(self.strict)
+        self.write(6, "Another passage.")
+        self.index_file_now(6)
+        with mock.patch.object(refresh.Index, "built_under_other_rules", return_value=False):
+            self.failed_build()
+        self.assertFalse(self.ix.index_file.exists())
+
+    def test_it_is_not_held_while_its_folder_is_missing(self):
+        self.allow.write_text(self.strict)
+        away = self.notes.with_name("away")
+        self.notes.rename(away)
+        ix, info = self.refresh()
+        self.assertFalse(self.corpus_file(5).exists())
+        self.assertEqual((info["docs_held"], info["docs_removed"]), (N_DOCS - 1, 1))
+        away.rename(self.notes)
+        self.refresh()
+        self.assert_scrubbed_again()
+
+    def test_when_the_new_rules_stay_every_document_is_converted_once(self):
+        self.refresh()
+        self.assertEqual(len(self.converted), N_DOCS)
+        self.assertIn("alex@example.org", self.corpus_file(5).read_text())
+        self.refresh()
+        self.assertEqual(len(self.converted), N_DOCS)
+
+    def test_changed_conversion_options_count_as_other_rules(self):
+        self.allow.write_text(self.strict)
+        self.refresh()
+        self.entry["doc_options"] = {"row_cap": 7}
+        self.index_file_now(5)
+        self.converted.clear()
+        del self.entry["doc_options"]
+        self.refresh()
+        self.assertEqual(self.converted, ["note05.md"])
+
+
+class ConvertedFileNames(Case):
+    """A converted file keeps the case of its source's extension, as the engine accepts it."""
+
+    def setUp(self):
+        super().setUp()
+        for i in range(N_DOCS):
+            self.source(i).unlink()
+        self.guide = self.notes / "Guide.MD"
+        self.guide.write_text("# Guide\n\n%s\n" % ("The hide opens at dawn. " * 20))
+        self.entry["docs"][0]["include"] = ["**/*.MD", "**/*.md"]
+        self.out = self.corpus_file(0).with_name("Guide.MD")
+
+    def names(self):
+        return sorted(p.name for p in self.out.parent.iterdir())
+
+    def test_an_index_of_only_such_files_is_built_and_keeps_its_database(self):
+        for fresh in (True, False):
+            ix, info = self.refresh()
+            self.assertEqual((self.names(), info["built"]), (["Guide.MD"], fresh))
+            self.assertTrue(ix.index_file.exists())
+
+    def test_forgetting_a_session_keeps_the_database(self):
+        ix, _ = self.refresh()
+        ix.forget("aa11bb22-0000-4000-8000-000000000001")
+        self.assertTrue(ix.index_file.exists())
+
+    def test_the_sweep_removes_one_whose_source_is_gone(self):
+        self.refresh()
+        self.guide.unlink()
+        (self.notes / "other.md").write_text("# Other\n\nA second hide.\n")
+        ix, info = self.refresh()
+        self.assertEqual((self.names(), info["docs_removed"]), (["other.md"], 1))
+
+    def test_the_check_for_missing_documents_counts_them(self):
+        ix, _ = self.refresh()
+        self.assertTrue(ix.docs_expected_to_chunk(ix.dir / "corpus" / "docs"))
+
+    def test_a_file_stored_under_another_case_of_its_name_is_kept(self):
+        """A file system that ignores case keeps the old spelling when a file is written over."""
+        ix, _ = self.refresh()
+        lower = self.out.with_name("guide.md")
+        if not lower.exists():
+            self.skipTest("the file system tells names apart by case")
+        self.guide.rename(self.notes / "guide.md")
+        self.refresh()
+        self.out.rename(self.out.with_name("moved"))
+        self.out.with_name("moved").rename(self.out)
+        self.assertEqual(self.names(), ["Guide.MD"])
+        ix, info = self.refresh()
+        self.assertEqual((self.names(), info["docs_removed"]), (["Guide.MD"], 0))
+
+    def test_a_folder_named_like_a_document_is_not_a_converted_file(self):
+        folder = self.notes / "parts.md"
+        folder.mkdir()
+        (folder / "one.md").write_text("# One\n\nA hide by the marsh.\n")
+        ix, info = self.refresh()
+        self.assertEqual(self.names(), ["Guide.MD", "parts.md"])
 
 
 class DroppedByTheScan(Case):
@@ -287,6 +479,17 @@ class DroppedByTheScan(Case):
         self.assertEqual(self.converted, [])
         self.assertFalse(self.ix.index_file.exists())
 
+    def test_a_dropped_source_replaced_unseen_is_converted_after_a_failed_build(self):
+        self.write(5, "PAIRME")
+        self.refresh()
+        self.write(6, "Changed.")
+        self.failed_build()
+        self.converted.clear()
+        self.replace_unseen(5, "PAIRME", "benign")
+        self.refresh()
+        self.assertEqual(self.converted, ["note05.md"])
+        self.assertTrue(self.corpus_file(5).exists())
+
     def test_an_old_drop_does_not_cost_the_database_when_an_addition_fails(self):
         self.write(5, "PAIRME")
         self.refresh()
@@ -306,11 +509,13 @@ class DroppedByTheScan(Case):
 
 
 class AfterAFinishedRun(Case):
-    def test_no_converted_file_is_read(self):
+    def test_no_converted_file_and_no_unchanged_source_is_read(self):
         self.write(5, "Edited.")
-        with mock.patch.object(doc_corpus, "converted_file_intact") as check:
+        with mock.patch.object(doc_corpus, "converted_file_intact") as check, \
+                mock.patch.object(doc_corpus, "sha1_file", wraps=doc_corpus.sha1_file) as sha:
             self.refresh()
         check.assert_not_called()
+        self.assertEqual([c.args[0].name for c in sha.call_args_list], ["note05.md"])
         self.assertEqual(self.converted, ["note05.md"])
 
 
