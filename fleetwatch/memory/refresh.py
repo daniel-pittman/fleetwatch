@@ -1027,7 +1027,8 @@ class Index:
         if specs or (self.state / "docs-manifest.json").exists():
             docs = doc_corpus.convert_docs(specs, self.dir / "corpus" / "docs",
                                            self.state / "docs-manifest.json", self.scanner,
-                                           full=opts.full or prior_pending, opts=self.doc_options(), root=self.dir,
+                                           full=opts.full, check_files=prior_pending,
+                                           opts=self.doc_options(), root=self.dir,
                                            missing_hold_s=SETTINGS.docs_missing_hold_hours * 3600,
                                            before_write=mark_pending)
         beat()
@@ -1041,6 +1042,8 @@ class Index:
         unsafe_old_db = bool(
             st.get("removed") or withheld_text or withheld_tags or rescrubbed or orphaned
             or docs["removed"] or rules_changed or st.get("dropped_new") or docs.get("dropped")
+            # The unfinished run may be the one that dropped it, so the old index may hold it.
+            or prior_stale and docs.get("still_dropped")
         )
         if has_corpus:
             try:

@@ -939,6 +939,8 @@ REMOVED_UNVERIFIED = "its source selection cannot be verified while its docs fol
 DEFAULT_MISSING_HOLD_S = 72 * 3600
 REMOVED_GONE = "deleted, or no longer selected by its docs entry's include globs"
 REMOVED_DROPPED = "dropped by the privacy scan"
+# How the manifest's `skip` of a document the privacy scan dropped begins.
+DROPPED_SKIP = "dropped: "
 REMOVED_RENAMED = "converted again under a new name"
 REMOVED_ORPHAN = "a corpus file no source accounts for"
 
@@ -1191,12 +1193,30 @@ def options_key(opts):
     return hashlib.sha1(json.dumps([CONV_VERSION, opts], sort_keys=True).encode()).hexdigest()[:12]
 
 
+def converted_file_intact(entry, out, corpus_dir, root):
+    """Whether the corpus holds for a stored manifest entry exactly what the entry says: the
+    file whose text it recorded or, for an entry that records a skip, nothing at `out`, the
+    corpus path the document would have."""
+    try:
+        dest = safe_corpus_path(corpus_dir, entry.get("out") or out, root)
+        if not entry.get("out"):
+            return not dest.exists()
+        return dest.is_file() and sha1_file(dest) == entry.get("text_sha")
+    except (OSError, ValueError):
+        return False
+
+
 def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=False, opts=None,
-                 root=None, missing_hold_s=None, before_write=None):
+                 root=None, missing_hold_s=None, before_write=None, check_files=False):
     """Convert changed documents. `only` (a path) limits the run to that one source file and
     skips the deletion sweep. Returns dict(changed, removed, unchanged, errors, categories,
     skipped, by_type, dropped_columns, dropped). `opts` overrides DEFAULT_OPTS (the index's
     doc_options).
+
+    `full` converts every document. `check_files` is for a run after an unfinished one, which may
+    have written converted files and stopped before the manifest recorded them: a document whose
+    converted file is not what its manifest entry says is converted again, even when its source
+    is unchanged.
 
     File and folder names are scrubbed like text (scrub_names): the corpus path, an untitled
     document's title and every name in the result use the scrubbed spelling, and the
@@ -1206,7 +1226,7 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
     A document the scanner drops (an anonymous id paired with a name, in its text or in its
     names) is never written: its manifest entry records the reason as `skip`, it is listed in
     `skipped` and `dropped`, its scan categories are counted, and an earlier copy of it in the
-    corpus is removed.
+    corpus is removed. While it stays unchanged, later runs count it in `still_dropped` instead.
 
     `root` is the index's data folder (default: the corpus folder's parent). When the corpus
     folder or a folder between `root` and it is a symbolic link, nothing is converted, written
@@ -1254,10 +1274,13 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
     # here so no source path stays in state.
     stored = {(k if is_manifest_key(k) else manifest_key(k)): e for k, e in stored.items()}
     entries = {} if full or rules_changed else stored
+    if check_files:
+        entries = {k: e for k, e in entries.items() if k in files
+                   and converted_file_intact(e, named[k]["out"], corpus_dir, root)}
     new_entries = dict(stored) if only else {}
     res = dict(changed=[], removed=[], unchanged=0, errors=[], categories={}, skipped=skipped,
                by_type={}, dropped_columns=ctx.dropped, recalculated=0, recalc_failed=0,
-               dropped=[], never_index=len(never), removed_reasons={}, entries=entries_stats,
+               dropped=[], still_dropped=0, never_index=len(never), removed_reasons={}, entries=entries_stats,
                held=0)
     was_missing = manifest.get("_missing") if isinstance(manifest.get("_missing"), dict) else {}
     missing_now = was_missing if only else {}
@@ -1298,6 +1321,12 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
                                    "marks roster, grade, identity or instructor material), so it "
                                    "is never indexed" % only)
             raise NotSelected("%s is not selected by any docs entry of this index" % only)
+
+    def unchanged(name, entry):
+        res["unchanged"] += 1
+        if entry.get("skip"):
+            skipped.append((name, entry["skip"]))
+            res["still_dropped"] += entry["skip"].startswith(DROPPED_SKIP)
     todo = []
     for key, (p, label, rel) in targets.items():
         st = p.stat()
@@ -1312,9 +1341,7 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
             old = None      # its name now drops it; convert so the drop removes its file
         if old and old["mtime"] == st.st_mtime and old["size"] == st.st_size:
             new_entries[key] = dict(old, selection=evidence[key]) if old.get("out") else old
-            res["unchanged"] += 1
-            if old.get("skip"):
-                skipped.append((nm["name"], old["skip"]))
+            unchanged(nm["name"], old)
             continue
         if not hydrate(p):
             skipped.append((nm["name"], "cloud-only file not available"))
@@ -1326,9 +1353,7 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
             new_entries[key] = dict(old, mtime=st.st_mtime, size=st.st_size)
             if old.get("out"):
                 new_entries[key]["selection"] = evidence[key]
-            res["unchanged"] += 1
-            if old.get("skip"):
-                skipped.append((nm["name"], old["skip"]))
+            unchanged(nm["name"], old)
             continue
         todo.append((key, p, label, rel, st, sha))
     texts, kept = [], []
@@ -1367,7 +1392,7 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
                 cats[c] = cats.get(c, 0) + n
             drop = drop or nm["drop"]
             if drop:
-                why = "dropped: %s" % drop
+                why = DROPPED_SKIP + drop
                 skipped.append((nm["name"], why))
                 res["dropped"].append(out)
                 for c, n in cats.items():
@@ -1393,6 +1418,7 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
             dest = safe_corpus_path(corpus_dir, out, root)
             mark(dest.exists() or bool((stored.get(key) or {}).get("out")))
             dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.unlink(missing_ok=True)    # an unreadable file could not be written over
             dest.write_text(body)
             # A one-file run skips the sweep, so this file's copy under its old spelling (an
             # older rule left more of its name) is removed here.

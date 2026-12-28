@@ -1132,7 +1132,8 @@ SIGKILL), `index status` says "build pending", and what search does depends on w
 
 In either case partial commands (`index forget`, `index file`) refuse with `unfinished refresh; run
 fleetwatch index refresh NAME first`, and running `fleetwatch index refresh NAME` clears the state
-and rebuilds the index; every build first deletes the temporary files of builds that are gone. A
+and rebuilds the index. That refresh converts only the documents that changed and those whose
+converted file is not the one the last finished documents step recorded. Every build first deletes the temporary files of builds that are gone. A
 build that outlives a refresh killed with SIGKILL may still finish: when its database records the
 pending marker's build identity, search accepts it and the next refresh counts that build as done
 instead of building again.
