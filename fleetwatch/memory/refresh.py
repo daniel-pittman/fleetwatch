@@ -737,9 +737,10 @@ class Index:
         return self.state / "build-pending"
 
     @staticmethod
-    def marker_is_additive_only(marker):
+    def marker_says(marker, key):
+        """Whether the pending build's marker sets `key` (additive_only or embed_afresh)."""
         try:
-            return bool(json.loads(marker.read_text()).get("additive_only"))
+            return bool(json.loads(marker.read_text()).get(key))
         except (OSError, ValueError, AttributeError):
             return False
 
@@ -750,6 +751,8 @@ class Index:
         doc = dict(identity, started=now_iso(), writer_pid=os.getpid())
         if additive_only:
             doc["additive_only"] = True
+        if self.embed_afresh:
+            doc["embed_afresh"] = True
         tmp = marker.with_name(marker.name + ".tmp")
         tmp.write_text(json.dumps(doc) + "\n")
         os.replace(tmp, marker)
@@ -927,12 +930,15 @@ class Index:
 
     def refresh(self, opts, beat=lambda: None, plan=None):
         t0 = time.time()
-        self.beat, self.embed_afresh = beat, opts.full
         private_dirs(ROOT, self.dir)
         self.state.mkdir(parents=True, exist_ok=True)
         marker = self.build_marker()
         prior_pending = marker.exists() and not self.published_since(marker)
-        prior_stale = prior_pending and not self.marker_is_additive_only(marker)
+        # A --full stopped before its build finished is still owed to the index: the vectors in the
+        # database are the ones it was asked to replace.
+        self.beat, self.embed_afresh = beat, bool(
+            opts.full or prior_pending and self.marker_says(marker, "embed_afresh"))
+        prior_stale = prior_pending and not self.marker_says(marker, "additive_only")
         pending_identity = [None]
         pending_unsafe = [prior_stale]
 
@@ -2086,7 +2092,8 @@ def _run_all(reg, names, opts, caller=None, helping=None):
         while timed_out:
             name = timed_out[0]
             if mark:
-                write_run_marker(started_ns, None, done, routing_s=routing_s, current=name, left=timed_out[1:])
+                # `left` stays empty: a helping run that took one of these would count a second failure.
+                write_run_marker(started_ns, None, done, routing_s=routing_s, current=name)
             print("[%s] its build timed out; trying once more" % name, flush=True)
             res = attempt(name)
             # Passed over, the index still failed in this run, unless another run has refreshed it

@@ -265,7 +265,7 @@ class Retry(unittest.TestCase):
         out = io.StringIO()
         with mock.patch.object(refresh, "Index", make), mock.patch.object(refresh, "run_one", run_one), \
                 mock.patch.object(refresh, "load_registry", return_value=self.reg), \
-                mock.patch.object(refresh, "resolve_routing"), \
+                mock.patch.object(refresh, "resolve_routing", return_value=refresh.routing.RoutingPlan()), \
                 contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as cm:
             refresh._main(list(argv))
         self.assertEqual(cm.exception.code, code)
@@ -321,10 +321,23 @@ class Retry(unittest.TestCase):
             refresh._main([])
         self.assertEqual((broken.call_count, self.streak("alder")), (1, 2))
 
-    def test_the_marker_names_the_retry_and_what_is_left_of_them(self):
+    def test_the_marker_names_the_retry_and_offers_none_to_a_helping_run(self):
         self.go({"alder": ["timeout", "ok"], "birch": ["timeout", "ok"], "cedar": ["ok"]}, code=0)
         self.assertEqual([(m["current"], m["left"], m["ended"]) for m in self.markers[3:]],
-                         [("alder", ["birch"], None), ("birch", [], None)])
+                         [("alder", [], None), ("birch", [], None)])
+
+    def test_a_scheduled_run_during_the_retries_adds_no_second_failure(self):
+        out = io.StringIO()
+
+        def scheduled():
+            with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as cm:
+                refresh._main([])
+            self.assertEqual(cm.exception.code, 0)
+        self.hooks["alder", 2] = scheduled
+        self.go({"alder": ["timeout", "timeout"], "birch": ["timeout", "timeout"]}, code=1)
+        self.assertEqual(self.ran, ["alder", "birch", "alder", "birch"])
+        self.assertIn("nothing started", out.getvalue())
+        self.assertEqual((self.streak("alder"), self.streak("birch")), (1, 1))
 
     def test_an_index_removed_before_its_retry_is_passed_over(self):
         self.hooks["birch", 1] = lambda: self.reg["indexes"].pop("alder")
