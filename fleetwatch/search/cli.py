@@ -108,7 +108,10 @@ def print_results(results, query, as_json, tag="rrf", header=None):
 
 def cmd_build(ix, args):
     rep = engine.build(ix, progress=print)
-    print("Indexed %d chunks in %.1fs" % (rep["chunks"], rep["elapsed"]))
+    # A refresh shows this line alone, so it says how much of the last build's work was kept.
+    vectors = (" (vectors: %d windows reused, %d embedded)" % (rep["reused"], rep["embedded"])
+               if rep["backend"] != "tfidf" else "")
+    print("Indexed %d chunks in %.1fs%s" % (rep["chunks"], rep["elapsed"], vectors))
     print("Vectors: %d windows, %d chunks needed more than one" % (rep["windows"], rep["multi"]))
     print("Backend: %s" % rep["backend"])
     print("Deduped: %d chunks dropped as copies of a higher priority source" % rep["deduped"])

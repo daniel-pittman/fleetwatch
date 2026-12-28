@@ -32,6 +32,7 @@ try:
 except ImportError:
     np = None
 
+from . import build_progress, vector_reuse
 from .errors import (BuildBusy, ConfigError, EmbedderUnavailable, EmbeddingFailed, EmptyCorpus,
                      IndexMissing, IndexStale, ModelMismatch, NoProbesYet, ProbesInvalid,
                      ProbesMissing)
@@ -40,6 +41,8 @@ from .errors import (BuildBusy, ConfigError, EmbedderUnavailable, EmbeddingFaile
 # under an older format is reported as stale instead of failing with a schema or decode error.
 INDEX_VERSION = "3"
 REFRESH_BUILD_ENV = "FLEETWATCH_REFRESH_BUILD"
+# Set (to anything) for a build that must embed every window again instead of reusing vectors.
+EMBED_AFRESH_ENV = "FLEETWATCH_EMBED_AFRESH"
 
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*$")
 FENCE_RE = re.compile(r"^\s*(```|~~~)")
@@ -545,6 +548,10 @@ def collect_chunks(cfg):
 
 # ------------------------------------------------------------------------- backends
 
+# Windows embedded between two progress reports: a few batches, so that even a slow machine
+# reports well within the time a refresh allows a build without progress.
+ENCODE_SLICE = 512
+
 # Encodes on stdin-supplied text using whichever interpreter can import
 # sentence-transformers. Reads a JSON list of strings, writes raw float32.
 # A -c child puts its working directory first on sys.path, and an embedding_pythons entry
@@ -553,19 +560,23 @@ def collect_chunks(cfg):
 _SAFE_PATH = "import sys\nsys.path[:] = [p for p in sys.path if p]\n"
 
 _ENCODER_SRC = _SAFE_PATH + r"""
-import json, os, sys
+import json, os, runpy, sys
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
 os.environ.setdefault("USE_HUB_KERNELS", "NO")
 import numpy as np
 from sentence_transformers import SentenceTransformer
-inp, outp, model_name = sys.argv[1], sys.argv[2], sys.argv[3]
+inp, outp, model_name, size, progress = sys.argv[1:]
+size, report = int(size), runpy.run_path(progress)["report"]
 with open(inp) as fh:
     texts = json.load(fh)
 model = SentenceTransformer(model_name)
-vecs = model.encode(texts, batch_size=64, show_progress_bar=False,
-                    normalize_embeddings=True)
-np.asarray(vecs, dtype="float32").tofile(outp)
+with open(outp, "wb") as out:
+    for i in range(0, len(texts), size):
+        vecs = model.encode(texts[i:i + size], batch_size=64, show_progress_bar=False,
+                            normalize_embeddings=True)
+        out.write(np.asarray(vecs, dtype="float32").tobytes())
+        report()
 """
 
 
@@ -666,7 +677,8 @@ def find_embedder(cfg):
 
 
 def encode_texts(cfg, texts, embedder):
-    """Embed a list of strings, returning an (N, D) float32 array of unit vectors."""
+    """Embed a list of strings, returning an (N, D) float32 array of unit vectors. Reports
+    build progress after every ENCODE_SLICE strings, whichever interpreter embeds."""
     if np is None:
         raise EmbedderUnavailable("Embeddings need numpy. Install the `search` extra, or list a "
                                   "Python that has it under similarity.embedding_pythons.")
@@ -674,15 +686,21 @@ def encode_texts(cfg, texts, embedder):
     mode, exe = embedder
     if mode == "inproc":
         model = _load_model(model_name)
-        return np.asarray(model.encode(texts, batch_size=64, show_progress_bar=False,
-                                       normalize_embeddings=True), dtype="float32")
+        rows = []
+        for i in range(0, len(texts), ENCODE_SLICE):
+            rows.append(np.asarray(model.encode(texts[i:i + ENCODE_SLICE], batch_size=64,
+                                                show_progress_bar=False, normalize_embeddings=True),
+                                   dtype="float32"))
+            build_progress.report()
+        return np.concatenate(rows)
     with tempfile.TemporaryDirectory() as tmpdir:
         inp = Path(tmpdir) / "in.json"
         outp = Path(tmpdir) / "out.f32"
         inp.write_text(json.dumps(texts))
         prepare_hub(cfg)
         env = dict(os.environ)
-        proc = subprocess.run([exe, "-c", _ENCODER_SRC, str(inp), str(outp), model_name],
+        proc = subprocess.run([exe, "-c", _ENCODER_SRC, str(inp), str(outp), model_name,
+                               str(ENCODE_SLICE), os.path.abspath(build_progress.__file__)],
                               capture_output=True, env=env, cwd=tmpdir)
         if proc.returncode != 0 or not outp.exists():
             raise EmbeddingFailed("Embedding failed using %s:\n%s"
@@ -807,17 +825,18 @@ CREATE VIRTUAL TABLE chunks_fts USING fts5(
 );
 CREATE TABLE vectors (chunk_id INTEGER, window INTEGER, idx BLOB, val BLOB,
   PRIMARY KEY (chunk_id, window));
+CREATE TABLE %s;
 CREATE TABLE vocab (term TEXT PRIMARY KEY, idx INTEGER, idf REAL);
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE words (word TEXT PRIMARY KEY, df INTEGER);
 CREATE TABLE %s;
 CREATE INDEX exchange_providers_provider ON exchange_providers(provider);
-""" % PROVIDER_TABLE
+""" % (vector_reuse.KEY_TABLE, PROVIDER_TABLE)
 
 
 # How long a build waits for another build of the same index before giving up. It stays under
-# the 1800 s a plain index's refresh command is allowed, so a waiting build fails with BuildBusy
-# rather than being killed by that timeout.
+# the 1800 s a refresh allows a build that reports no progress (waiting is none), so a waiting
+# build fails with BuildBusy rather than being killed by that timeout.
 BUILD_LOCK_WAIT_S = 1500
 TEMP_SUFFIX_RE = re.compile(r"(\d+)(-journal|-wal|-shm)?")
 
@@ -869,7 +888,10 @@ def build(ix, progress=None):
     The vector backend is the config's similarity.backend: sentence-transformers (the
     default) raises EmbedderUnavailable when nothing can embed, rather than quietly writing
     a TF-IDF index that ranks worse; tfidf builds keyword vectors and needs no model.
-    `progress(text)`, when given, hears about the slow embedding step before it starts.
+    A window whose text the previous database already holds a vector for keeps that vector;
+    EMBED_AFRESH_ENV turns that off. `progress(text)`, when given, hears about the slow
+    embedding step before it starts; a watching refresh hears of each finished stage and batch
+    (build_progress).
     A second build of the same index waits for the first (build_lock) and then reads the
     corpus afresh; after BUILD_LOCK_WAIT_S it raises BuildBusy.
     """
@@ -890,6 +912,7 @@ def _build_locked(ix, progress):
     for c in chunks:
         c["also_in"] = json.dumps(c["also_in"]) if c.get("also_in") else None
         c.setdefault("tags", None)
+    build_progress.report()
 
     win = cfg["similarity"]["window_chars"]
     ovl = cfg["similarity"]["window_overlap"]
@@ -932,18 +955,28 @@ def _build_locked(ix, progress):
             for w in set(tokenize("%s %s" % (c["heading"] or "", c["text"]))):
                 df[w] = df.get(w, 0) + 1
         con.executemany("INSERT INTO words VALUES (?,?)", df.items())
+        build_progress.report()
 
+        reused = embedded = 0
         if embedder is not None:
             via = "in process" if embedder[0] == "inproc" else embedder[1]
             backend = "sentence-transformers:%s (via %s)" % (cfg["similarity"]["model"], via)
+            keys = [vector_reuse.text_key(t) for t in texts]
+            stored = {} if os.environ.get(EMBED_AFRESH_ENV) else vector_reuse.stored_vectors(
+                db_path, INDEX_VERSION, cfg["similarity"]["model"], set(keys))
+            build_progress.report()
             if progress:
-                progress("Embedding %d chunks with %s ..." % (len(texts), cfg["similarity"]["model"]))
-            vecs = encode_texts(cfg, texts, embedder)
+                progress("Embedding %d of %d windows with %s ..."
+                         % (len(set(keys)) - len(stored), len(texts), cfg["similarity"]["model"]))
+            vecs, reused, embedded = vector_reuse.window_vectors(
+                texts, keys, stored, lambda new: encode_texts(cfg, new, embedder))
             ids = [r[0] for r in con.execute("SELECT id FROM chunks ORDER BY id")]
             con.executemany("INSERT INTO vectors (chunk_id, window, idx, val) VALUES (?,?,?,?)",
-                            [(ids[ci], wi, None, np.asarray(v, dtype="float32").tobytes())
-                             for (ci, wi), v in zip(owners, vecs)])
-            con.execute("INSERT INTO meta VALUES ('dim', ?)", (str(len(vecs[0])),))
+                            ((ids[ci], wi, None, v) for (ci, wi), v in zip(owners, vecs)))
+            con.executemany("INSERT OR IGNORE INTO vector_keys VALUES (?,?,?)",
+                            ((k, ids[ci], wi) for k, (ci, wi) in zip(keys, owners)))
+            con.execute("INSERT INTO meta VALUES ('dim', ?)",
+                        (str(len(vecs[0]) // np.dtype("float32").itemsize),))
         else:
             backend = "tfidf"
             vocab, idf, rows = build_tfidf(texts, cfg["similarity"]["max_features"])
@@ -955,6 +988,7 @@ def _build_locked(ix, progress):
                 [(ids[ci], wi, struct.pack("<%di" % len(ix_), *ix_),
                   struct.pack("<%df" % len(vl), *vl))
                  for (ci, wi), (ix_, vl) in zip(owners, rows)])
+        build_progress.report()
         con.execute("INSERT INTO meta VALUES ('version', ?)", (INDEX_VERSION,))
         con.execute("INSERT INTO meta VALUES ('model', ?)", (cfg["similarity"]["model"],))
         con.execute("INSERT INTO meta VALUES ('backend', ?)", (backend,))
@@ -978,7 +1012,7 @@ def _build_locked(ix, progress):
     for c in chunks:
         counts[c["kind"]] = counts.get(c["kind"], 0) + 1
     return dict(chunks=len(chunks), elapsed=time.time() - t0, windows=len(texts), multi=multi,
-                backend=backend, deduped=deduped, index_path=db_path,
+                reused=reused, embedded=embedded, backend=backend, deduped=deduped, index_path=db_path,
                 size_mb=db_path.stat().st_size / 1e6, per_root=per_root, by_kind=counts,
                 skipped_roots=skipped)
 
