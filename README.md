@@ -1106,11 +1106,17 @@ never pruned, and an index removed from the registry since the run started is sk
 
 **Documents always reach the search index.** A session index's search config is generated from its registry entry, and a top-level key in the config folder's `search_overrides.yaml` replaces the generated key whole. When an overridden `roots` list leaves out the docs corpus (the folder migration writes one from an older config that had no documents), the docs root is added back as soon as the entry has a docs entry. A build that indexes no chunk from `corpus/docs` while it holds converted documents fails the run with the reason (in `index status` and `last_run.json`) instead of counting the documents as changed, and the next refresh builds again.
 
-**How long a refresh takes, and an interrupted one.** Document conversion is incremental, but the
-engine build embeds every chunk of the index each time it runs, so the refresh after a large `docs
-add` can take tens of minutes on a large index or a busy machine (each build is stopped after 30
-minutes). Give a refresh you start by hand no short deadline, or skip it: the scheduled indexer
-picks up the new entry on its next run. A build writes the new database beside the old one
+**How long a refresh takes, and an interrupted one.** Document conversion is incremental, and a
+refresh embeds only text that is new, keeping the earlier vector of every unchanged passage.
+`fleetwatch index refresh NAME --full` parses and embeds everything again, which is the way out if
+stored vectors are ever wrong. The refresh after a large `docs add`, and the first one after a
+change of model, can still take tens of minutes on a large index or a busy machine. A build that
+keeps advancing is left to finish, up to 4 hours; one that makes no progress for 30 minutes is
+stopped, and a plain index's own refresh commands get 30 minutes each in total. `index refresh
+--all` tries an index that was stopped this way once more after it has been through the others,
+and counts the two attempts as one run in the failure streak. Give a refresh you start by hand no
+short deadline, or skip it: the scheduled indexer picks up the new entry on its next run. A build
+writes the new database beside the old one
 (`NAME.sqlite.tmp.<pid>`) and renames it into place only when it is complete. While a refresh is
 live (its writer process is still running and holds the refresh lock), the previous database stays
 searchable. When a refresh stops before the build finishes (a timeout, a sleep, SIGTERM or

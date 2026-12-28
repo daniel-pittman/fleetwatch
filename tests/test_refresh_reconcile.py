@@ -111,6 +111,14 @@ class Reconcile(unittest.TestCase):
         self.assertEqual((info["sessions_removed"], info["built"]), (1, True))
         self.assertFalse((ix.state / "sessions" / (SIDS[1] + ".jsonl")).exists())
 
+    def test_full_builds_an_unchanged_index_and_embeds_it_afresh(self):
+        self.refresh()
+        self.builds.clear()
+        ix, info = self.refresh()
+        self.assertEqual((self.builds, ix.embed_afresh), ([], False))
+        ix, info = self.refresh(full=True)
+        self.assertEqual((self.builds, ix.embed_afresh), (["demo"], True))
+
     def test_an_unknown_on_missing_value_is_an_error(self):
         self.entry["transcripts"]["on_missing"] = "delete"
         with self.assertRaises(ValueError):
