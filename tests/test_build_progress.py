@@ -5,7 +5,6 @@ import contextlib
 import io
 import json
 import os
-import subprocess
 import sys
 import tempfile
 import time
@@ -58,7 +57,7 @@ class Limit(unittest.TestCase):
 
     def test_a_command_that_advances_forever_ends_at_the_ceiling(self):
         with mock.patch.object(refresh, "BUILD_CEILING_S", 5), self.assertRaises(refresh.BuildTimedOut) as cm:
-            self.run_bounded("while True:\n    report()\n    time.sleep(0.1)\n", timeout=4)
+            self.run_bounded("while True:\n    report()\n", timeout=4)
         self.assertIn("timed out after 5s: ", str(cm.exception))
 
     def test_a_command_that_stops_advancing_is_stopped(self):
@@ -240,6 +239,7 @@ class Retry(unittest.TestCase):
 
         def make(name, entry, defaults):
             def one(opts, beat, plan=None):
+                time.sleep(0.02)        # past the start of the run on a file system with coarse times
                 self.ran.append(name)
                 self.markers.append(refresh.read_run_marker())
                 outcome = left[name].pop(0)

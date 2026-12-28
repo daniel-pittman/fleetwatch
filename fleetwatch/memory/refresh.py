@@ -471,11 +471,11 @@ def run_bounded(argv, cwd, timeout=None, env=None, progress=None, beat=lambda: N
     timeout = BUILD_TIMEOUT_S if timeout is None else timeout
     proc = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             text=True, start_new_session=True, env=env)
-    started = last = time.monotonic()
+    started = time.monotonic()
+    stop = started + timeout
     seen = 0
     try:
         while True:
-            stop = min(last + timeout, started + BUILD_CEILING_S) if seen else started + timeout
             try:
                 out, err = proc.communicate(
                     timeout=min(PROGRESS_POLL_S, max(stop - time.monotonic(), 0)))
@@ -483,10 +483,11 @@ def run_bounded(argv, cwd, timeout=None, env=None, progress=None, beat=lambda: N
             except subprocess.TimeoutExpired:
                 now = time.monotonic()
             advances = build_progress.advances(progress) if progress else 0
-            if advances > seen and now < started + BUILD_CEILING_S:
-                seen, last = advances, now
+            if advances > seen:
+                seen = advances
+                stop = min(now + timeout, started + BUILD_CEILING_S)
                 beat()
-            elif now >= stop:
+            if now >= stop:
                 why = ("%ds" % BUILD_CEILING_S if now >= started + BUILD_CEILING_S
                        else "%ds without progress" % timeout if seen else "%ds" % timeout)
                 raise BuildTimedOut("timed out after %s: %s" % (why, " ".join(str(a) for a in argv[1:])))
