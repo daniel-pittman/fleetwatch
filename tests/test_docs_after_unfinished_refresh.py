@@ -295,6 +295,15 @@ class DroppedByTheScan(Case):
             self.failed_build()
         self.assertTrue(self.ix.index_file.exists())
 
+    def test_an_index_whose_documents_are_all_dropped_has_nothing_to_build(self):
+        for i in range(N_DOCS):
+            self.write(i, "PAIRME")
+        for _ in range(3):
+            ix, info = self.refresh(fail=True)          # a build of an empty corpus would fail
+            self.assertFalse(info["built"] or ix.index_file.exists() or ix.build_marker().exists())
+        self.write(5, "Harmless again.")
+        self.assertTrue(self.refresh()[1]["built"])
+
 
 class AfterAFinishedRun(Case):
     def test_no_converted_file_is_read(self):

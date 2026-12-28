@@ -1038,7 +1038,8 @@ class Index:
 
         changed = sess_changed + len(docs["changed"]) + len(docs["removed"])
         beat()
-        has_corpus = n_live > 0 or bool(docs["changed"]) or docs["unchanged"] > 0 or docs.get("held", 0) > 0
+        # Read from the folder: a document that is skipped every run counts as unchanged too.
+        has_corpus = any((self.dir / "corpus").rglob("*.md"))
         unsafe_old_db = bool(
             st.get("removed") or withheld_text or withheld_tags or rescrubbed or orphaned
             or docs["removed"] or rules_changed or st.get("dropped_new") or docs.get("dropped")
