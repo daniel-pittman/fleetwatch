@@ -2,6 +2,24 @@
 
 All notable changes to fleetwatch are documented here.
 
+## 1.15.1 (2026-12-28)
+
+The first refresh that rebuilds an index after this update still embeds all of its text. Refreshes are faster from the next one on.
+
+### Changed
+
+- An index refresh embeds only text that is new or changed, and keeps the stored vectors of the rest. After one edited document in a small index, a refresh took 14 seconds instead of 67.
+- A build is stopped after 30 minutes without progress, or after 4 hours in all. Before, it was stopped after 30 minutes even while it was advancing, and search could then refuse the index for hours. A custom build command that reports no progress still has 30 minutes in total.
+- After `index refresh --all` has gone through every index, it tries those whose build timed out once more.
+- After an interrupted refresh, the next one converts only the documents that changed or whose converted file is wrong, instead of all of them.
+- `index refresh --full` always rebuilds and embeds everything again, even when no text changed.
+
+### Fixed
+
+- A document filed with `index file` while other privacy rules were in force is converted again at the next refresh, so text the current rules redact no longer stays searchable.
+- `index file` no longer leaves a wrong record when two documents' names become the same after redaction.
+- A stale converted file ending in `.MD` is removed like any other.
+
 ## 1.15.0 (2026-12-24)
 
 ### Added
