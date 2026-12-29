@@ -41,6 +41,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .. import claude_cli
+from .doc_corpus import converted_files
 from .render import render_exchange
 from .session_parse import DEFAULT_RULES, jsonl_lines
 
@@ -410,7 +411,7 @@ def write_corpus(records, cache, tc, corpus_dir, rules=DEFAULT_RULES, *, replace
                 replaced.add(path)
             changed += 1
     if corpus_dir.exists():
-        for p in corpus_dir.rglob("*.md"):
+        for p in list(converted_files(corpus_dir)):
             if p not in wanted:
                 mark(True)
                 p.unlink()

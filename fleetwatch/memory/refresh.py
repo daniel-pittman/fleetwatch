@@ -20,8 +20,8 @@ when something changed.
                                           remove one session's records, tags and corpus
                                           files from an index, then rebuild
 
-Options for a refresh: --full (reparse everything), --no-tag, --tag-budget N, --build (force
-the engine build).
+Options for a refresh: --full (reparse everything and embed every window again), --no-tag,
+--tag-budget N, --build (force the engine build).
 
 Needs spaCy (the `memory` extra). The engine build runs `fleetwatch index build NAME` (or an
 index folder's own search.py) under settings.toml [paths] build_python (default: this Python). Paths, the owner's identity, the
@@ -29,7 +29,8 @@ zone, the heartbeat patterns, the rule packs and the protected groups come from 
 (fleetwatch.settings.indexer); an invalid settings.toml stops the run before any index is touched.
 Each index has an atomic mkdir lock that records its holder's process ID (broken at once when
 that process is gone, or after 60 minutes if it has no recorded holder); one index failing
-never stops the others. A whole-registry run takes the index whose last refresh is oldest first.
+never stops the others. A whole-registry run takes the index whose last refresh is oldest first,
+and at its end tries an index whose build timed out once more.
 Only one whole-registry run goes at a time (run_lock); a scheduled run that finds one running
 refreshes the indexes it has not reached, from the end of its queue (at most one such helper,
 help_lock), and builds of one index file wait for each other (the engine's build_lock). The process exits if its
@@ -52,6 +53,7 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -63,6 +65,7 @@ import yaml
 
 from fleetwatch import migrate, settings as fleetwatch_settings
 from fleetwatch.providers import format_counts
+from fleetwatch.search import build_progress
 
 from . import antigravity_parse, codex_parse, doc_corpus, routing, session_parse, session_tagger
 from .privacy_scan import RuleSet, Scanner, protected_ready
@@ -437,7 +440,17 @@ def now_iso():
 # the run ends, so a build that never returns would stop every later scheduled run. Each build
 # command is therefore bounded; on timeout its whole process group is killed, so a grandchild
 # (the engine build a refresh command starts) cannot keep the index's writer lock either.
+# BUILD_TIMEOUT_S is the longest a build may go without reporting progress (build_progress), so a
+# slow build that advances finishes; a command that never reports gets that long in total.
+# BUILD_CEILING_S ends a build that would advance forever.
 BUILD_TIMEOUT_S = 1800
+BUILD_CEILING_S = 4 * 3600
+# How often a running build's progress is read.
+PROGRESS_POLL_S = 1.0
+
+
+class BuildTimedOut(RuntimeError):
+    """A build command was stopped for taking too long, so the same command may succeed later."""
 
 
 def _kill_group(proc):
@@ -448,21 +461,39 @@ def _kill_group(proc):
     proc.communicate()
 
 
-def run_bounded(argv, cwd, timeout=None, env=None):
+def run_bounded(argv, cwd, timeout=None, env=None, progress=None, beat=lambda: None):
     """subprocess.run(argv, capture_output=True, text=True) in its own session, killed with its
-    whole process group after `timeout` seconds (BUILD_TIMEOUT_S by default). A timeout raises
-    RuntimeError naming the command, which fails that index only."""
+    whole process group after `timeout` seconds (BUILD_TIMEOUT_S by default) without progress.
+    `progress` is the file the command reports its progress to; `beat` is called when it has
+    grown, and BUILD_CEILING_S then bounds the whole run. Without a report the limit is the
+    command's total time. A timeout raises BuildTimedOut naming the command, which fails that
+    index only."""
     timeout = BUILD_TIMEOUT_S if timeout is None else timeout
     proc = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             text=True, start_new_session=True, env=env)
+    started = time.monotonic()
+    stop = started + timeout
+    seen = 0
     try:
-        out, err = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        _kill_group(proc)
-        raise RuntimeError("timed out after %ds: %s" % (timeout, " ".join(str(a) for a in argv[1:])))
+        while True:
+            try:
+                out, err = proc.communicate(
+                    timeout=min(PROGRESS_POLL_S, max(stop - time.monotonic(), 0)))
+                break
+            except subprocess.TimeoutExpired:
+                now = time.monotonic()
+            advances = build_progress.advances(progress) if progress else 0
+            if advances > seen:
+                seen = advances
+                stop = min(now + timeout, started + BUILD_CEILING_S)
+                beat()
+            if now >= stop:
+                why = ("%ds" % BUILD_CEILING_S if now >= started + BUILD_CEILING_S
+                       else "%ds without progress" % timeout if seen else "%ds" % timeout)
+                raise BuildTimedOut("timed out after %s: %s" % (why, " ".join(str(a) for a in argv[1:])))
     except BaseException:
-        # Ctrl-C, or launchd stopping the job: the build runs in its own session, so it would
-        # otherwise keep running, and keep holding the index's writer lock, after this run ends.
+        # A timeout, Ctrl-C, or launchd stopping the job: the build runs in its own session, so it
+        # would otherwise keep running, and keep holding the index's writer lock, after this run ends.
         _kill_group(proc)
         raise
     return subprocess.CompletedProcess(argv, proc.returncode, out, err)
@@ -562,7 +593,18 @@ class Lock:
             shutil.rmtree(self.path, ignore_errors=True)
 
 
+def build_env(afresh):
+    """The environment of a build command; `afresh` makes it embed every window again."""
+    from fleetwatch.search.engine import EMBED_AFRESH_ENV
+    return dict(os.environ, **({EMBED_AFRESH_ENV: "1"} if afresh else {}))
+
+
 class Index:
+    # Set by refresh() for the build it ends with: a build outside a refresh reuses vectors and
+    # has no lock to keep fresh.
+    embed_afresh = False
+    beat = staticmethod(lambda: None)
+
     def __init__(self, name, entry, defaults):
         self.name, self.entry, self.defaults = name, entry, defaults
         self.dir = ROOT / name              # data: corpus, index, state
@@ -695,9 +737,10 @@ class Index:
         return self.state / "build-pending"
 
     @staticmethod
-    def marker_is_additive_only(marker):
+    def marker_says(marker, key):
+        """Whether the pending build's marker sets `key` (additive_only or embed_afresh)."""
         try:
-            return bool(json.loads(marker.read_text()).get("additive_only"))
+            return bool(json.loads(marker.read_text()).get(key))
         except (OSError, ValueError, AttributeError):
             return False
 
@@ -708,6 +751,8 @@ class Index:
         doc = dict(identity, started=now_iso(), writer_pid=os.getpid())
         if additive_only:
             doc["additive_only"] = True
+        if self.embed_afresh:
+            doc["embed_afresh"] = True
         tmp = marker.with_name(marker.name + ".tmp")
         tmp.write_text(json.dumps(doc) + "\n")
         os.replace(tmp, marker)
@@ -774,8 +819,14 @@ class Index:
                 else [BUILD_PY, "-P", "-m", "fleetwatch", "index", "build", self.name])
         marker = self.build_marker()
         identity = self.build_identity(json.loads(marker.read_text())) if marker.exists() else None
-        env = dict(os.environ, **{REFRESH_BUILD_ENV: json.dumps(identity)}) if identity else None
-        p = run_bounded(argv, self.dir, env=env)
+        env = build_env(self.embed_afresh)
+        if identity:
+            env[REFRESH_BUILD_ENV] = json.dumps(identity)
+        with tempfile.TemporaryDirectory() as tmp:
+            progress = Path(tmp) / "progress"
+            progress.touch()
+            env[build_progress.PROGRESS_ENV] = str(progress)
+            p = run_bounded(argv, self.dir, env=env, progress=progress, beat=self.beat)
         if p.returncode != 0:
             raise RuntimeError("engine build failed: " + p.stderr.strip()[-400:])
         if identity and identity != self.published_build():
@@ -804,7 +855,7 @@ class Index:
         """Whether the engine's own chunker yields at least one chunk from a document of
         corpus/docs, so a corpus of documents that legitimately hold none never fails a build."""
         from fleetwatch.search import engine
-        files = [f for f in sorted(docs.rglob("*.md")) if f.stat().st_size >= self.DOCS_CHECK_MIN_BYTES]
+        files = [f for f in sorted(doc_corpus.converted_files(docs)) if f.stat().st_size >= self.DOCS_CHECK_MIN_BYTES]
         if not files:
             return False
         try:
@@ -883,7 +934,11 @@ class Index:
         self.state.mkdir(parents=True, exist_ok=True)
         marker = self.build_marker()
         prior_pending = marker.exists() and not self.published_since(marker)
-        prior_stale = prior_pending and not self.marker_is_additive_only(marker)
+        # A --full stopped before its build finished is still owed to the index: the vectors in the
+        # database are the ones it was asked to replace.
+        self.beat, self.embed_afresh = beat, bool(
+            opts.full or prior_pending and self.marker_says(marker, "embed_afresh"))
+        prior_stale = prior_pending and not self.marker_says(marker, "additive_only")
         pending_identity = [None]
         pending_unsafe = [prior_stale]
 
@@ -946,7 +1001,7 @@ class Index:
         # a file no live record backs (a session that left the index, or stored records an
         # earlier run dropped) is `orphaned`, and the rewrite removes it; a live record with no
         # file yet is `unwritten`. The rewrite keeps every live and held session.
-        on_disk = set(corpus_session.rglob("*.md")) if corpus_session.exists() else set()
+        on_disk = set(doc_corpus.converted_files(corpus_session)) if corpus_session.exists() else set()
         paths = [(session_tagger.corpus_file(r, corpus_session, PARSE_RULES), r) for r in live]
         wanted = {p for p, _ in paths}
         orphaned, unwritten = bool(on_disk - wanted), bool(wanted - on_disk)
@@ -972,7 +1027,8 @@ class Index:
         if specs or (self.state / "docs-manifest.json").exists():
             docs = doc_corpus.convert_docs(specs, self.dir / "corpus" / "docs",
                                            self.state / "docs-manifest.json", self.scanner,
-                                           full=opts.full or prior_pending, opts=self.doc_options(), root=self.dir,
+                                           full=opts.full, check_files=prior_pending,
+                                           opts=self.doc_options(), root=self.dir,
                                            missing_hold_s=SETTINGS.docs_missing_hold_hours * 3600,
                                            before_write=mark_pending)
         beat()
@@ -982,15 +1038,19 @@ class Index:
 
         changed = sess_changed + len(docs["changed"]) + len(docs["removed"])
         beat()
-        has_corpus = n_live > 0 or bool(docs["changed"]) or docs["unchanged"] > 0 or docs.get("held", 0) > 0
+        # Read from the folder: a document that is skipped every run counts as unchanged too.
+        has_corpus = any(doc_corpus.converted_files(self.dir / "corpus"))
         unsafe_old_db = bool(
             st.get("removed") or withheld_text or withheld_tags or rescrubbed or orphaned
             or docs["removed"] or rules_changed or st.get("dropped_new") or docs.get("dropped")
+            or docs.get("other_rules")
+            # The unfinished run may be the one that dropped it, so the old index may hold it.
+            or prior_stale and docs.get("still_dropped")
         )
         if has_corpus:
             try:
                 built, build_s, idx_line, retried = self.build_if(
-                    changed or opts.build or rules_changed or not self.index_file.exists(),
+                    changed or opts.build or opts.full or rules_changed or not self.index_file.exists(),
                     additive_only=not unsafe_old_db and not pending_unsafe[0],
                     prior_pending=prior_pending,
                     pending_identity=pending_identity[0],
@@ -1094,12 +1154,12 @@ class Index:
                 self.write_build_marker(pending_identity[0], additive_only=False)
 
         corpus = self.dir / "corpus" / "session"
-        for f in sorted(corpus.rglob("*.md")) if corpus.exists() else []:
+        for f in sorted(doc_corpus.converted_files(corpus)) if corpus.exists() else []:
             if header.search(f.read_text().partition("\n\n## ")[0]):
                 mark_pending()
                 f.unlink()
                 n_files += 1
-        if not any((self.dir / "corpus").rglob("*.md")):
+        if not any(doc_corpus.converted_files(self.dir / "corpus")):
             self.index_file.unlink(missing_ok=True)
             marker.unlink(missing_ok=True)
             built, build_s = False, 0
@@ -1231,12 +1291,13 @@ def _run_plain_locked(name, entry, opts, state, lock):
             # A command that times out or cannot start is recorded like one that exits nonzero:
             # doctor, the board and the streak alert read only last_run.json.
             try:
-                r = run_bounded(argv, plain_dir(name))
+                r = run_bounded(argv, plain_dir(name), env=build_env(opts.full))
             except (RuntimeError, OSError) as e:
                 (state / "last_error.log").write_text(
                     "%s\n%s\n%s: %s\n" % (now_iso(), " ".join(argv), type(e).__name__, e))
                 (state / "last_run.json").write_text(json.dumps(dict(
-                    index=name, kind="plain", finished=now_iso(), ok=False, error=str(e)), indent=1))
+                    index=name, kind="plain", finished=now_iso(), ok=False, error=str(e),
+                    timed_out=isinstance(e, BuildTimedOut)), indent=1))
                 print("[%s] FAILED: %s (detail in %s)" % (name, e, state / "last_error.log"))
                 return False
             if r.returncode != 0:
@@ -1345,8 +1406,8 @@ def run_one(reg, name, opts, plan=None):
             ix.state.mkdir(parents=True, exist_ok=True)
             (ix.state / "last_error.log").write_text("%s\n%s" % (now_iso(), traceback.format_exc()))
             (ix.state / "last_run.json").write_text(json.dumps(
-                dict(index=name, finished=now_iso(), ok=False, error="%s: %s" % (type(e).__name__, e)),
-                indent=1))
+                dict(index=name, finished=now_iso(), ok=False, error="%s: %s" % (type(e).__name__, e),
+                     timed_out=isinstance(e, BuildTimedOut)), indent=1))
             print("[%s] FAILED: %s: %s (traceback in %s)" % (name, type(e).__name__, e,
                                                            ix.state / "last_error.log"))
             return False
@@ -1961,8 +2022,10 @@ def protected_groups_now():
 
 def _run_all(reg, names, opts, caller=None, helping=None):
     """Refresh `names` in order. A whole-registry run (no opts.index) writes the run marker and
-    passes over an index another run refreshed since it started. A helper reuses the main run's
-    plan and takes only indexes the same run's marker still lists as not reached."""
+    passes over an index another run refreshed since it started; once it has been through every
+    index, it tries those that timed out once more, and the two attempts count as one run in the
+    failure streak. A helper reuses the main run's plan and takes only indexes the same run's
+    marker still lists as not reached."""
     from fleetwatch import indexes
     started_ns, done = time.time_ns(), []
     started = started_ns / 10**9
@@ -1981,7 +2044,61 @@ def _run_all(reg, names, opts, caller=None, helping=None):
             if mark:
                 write_run_marker(started_ns, time.time(), done, error=str(e) or type(e).__name__)
             raise
-    failed, skipped = [], []
+    failed, skipped, timed_out = [], [], []
+
+    def attempt(name, second=False):
+        """run_one's result for `name`, or SKIPPED when this run must pass over it. A second
+        attempt only finishes the build: the first one spent the run's tag budget, and a plain
+        index's first commands may already have made its index file newer than its sources."""
+        if helping:
+            running = read_run_marker()
+            if name not in _marker_left(running) or running.get("started") != helping["started"]:
+                print("[%s] the running refresh run has reached it; skipped" % name, flush=True)
+                return SKIPPED
+        if mark and not (getattr(opts, "full", False) or getattr(opts, "build", False)) \
+                and refreshed_since(name, started_ns):
+            print("[%s] refreshed by another run since this run started; skipped" % name, flush=True)
+            return SKIPPED
+        entry = current_entry(reg, name)
+        if entry is None:
+            print("[%s] removed from the registry since this run started; skipped" % name, flush=True)
+            return SKIPPED
+        # The run was checked against the trust guard when it started; an index moved into a
+        # protected group since then is checked again before it is touched.
+        if agent and fleetwatch_settings.is_protected(entry.get("group"), protected_groups_now()):
+            print("[%s] refused: its group is protected and an agent started this run; skipped"
+                  % name, flush=True)
+            return SKIPPED
+        run_opts = opts
+        if second:
+            run_opts = argparse.Namespace(**dict(vars(opts), no_tag=True,
+                                                 build=getattr(opts, "build", False)
+                                                 or entry.get("kind") == "plain"))
+        return run_one(dict(reg, indexes=dict(reg["indexes"], **{name: entry})), name, run_opts)
+
+    def still_failed(name):
+        """Whether an index whose attempt failed in this run still counts as failed: no other run
+        has refreshed it since, and it has not left the registry (one that cannot be read
+        removes nothing)."""
+        if refreshed_since(name, started_ns):
+            return False
+        try:
+            return current_entry(reg, name) is not None
+        except Exception:
+            return True
+
+    def settle(name, res):
+        """Count the final result of `name` in this run."""
+        if res == SKIPPED:
+            skipped.append(name)
+        elif res:
+            record_streak(name, None)
+            if refreshed_since(name, started_ns):
+                done.append(name)
+        else:
+            failed.append(name)
+            record_streak(name, last_error(name))
+
     closed = False
     error = None
     try:
@@ -1990,39 +2107,22 @@ def _run_all(reg, names, opts, caller=None, helping=None):
         for i, name in enumerate(names):
             if mark:
                 write_run_marker(started_ns, None, done, routing_s=routing_s, current=name, left=names[i + 1:])
-            if helping:
-                running = read_run_marker()
-                if name not in _marker_left(running) or running.get("started") != helping["started"]:
-                    print("[%s] the running refresh run has reached it; skipped" % name, flush=True)
-                    skipped.append(name)
-                    continue
-            if mark and not (getattr(opts, "full", False) or getattr(opts, "build", False)) \
-                    and refreshed_since(name, started_ns):
-                print("[%s] refreshed by another run since this run started; skipped" % name, flush=True)
-                skipped.append(name)
-                continue
-            entry = current_entry(reg, name)
-            if entry is None:
-                print("[%s] removed from the registry since this run started; skipped" % name, flush=True)
-                skipped.append(name)
-                continue
-            # The run was checked against the trust guard when it started; an index moved into a
-            # protected group since then is checked again before it is touched.
-            if agent and fleetwatch_settings.is_protected(entry.get("group"), protected_groups_now()):
-                print("[%s] refused: its group is protected and an agent started this run; skipped"
-                      % name, flush=True)
-                skipped.append(name)
-                continue
-            res = run_one(dict(reg, indexes=dict(reg["indexes"], **{name: entry})), name, opts)
-            if res == SKIPPED:
-                skipped.append(name)
-            elif res:
-                record_streak(name, None)
-                if refreshed_since(name, started_ns):
-                    done.append(name)
+            res = attempt(name)
+            if not res and not opts.index and last_run_since(name, started_ns).get("timed_out"):
+                timed_out.append(name)
             else:
-                failed.append(name)
-                record_streak(name, last_error(name))
+                settle(name, res)
+        while timed_out:
+            name = timed_out[0]
+            if mark:
+                # `left` stays empty: a helping run that took one of these would count a second failure.
+                write_run_marker(started_ns, None, done, routing_s=routing_s, current=name)
+            print("[%s] its build timed out; trying once more" % name, flush=True)
+            res = attempt(name, second=True)
+            if res == SKIPPED and still_failed(name):
+                res = False
+            timed_out.pop(0)
+            settle(name, res)
         t_end = time.time()
         if mark:
             write_run_marker(started_ns, t_end, done, routing_s=routing_s)
@@ -2034,6 +2134,8 @@ def _run_all(reg, names, opts, caller=None, helping=None):
             error = str(e) or type(e).__name__
         raise
     finally:
+        for name in filter(still_failed, timed_out):    # stopped before its second attempt ended
+            record_streak(name, last_error(name))
         if mark and not closed:
             write_run_marker(started_ns, time.time(), done, routing_s=routing_s,
                              error=error or "interrupted")
@@ -2081,14 +2183,20 @@ def registry_read_lock():
         os.close(fd)
 
 
-def refreshed_since(name, started_ns):
-    """Whether a successful last_run.json was written at or after the start of this run."""
+def last_run_since(name, started_ns):
+    """last_run.json of `name` when it was written at or after the start of this run, else {}."""
     try:
         with (ROOT / name / "state" / "last_run.json").open() as fh:
             info = json.load(fh)
-            return bool(info.get("ok")) and os.fstat(fh.fileno()).st_mtime_ns >= started_ns
-    except (OSError, ValueError, TypeError, AttributeError):
-        return False
+            fresh = isinstance(info, dict) and os.fstat(fh.fileno()).st_mtime_ns >= started_ns
+    except (OSError, ValueError):
+        return {}
+    return info if fresh else {}
+
+
+def refreshed_since(name, started_ns):
+    """Whether a successful last_run.json was written at or after the start of this run."""
+    return bool(last_run_since(name, started_ns).get("ok"))
 
 
 def write_run_marker(started_ns, ended, finished, routing_s=None, error=None, current=None, left=()):
