@@ -17,6 +17,7 @@ os.environ.setdefault("FLEETWATCH_NO_MIGRATE", "1")
 from fleetwatch import index_health  # noqa: E402
 from fleetwatch.memory import refresh  # noqa: E402
 from fleetwatch.search import build_progress, engine  # noqa: E402
+import test_refresh_reconcile as reconcile  # noqa: E402
 from test_search_library import GARDEN, make_index  # noqa: E402
 
 REPO = Path(refresh.__file__).resolve().parents[2]
@@ -57,7 +58,9 @@ class Limit(unittest.TestCase):
 
     def test_a_command_that_advances_forever_ends_at_the_ceiling(self):
         with mock.patch.object(refresh, "BUILD_CEILING_S", 5), self.assertRaises(refresh.BuildTimedOut) as cm:
-            self.run_bounded("while True:\n    report()\n", timeout=4)
+            # The command ends by itself, so without a ceiling this fails instead of never ending.
+            self.run_bounded("end = time.monotonic() + 20\nwhile time.monotonic() < end:\n    report()\n",
+                             timeout=4)
         self.assertIn("timed out after 5s: ", str(cm.exception))
 
     def test_a_command_that_stops_advancing_is_stopped(self):
@@ -366,9 +369,99 @@ class Retry(unittest.TestCase):
         self.assertEqual((self.streak("alder"), len(self.failures())), (2, 2))
         self.assertIn("interrupted", refresh.read_run_marker()["error"])
 
+    def test_a_stopped_run_counts_no_failure_for_an_index_refreshed_since(self):
+        self.hooks["birch", 1] = lambda: self.succeed("alder")
+        self.go({"alder": ["timeout"], "birch": ["stop"]}, code=143)
+        self.assertEqual((self.streak("alder"), self.failures()), (0, []))
+
+    def test_a_stopped_run_counts_no_failure_for_an_index_that_left_the_registry(self):
+        self.hooks["birch", 1] = lambda: self.reg["indexes"].pop("alder")
+        with mock.patch.object(refresh, "current_entry", lambda reg, name: self.reg["indexes"].get(name)):
+            self.go({"alder": ["timeout"], "birch": ["stop"]}, code=143)
+        self.assertEqual((self.streak("alder"), self.failures()), (0, []))
+
+    def test_a_stopped_run_counts_the_failure_when_the_registry_cannot_be_read(self):
+        def broken(reg, name):
+            if "birch" in self.ran:
+                raise ValueError("the registry does not parse")
+            return reg["indexes"][name]
+        with mock.patch.object(refresh, "current_entry", broken):
+            self.go({"alder": ["timeout"], "birch": ["stop"]}, code=143)
+        self.assertEqual(self.streak("alder"), 1)
+        self.assertTrue(refresh.read_run_marker()["ended"])
+
     def test_a_refresh_of_one_index_is_not_retried(self):
         self.go({"alder": ["timeout"]}, argv=["--index", "alder"], code=1)
         self.assertEqual((self.ran, self.streak("alder")), (["alder"], 1))
+
+
+class SecondAttempt(unittest.TestCase):
+    """What the second attempt at an index does, with the real refresh and stand-in builds."""
+
+    def setUp(self):
+        reconcile.Reconcile.setUp(self)
+        refresh.REGISTRY.parent.mkdir(parents=True, exist_ok=True)
+
+    def run_all(self, **indexes):
+        refresh.REGISTRY.write_text(engine.yaml.safe_dump(
+            {"defaults": {"tag": True, "tag_budget_per_run": 7}, "indexes": indexes}))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as cm:
+            refresh._main([])
+        return cm.exception.code, out.getvalue()
+
+    def test_it_finishes_the_build_and_tags_nothing(self):
+        budgets, builds = [], []
+
+        def tag(live, cache, tc, tags_path, usage_path, budget, *a, **kw):
+            budgets.append(budget)
+            return dict(attempted=budget, tagged=0, failed=0, deferred=0)
+
+        def build(ix):
+            builds.append(ix.name)
+            if len(builds) == 1:
+                raise refresh.BuildTimedOut("timed out after 1800s without progress: index build")
+            return 0.1, "Indexed"
+        with mock.patch.object(refresh.session_tagger, "tag_records", tag), \
+                mock.patch.object(refresh.Index, "build", build):
+            code, out = self.run_all(demo=self.entry)
+        self.assertEqual((code, builds, budgets), (0, ["demo", "demo"], [7]), out)
+
+    def test_it_runs_a_plain_indexs_commands_even_when_the_first_attempt_published(self):
+        folder = refresh.ROOT / "library"
+        folder.mkdir(parents=True)
+        source, index_file, log = folder / "page.md", folder / "library.sqlite", folder / "ran.txt"
+        source.write_text("# Page\n")
+        os.utime(source, (1_700_000_000, 1_700_000_000))
+        note = "import sys, time\nopen(%r, 'a').write(%%r + '\\n')\n" % str(log)
+        publish = note % "publish" + "open(%r, 'w').write('db')\n" % str(index_file)
+        check = note % "check" + "time.sleep(%s)\n"
+        for slow, code in (("60 if open(%r).read().count('check') == 1 else 0" % str(log), 0), ("60", 1)):
+            with self.subTest(code=code):
+                index_file.unlink(missing_ok=True)
+                log.unlink(missing_ok=True)
+                entry = {"kind": "plain", "group": "team", "sources": [str(source)],
+                         "index_file": str(index_file),
+                         "refresh": [["{python}", "-c", publish], ["{python}", "-c", check % slow]]}
+                with mock.patch.object(refresh, "BUILD_TIMEOUT_S", 3):
+                    got, out = self.run_all(library=entry)
+                self.assertEqual((got, log.read_text().split()), (code, ["publish", "check"] * 2), out)
+
+    def test_a_refresh_gives_its_build_the_touch_of_its_lock(self):
+        ages = []
+
+        def build(ix):
+            lock = ix.state / "refresh.lock.d"
+            os.utime(lock, (1, 1))
+            ix.beat()
+            ages.append(time.time() - lock.stat().st_mtime)
+            return 0.1, "Indexed"
+        with mock.patch.object(refresh.Index, "build", build), \
+                mock.patch.object(refresh.session_tagger, "tag_records",
+                                  return_value=dict(attempted=0, tagged=0, failed=0, deferred=0)):
+            self.run_all(demo=self.entry)
+        self.assertEqual(len(ages), 1)
+        self.assertLess(ages[0], 600)
 
 
 if __name__ == "__main__":

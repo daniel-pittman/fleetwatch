@@ -855,7 +855,7 @@ class Index:
         """Whether the engine's own chunker yields at least one chunk from a document of
         corpus/docs, so a corpus of documents that legitimately hold none never fails a build."""
         from fleetwatch.search import engine
-        files = [f for f in sorted(docs.rglob("*.md")) if f.stat().st_size >= self.DOCS_CHECK_MIN_BYTES]
+        files = [f for f in sorted(doc_corpus.converted_files(docs)) if f.stat().st_size >= self.DOCS_CHECK_MIN_BYTES]
         if not files:
             return False
         try:
@@ -1001,7 +1001,7 @@ class Index:
         # a file no live record backs (a session that left the index, or stored records an
         # earlier run dropped) is `orphaned`, and the rewrite removes it; a live record with no
         # file yet is `unwritten`. The rewrite keeps every live and held session.
-        on_disk = set(corpus_session.rglob("*.md")) if corpus_session.exists() else set()
+        on_disk = set(doc_corpus.converted_files(corpus_session)) if corpus_session.exists() else set()
         paths = [(session_tagger.corpus_file(r, corpus_session, PARSE_RULES), r) for r in live]
         wanted = {p for p, _ in paths}
         orphaned, unwritten = bool(on_disk - wanted), bool(wanted - on_disk)
@@ -1039,10 +1039,11 @@ class Index:
         changed = sess_changed + len(docs["changed"]) + len(docs["removed"])
         beat()
         # Read from the folder: a document that is skipped every run counts as unchanged too.
-        has_corpus = any((self.dir / "corpus").rglob("*.md"))
+        has_corpus = any(doc_corpus.converted_files(self.dir / "corpus"))
         unsafe_old_db = bool(
             st.get("removed") or withheld_text or withheld_tags or rescrubbed or orphaned
             or docs["removed"] or rules_changed or st.get("dropped_new") or docs.get("dropped")
+            or docs.get("other_rules")
             # The unfinished run may be the one that dropped it, so the old index may hold it.
             or prior_stale and docs.get("still_dropped")
         )
@@ -1153,12 +1154,12 @@ class Index:
                 self.write_build_marker(pending_identity[0], additive_only=False)
 
         corpus = self.dir / "corpus" / "session"
-        for f in sorted(corpus.rglob("*.md")) if corpus.exists() else []:
+        for f in sorted(doc_corpus.converted_files(corpus)) if corpus.exists() else []:
             if header.search(f.read_text().partition("\n\n## ")[0]):
                 mark_pending()
                 f.unlink()
                 n_files += 1
-        if not any((self.dir / "corpus").rglob("*.md")):
+        if not any(doc_corpus.converted_files(self.dir / "corpus")):
             self.index_file.unlink(missing_ok=True)
             marker.unlink(missing_ok=True)
             built, build_s = False, 0
@@ -2045,8 +2046,10 @@ def _run_all(reg, names, opts, caller=None, helping=None):
             raise
     failed, skipped, timed_out = [], [], []
 
-    def attempt(name):
-        """run_one's result for `name`, or SKIPPED when this run must pass over it."""
+    def attempt(name, second=False):
+        """run_one's result for `name`, or SKIPPED when this run must pass over it. A second
+        attempt only finishes the build: the first one spent the run's tag budget, and a plain
+        index's first commands may already have made its index file newer than its sources."""
         if helping:
             running = read_run_marker()
             if name not in _marker_left(running) or running.get("started") != helping["started"]:
@@ -2066,7 +2069,23 @@ def _run_all(reg, names, opts, caller=None, helping=None):
             print("[%s] refused: its group is protected and an agent started this run; skipped"
                   % name, flush=True)
             return SKIPPED
-        return run_one(dict(reg, indexes=dict(reg["indexes"], **{name: entry})), name, opts)
+        run_opts = opts
+        if second:
+            run_opts = argparse.Namespace(**dict(vars(opts), no_tag=True,
+                                                 build=getattr(opts, "build", False)
+                                                 or entry.get("kind") == "plain"))
+        return run_one(dict(reg, indexes=dict(reg["indexes"], **{name: entry})), name, run_opts)
+
+    def still_failed(name):
+        """Whether an index whose attempt failed in this run still counts as failed: no other run
+        has refreshed it since, and it has not left the registry (one that cannot be read
+        removes nothing)."""
+        if refreshed_since(name, started_ns):
+            return False
+        try:
+            return current_entry(reg, name) is not None
+        except Exception:
+            return True
 
     def settle(name, res):
         """Count the final result of `name` in this run."""
@@ -2099,10 +2118,8 @@ def _run_all(reg, names, opts, caller=None, helping=None):
                 # `left` stays empty: a helping run that took one of these would count a second failure.
                 write_run_marker(started_ns, None, done, routing_s=routing_s, current=name)
             print("[%s] its build timed out; trying once more" % name, flush=True)
-            res = attempt(name)
-            # Passed over, the index still failed in this run, unless another run has refreshed it
-            # since or it has left the registry.
-            if res == SKIPPED and not refreshed_since(name, started_ns) and current_entry(reg, name) is not None:
+            res = attempt(name, second=True)
+            if res == SKIPPED and still_failed(name):
                 res = False
             timed_out.pop(0)
             settle(name, res)
@@ -2117,7 +2134,7 @@ def _run_all(reg, names, opts, caller=None, helping=None):
             error = str(e) or type(e).__name__
         raise
     finally:
-        for name in timed_out:      # interrupted before its second attempt ended
+        for name in filter(still_failed, timed_out):    # stopped before its second attempt ended
             record_streak(name, last_error(name))
         if mark and not closed:
             write_run_marker(started_ns, time.time(), done, routing_s=routing_s,
