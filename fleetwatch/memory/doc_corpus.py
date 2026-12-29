@@ -1473,6 +1473,12 @@ def convert_docs(specs, corpus_dir, manifest_path, scanner, only=None, full=Fals
                 mark(True)
                 safe_corpus_path(corpus_dir, old_out, root).unlink()
                 removed(old_out, REMOVED_RENAMED)
+            # Which of two names that scrub to one spelling gets it depends on every name and rule, so
+            # a one-file run can write over another document's file: that entry no longer holds.
+            if only:
+                for k in [k for k, e in new_entries.items()
+                          if k != key and (e.get("out") or "").casefold() == out.casefold()]:
+                    del new_entries[k]
             new_entries[key] = dict(mtime=st.st_mtime, size=st.st_size, sha1=sha,
                                     out=out, scan=cats, text_sha=tsha, selection=evidence[key])
             res["changed"].append(out)

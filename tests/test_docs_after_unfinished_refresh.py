@@ -82,11 +82,11 @@ class Case(unittest.TestCase):
         self.assertTrue(self.ix.build_marker().exists())
         self.converted.clear()
 
-    def index_file_now(self, i):
+    def index_file_now(self, path):
         """`index file` for one document, with the build replaced."""
         ix = refresh.Index("demo", self.entry, {"tag": False})
         with mock.patch.object(refresh.Index, "build", lambda ix: (0.1, "Indexed")):
-            return ix.index_now(str(self.source(i)), None)
+            return ix.index_now(str(path), None)
 
     def replace_unseen(self, i, old, new):
         """Replace a source's text and leave its size and time as they were."""
@@ -242,8 +242,8 @@ class AfterAFailedBuild(Case):
     def test_an_unreadable_source_that_looks_unchanged_keeps_its_converted_file(self):
         self.fail_an_addition()
         self.source(5).chmod(0)
-        self.refresh()
-        self.assertEqual(self.converted, [])
+        ix, info = self.refresh()
+        self.assertEqual((self.converted, info["docs_unchanged"]), ([], N_DOCS + 1))
         self.source(5).chmod(0o600)
         self.assert_corpus_matches_the_sources()
 
@@ -299,7 +299,7 @@ class ConvertedUnderOtherRules(Case):
         self.refresh()
         self.assertNotIn("alex@example.org", self.corpus_file(5).read_text())
         self.allow.write_text(self.loose)
-        self.assertEqual(self.index_file_now(5)["reconverted"], ["notes/note05.md"])
+        self.assertEqual(self.index_file_now(self.source(5))["reconverted"], ["notes/note05.md"])
         self.assertIn("alex@example.org", self.corpus_file(5).read_text())
         self.converted.clear()
 
@@ -325,7 +325,7 @@ class ConvertedUnderOtherRules(Case):
 
     def test_so_does_index_file_itself(self):
         self.allow.write_text(self.strict)
-        self.assertEqual(self.index_file_now(5)["reconverted"], ["notes/note05.md"])
+        self.assertEqual(self.index_file_now(self.source(5))["reconverted"], ["notes/note05.md"])
         self.assert_scrubbed_again()
         self.refresh()
         self.assertEqual(self.converted, ["note05.md"])
@@ -333,7 +333,7 @@ class ConvertedUnderOtherRules(Case):
     def test_filing_another_document_under_the_current_rules_does_not_hide_it(self):
         self.allow.write_text(self.strict)
         self.write(6, "Another passage.")
-        self.index_file_now(6)
+        self.index_file_now(self.source(6))
         self.converted.clear()
         self.refresh()
         self.assert_scrubbed_again()
@@ -342,7 +342,7 @@ class ConvertedUnderOtherRules(Case):
         """The database was built after the rules changed back, and still holds the document."""
         self.allow.write_text(self.strict)
         self.write(6, "Another passage.")
-        self.index_file_now(6)
+        self.index_file_now(self.source(6))
         with mock.patch.object(refresh.Index, "built_under_other_rules", return_value=False):
             self.failed_build()
         self.assertFalse(self.ix.index_file.exists())
@@ -369,11 +369,50 @@ class ConvertedUnderOtherRules(Case):
         self.allow.write_text(self.strict)
         self.refresh()
         self.entry["doc_options"] = {"row_cap": 7}
-        self.index_file_now(5)
+        self.index_file_now(self.source(5))
         self.converted.clear()
         del self.entry["doc_options"]
         self.refresh()
         self.assertEqual(self.converted, ["note05.md"])
+
+
+class FiledOverAnotherDocument(Case):
+    """Two sources whose names are scrubbed to one spelling: `index file` can give one of them the
+    corpus path the other holds."""
+
+    def setUp(self):
+        super().setUp()
+        found = [self.notes / (name + ".md") for name in ("plan alex@example.org", "plan bo@example.org")]
+        self.first, self.second = sorted(found, key=doc_corpus.manifest_key)    # paths go in key order
+        self.shared = self.corpus_file(0).with_name("plan [email].md")
+
+    def text(self, path, words):
+        path.write_text("# Plan\n\n%s\n" % words)
+
+    def test_text_filed_under_other_rules_does_not_stay_there(self):
+        allow = refresh.CONFIG_ROOT / "demo" / "allow.yaml"
+        strict, address = allow.read_text(), self.first.name.split()[1][:-len(".md")]
+        self.text(self.first, "The first plan.")
+        self.text(self.second, "Ask %s." % address)
+        self.refresh()
+        allow.write_text(strict + "emails: [%s]\n" % address)
+        self.index_file_now(self.second)
+        self.assertIn(address, self.shared.read_text())
+        allow.write_text(strict)
+        self.refresh()
+        self.assertEqual(self.shared.read_text(), "# Plan\n\nThe first plan.\n")
+        for path in self.shared.parent.iterdir():
+            self.assertNotIn(address, path.name + path.read_text())
+
+    def test_text_of_a_document_removed_since_does_not_stay_there(self):
+        self.text(self.second, "The second plan.")
+        self.refresh()
+        self.text(self.first, "Withdrawn later.")
+        self.index_file_now(self.first)
+        self.assertIn("Withdrawn", self.shared.read_text())
+        self.first.unlink()
+        self.refresh()
+        self.assertEqual(self.shared.read_text(), "# Plan\n\nThe second plan.\n")
 
 
 class ConvertedFileNames(Case):
